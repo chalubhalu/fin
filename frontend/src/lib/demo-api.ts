@@ -1638,7 +1638,8 @@ function buildTaxEstimate(taxYear: number): TaxEstimateResponse {
   const profile = demoTaxProfiles[taxYear] ?? demoTaxProfiles[2026]!;
   if (is2025) {
     return {
-      status: 'ok',
+      status: 'ready',
+      missing: [],
       tax_year: 2025,
       filing_status: 'mfj',
       state: {

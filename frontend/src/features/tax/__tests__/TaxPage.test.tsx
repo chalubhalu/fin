@@ -223,7 +223,22 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
       expect(citationLink).toHaveTextContent('Form 1040 · pp. 1–2');
       expect(citationLink).toHaveAttribute('href', '/api/v1/documents/doc-tax-2025/content#page=1');
 
-      // All 4 sub-documents visible initially
+      // v3.0.1: Suppresses "Profile incomplete" W-2 nag on filed years and shows Derived badge
+      expect(screen.queryByTestId('tax-needs-setup-banner')).toBeNull();
+      expect(screen.getByTestId('derived-from-filed-return-badge')).toHaveTextContent(
+        'Derived from Filed 2025 Return Actuals',
+      );
+
+      // v3.0.1: Sub-documents are collapsed by default until expanded
+      expect(screen.getByTestId('tax-subdocs-collapsed-summary')).toHaveTextContent(
+        '4 supporting sub-documents identified',
+      );
+      expect(screen.queryByTestId('tax-subdoc-sub-1040')).toBeNull();
+
+      // Expand sub-documents inspector
+      fireEvent.click(screen.getByTestId('expand-tax-subdocs-btn'));
+
+      // All 4 sub-documents visible after expanding
       expect(card).toHaveTextContent('Identified Sub-Documents (4)');
       expect(screen.getByTestId('tax-subdoc-sub-1040')).toBeInTheDocument();
       expect(screen.getByTestId('tax-subdoc-sub-ca540')).toBeInTheDocument();
@@ -248,11 +263,104 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
       fireEvent.click(filterBar.querySelectorAll('button')[4]!);
       expect(screen.getByTestId('tax-subdoc-sub-1099b')).toBeInTheDocument();
 
+      // Search box filters sub-documents
+      fireEvent.click(filterBar.querySelectorAll('button')[0]!); // All
+      fireEvent.change(screen.getByTestId('tax-subdoc-search'), { target: { value: 'Northstar' } });
+      expect(screen.getByTestId('tax-subdoc-sub-1099b')).toBeInTheDocument();
+      expect(screen.queryByTestId('tax-subdoc-sub-1040')).toBeNull();
+
       // Privacy mode masks filed return actuals
       act(() => {
         useUiStore.setState({ privacyMode: true });
       });
       expect(screen.getByTestId('filed-fed-agi')).not.toHaveTextContent('$315,000');
+    } finally {
+      qc.clear();
+    }
+  });
+
+  it('v3.0.1: keeps Profile incomplete W-2 prompt on unfiled years without filed_return', async () => {
+    useUiStore.setState({ privacyMode: false });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/household/summary')) {
+        return new Response(
+          JSON.stringify({
+            household: { id: 'hh-1', name: 'Chen Household', base_currency: 'USD' },
+            active_user_id: 'u-1',
+            members: [
+              { id: 'u-1', household_id: 'hh-1', email: 'alex@synthetic.example', display_name: 'Alex Chen', role: 'primary' },
+            ],
+            policy: { default_visibility: 'household', joint_in_individual_views: 'include' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/tax/profile')) {
+        return new Response(
+          JSON.stringify({
+            tax_year: 2026,
+            filing_status: 'mfj',
+            state: 'CA',
+            dependents_count: 0,
+            other_income_minor: 0,
+            itemized_deductions_minor: 0,
+            prior_year_fed_tax_minor: 0,
+            prior_year_ca_tax_minor: 0,
+            quarterly_payments_made_minor: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/tax/paystubs')) {
+        return new Response(JSON.stringify({ paystubs: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/tax/estimate')) {
+        return new Response(
+          JSON.stringify({
+            status: 'needs_setup',
+            tax_year: 2026,
+            filing_status: 'mfj',
+            state: 'CA',
+            annualized_gross_minor: 0,
+            pretax_deductions_minor: 0,
+            agi_minor: 0,
+            fed_taxable_income_minor: 0,
+            ca_taxable_income_minor: 0,
+            fed_liability_minor: 0,
+            ca_liability_minor: 0,
+            total_liability_minor: 0,
+            projected_fed_withheld_minor: 0,
+            projected_ca_withheld_minor: 0,
+            projected_total_withheld_minor: 0,
+            net_balance_due_minor: 0,
+            safe_harbor_target_minor: 0,
+            safe_harbor_gap_minor: 0,
+            quarterly_schedule: [],
+            filed_return: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <TaxPage />
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByTestId('tax-needs-setup-banner')).toHaveTextContent(
+        'Profile incomplete:',
+      );
+      expect(screen.queryByTestId('derived-from-filed-return-badge')).toBeNull();
     } finally {
       qc.clear();
     }

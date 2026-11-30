@@ -2,6 +2,16 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.0.1] - 2026-11-29
+
+### Fixed
+- **2025 Filed Return Tax Dues, W-2 Prompt Suppression, Default-Collapsed Sub-Documents & Cashflow Dark Mode Bar Contrast (`backend/app/services/tax_service.py`, `backend/app/services/pending_actions_service.py`, `frontend/src/components/widgets/TaxPacketViewer.tsx`, `frontend/src/features/tax/TaxPage.tsx`, `frontend/src/features/cashflow/CashflowPage.tsx`, `frontend/src/index.css`)**:
+  - Updated `compute_tax_estimate` to resolve `filed_return` before finalizing `missing`/`status`/`data_source`, populating Federal & CA liabilities, withholding, and net balance due from `filed_return["actuals"]` with `status="ready"` and `data_source="filed_return"` when no paystubs exist.
+  - Suppressed `upload-ytd-paystub-{year}-*` checklist items and `expect_partner_income` pending actions for years covered by a filed `tax_returns` document while preserving prompts for unfiled years (`2026`).
+  - Default-collapsed `TaxSubDocumentsList` (`defaultExpanded={false}`) on `TaxPage` with category summary bar, `Inspect All` button (`expand-tax-subdocs-btn`), search filter, suppressed `tax-needs-setup-banner` when `filed_return != null`, and added `Derived from Filed {taxYear} Return Actuals` badge.
+  - Fixed Cashflow `Category Bars` dark-mode track/fill/label contrast in `index.css`, `App.tsx` (`data-theme`), and `CashflowPage.tsx`.
+- **Tests (`backend/tests/test_v227_tax_packet_subdocs.py`, `frontend/src/features/tax/__tests__/TaxPage.test.tsx`, `frontend/src/features/cashflow/__tests__/CashflowPage.test.tsx`)**: Added backend and Vitest coverage.
+
 ## [3.0.0] - 2026-11-29
 
 ### Added

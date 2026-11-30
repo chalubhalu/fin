@@ -121,6 +121,7 @@ describe('demo-api browser demo mode', () => {
     const tax2025 = TaxEstimateResponseSchema.parse(
       await handleDemoApiRequest('/api/v1/tax/estimate?tax_year=2025'),
     );
+    expect(tax2025.status).toBe('ready');
     expect(tax2025.filed_return).toBeTruthy();
     expect(tax2025.filed_return?.sub_documents.length).toBeGreaterThan(0);
     expect(tax2025.filed_return?.insights.length).toBeGreaterThan(0);

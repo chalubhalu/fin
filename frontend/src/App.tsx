@@ -303,6 +303,7 @@ function FinRoot() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
   const loadHealthAndSession = useCallback(async () => {

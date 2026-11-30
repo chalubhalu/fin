@@ -1,0 +1,153 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { CashflowPage } from '../CashflowPage';
+import { useUiStore } from '../../../stores/ui-store';
+
+describe('v3.0.1 CashflowPage Category Bars Dark Mode Visibility', () => {
+  let origRO: typeof globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    origRO = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = origRO;
+    document.documentElement.classList.remove('dark');
+    document.documentElement.removeAttribute('data-theme');
+    vi.restoreAllMocks();
+    useUiStore.setState({ theme: 'light', privacyMode: false, scope: 'household' });
+  });
+
+  it('renders high-contrast Category Bars, visible tracks, and share percentages under dark mode', async () => {
+    useUiStore.setState({ theme: 'dark', privacyMode: false, scope: 'household' });
+    document.documentElement.classList.add('dark');
+    document.documentElement.setAttribute('data-theme', 'dark');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/cashflow/summary')) {
+        return new Response(
+          JSON.stringify({
+            month: '2026-11',
+            data_source: 'actuals',
+            income_minor: 2_000_000,
+            expense_minor: -1_000_000,
+            net_cashflow_minor: 1_000_000,
+            savings_rate_bps: 5000,
+            by_category: [
+              { category_id: 'c-1', category_name: 'Housing & Mortgage', group_type: 'expense', amount_minor: -600_000 },
+              { category_id: 'c-2', category_name: 'Groceries & Dining', group_type: 'expense', amount_minor: -400_000 },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/budgets/flex')) {
+        return new Response(
+          JSON.stringify({
+            month: '2026-11',
+            scope: 'household',
+            days_in_month: 30,
+            day_of_month: 15,
+            expected_pace_bps: 5000,
+            expected_income_minor: 2_000_000,
+            actual_income_minor: 2_000_000,
+            total_budgeted_minor: 1_000_000,
+            total_spent_minor: 1_000_000,
+            flexible_target_minor: 400_000,
+            flexible_spent_minor: 400_000,
+            safe_to_spend_minor: 0,
+            buckets: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/cashflow/audit')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            month: '2026-11',
+            period_start: '2026-11-01',
+            period_end: '2026-11-30',
+            status: 'healthy',
+            checks_passed: 6,
+            checks_total: 6,
+            flags: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/cashflow/model')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            income_streams: [],
+            fixed_expenses: [],
+            everyday_expenses: { low_minor: 0, typical_minor: 0, high_minor: 0, categories: [] },
+            sporadic_buckets: [],
+            investment_allocations: [],
+            summary: {
+              monthly_income_minor: 0,
+              monthly_fixed_minor: 0,
+              monthly_everyday_low_minor: 0,
+              monthly_everyday_typical_minor: 0,
+              monthly_everyday_high_minor: 0,
+              monthly_sporadic_minor: 0,
+              projected_monthly_savings_low_minor: 0,
+              projected_monthly_savings_typical_minor: 0,
+              projected_monthly_savings_high_minor: 0,
+              savings_rate_typical_bps: 0,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <CashflowPage />
+        </QueryClientProvider>,
+      );
+
+      fireEvent.click(screen.getByText('Category Bars'));
+
+      const container = await screen.findByTestId('cashflow-category-bars');
+      expect(container).toBeInTheDocument();
+
+      const row0 = await screen.findByTestId('category-bar-row-0');
+      expect(row0).toHaveTextContent('Housing & Mortgage');
+      expect(row0).toHaveTextContent('60.0%');
+      expect(row0).toHaveTextContent('$6,000');
+
+      const row1 = screen.getByTestId('category-bar-row-1');
+      expect(row1).toHaveTextContent('Groceries & Dining');
+      expect(row1).toHaveTextContent('40.0%');
+      expect(row1).toHaveTextContent('$4,000');
+
+      const track0 = screen.getByTestId('category-bar-track-0');
+      expect(track0).toHaveStyle({
+        backgroundColor: 'var(--bar-track-bg)',
+        borderColor: 'var(--bar-track-border)',
+      });
+      const fill0 = screen.getByTestId('category-bar-fill-0');
+      expect(fill0).toHaveStyle({ width: '100%', backgroundColor: 'var(--chart-1)' });
+
+      act(() => {
+        useUiStore.setState({ privacyMode: true });
+      });
+      expect(row0).not.toHaveTextContent('$6,000');
+    } finally {
+      qc.clear();
+    }
+  });
+});

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { SlidersHorizontal, X } from 'lucide-react';
 import { apiRequest, ApiError } from '../../lib/api-client';
 import {
@@ -30,6 +30,15 @@ const TransactionsPage = lazy(() =>
 const CalendarPage = lazy(() =>
   import('../calendar/CalendarPage').then((m) => ({ default: m.CalendarPage })),
 );
+
+const CATEGORY_BAR_COLORS = [
+  'var(--chart-1)',
+  'var(--chart-2)',
+  'var(--chart-3)',
+  'var(--chart-4)',
+  'var(--chart-5)',
+  'var(--chart-6)',
+] as const;
 
 type CashflowWorkspaceTab =
   | 'model'
@@ -523,8 +532,11 @@ export function CashflowPage({
 
                   {/* Progress bar with vertical pace marker */}
                   <div
-                    className="relative h-2.5 w-full rounded-full overflow-hidden"
-                    style={{ backgroundColor: 'var(--bg-surface-subtle)' }}
+                    className="relative h-2.5 w-full rounded-full overflow-hidden border"
+                    style={{
+                      backgroundColor: 'var(--bar-track-bg)',
+                      borderColor: 'var(--bar-track-border)',
+                    }}
                   >
                     <div
                       className="h-full rounded-full transition-all"
@@ -634,48 +646,138 @@ export function CashflowPage({
                 No spending categories recorded for {month}.
               </div>
             ) : (
-              <div
-                role="img"
-                aria-label={
-                  privacyMode
-                    ? 'Monthly category spending chart (amounts hidden)'
-                    : `Category spending for ${month}`
-                }
-                className="h-[280px] w-full"
-              >
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={expenseCategories}
-                    layout="vertical"
-                    margin={{ top: 4, right: 24, left: 24, bottom: 4 }}
-                  >
-                    <CartesianGrid
-                      strokeDasharray="3 3"
-                      horizontal={false}
-                      stroke="var(--border-subtle)"
-                    />
-                    <XAxis
-                      type="number"
-                      tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                      tickFormatter={(v: number) => (privacyMode ? '$•••' : formatMinorCompact(v))}
-                    />
-                    <YAxis
-                      type="category"
-                      dataKey="name"
-                      width={120}
-                      tick={{ fill: 'var(--text-primary)', fontSize: 12 }}
-                    />
-                    <Tooltip
-                      formatter={(v: number) => (privacyMode ? '$•••,•••' : formatMinorMoney(v))}
-                    />
-                    <Bar
-                      dataKey="spendMinor"
-                      fill="var(--chart-1)"
-                      radius={[0, 4, 4, 0]}
-                      isAnimationActive={false}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
+              <div className="space-y-5" data-testid="cashflow-category-bars">
+                <div
+                  role="img"
+                  aria-label={
+                    privacyMode
+                      ? 'Monthly category spending chart (amounts hidden)'
+                      : `Category spending for ${month}`
+                  }
+                  className="h-[280px] w-full"
+                >
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={expenseCategories}
+                      layout="vertical"
+                      margin={{ top: 4, right: 24, left: 24, bottom: 4 }}
+                    >
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        horizontal={false}
+                        stroke="var(--border-strong)"
+                        strokeOpacity={0.5}
+                      />
+                      <XAxis
+                        type="number"
+                        tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
+                        axisLine={{ stroke: 'var(--border-strong)' }}
+                        tickLine={{ stroke: 'var(--border-strong)' }}
+                        tickFormatter={(v: number) => (privacyMode ? '$•••' : formatMinorCompact(v))}
+                      />
+                      <YAxis
+                        type="category"
+                        dataKey="name"
+                        width={120}
+                        tick={{ fill: 'var(--text-primary)', fontSize: 12 }}
+                        axisLine={{ stroke: 'var(--border-strong)' }}
+                        tickLine={false}
+                      />
+                      <Tooltip
+                        cursor={{ fill: 'var(--bg-surface-subtle)', opacity: 0.45 }}
+                        content={({ active, payload }) => {
+                          if (!active || !payload?.length) return null;
+                          const row = payload[0]?.payload as { name: string; spendMinor: number } | undefined;
+                          if (!row) return null;
+                          return (
+                            <div
+                              className="rounded-xl border px-3 py-2 text-xs space-y-0.5 tabular-nums"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-elevated)',
+                                borderColor: 'var(--border-strong)',
+                                color: 'var(--text-primary)',
+                                boxShadow: 'var(--shadow-popover)',
+                              }}
+                            >
+                              <div className="font-semibold">{row.name}</div>
+                              <div style={{ color: 'var(--text-secondary)' }}>
+                                {privacyMode ? '$•••,•••' : formatMinorMoney(row.spendMinor)}
+                              </div>
+                            </div>
+                          );
+                        }}
+                      />
+                      <Bar
+                        dataKey="spendMinor"
+                        radius={[0, 4, 4, 0]}
+                        background={{ fill: 'var(--bar-track-bg)', radius: 4 }}
+                        isAnimationActive={false}
+                      >
+                        {expenseCategories.map((entry, idx) => (
+                          <Cell
+                            key={entry.name}
+                            fill={CATEGORY_BAR_COLORS[idx % CATEGORY_BAR_COLORS.length]}
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+
+                {(() => {
+                  const totalSpend = expenseCategories.reduce((acc, c) => acc + c.spendMinor, 0);
+                  const maxSpend = Math.max(...expenseCategories.map((c) => c.spendMinor), 1);
+                  return (
+                    <div
+                      className="pt-4 border-t space-y-2.5"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                      data-testid="category-bar-list"
+                    >
+                      {expenseCategories.map((cat, idx) => {
+                        const barColor = CATEGORY_BAR_COLORS[idx % CATEGORY_BAR_COLORS.length];
+                        const widthPct = Math.max(4, Math.round((cat.spendMinor / maxSpend) * 100));
+                        const sharePct =
+                          totalSpend > 0 ? ((cat.spendMinor / totalSpend) * 100).toFixed(1) : '0.0';
+                        return (
+                          <div
+                            key={cat.name}
+                            data-testid={`category-bar-row-${idx}`}
+                            className="space-y-1 text-xs"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                                {cat.name}
+                              </span>
+                              <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                                <span style={{ color: 'var(--text-secondary)' }}>{sharePct}%</span>
+                                <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                  <SensitiveValue kind="money" amountMinor={cat.spendMinor} showCents={false} />
+                                </span>
+                              </div>
+                            </div>
+                            <div
+                              className="h-2.5 w-full rounded-full overflow-hidden border"
+                              data-testid={`category-bar-track-${idx}`}
+                              style={{
+                                backgroundColor: 'var(--bar-track-bg)',
+                                borderColor: 'var(--bar-track-border)',
+                              }}
+                            >
+                              <div
+                                className="h-full rounded-full transition-all"
+                                data-testid={`category-bar-fill-${idx}`}
+                                style={{
+                                  width: `${widthPct}%`,
+                                  backgroundColor: barColor,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </section>

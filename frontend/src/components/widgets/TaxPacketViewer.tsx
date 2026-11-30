@@ -139,31 +139,140 @@ export function TaxSubDocumentsList({
   documentId,
   subDocuments,
   compact = false,
+  defaultExpanded = true,
 }: {
   documentId: string;
   subDocuments: TaxSubDocument[];
   compact?: boolean;
+  defaultExpanded?: boolean;
 }) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [filter, setFilter] = useState<SubDocFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [expandedExcerpts, setExpandedExcerpts] = useState<Record<string, boolean>>({});
 
-  const visibleSubDocs = useMemo(
-    () => subDocuments.filter((s) => matchesSubDocFilter(s, filter)),
-    [subDocuments, filter],
+  const categoryCounts = useMemo(
+    () => ({
+      federal_return: subDocuments.filter((s) => s.category_group === 'federal_return').length,
+      state_return: subDocuments.filter((s) => s.category_group === 'state_return').length,
+      income_forms: subDocuments.filter((s) => s.category_group === 'income_forms').length,
+      portfolio_deductions: subDocuments.filter(
+        (s) => s.category_group === 'portfolio_tax' || s.category_group === 'deductions_credits',
+      ).length,
+    }),
+    [subDocuments],
   );
+
+  const visibleSubDocs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return subDocuments.filter((s) => {
+      if (!matchesSubDocFilter(s, filter)) return false;
+      if (!q) return true;
+      return (
+        s.title.toLowerCase().includes(q) ||
+        s.form_type.toLowerCase().includes(q) ||
+        (s.issuer ?? '').toLowerCase().includes(q) ||
+        s.citation_label.toLowerCase().includes(q)
+      );
+    });
+  }, [subDocuments, filter, searchQuery]);
 
   if (subDocuments.length === 0) return null;
 
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div
-          className="text-[11px] font-semibold uppercase tracking-wider"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          Identified Sub-Documents ({subDocuments.length})
+  if (!expanded) {
+    return (
+      <div
+        data-testid="tax-subdocs-collapsed-summary"
+        className="rounded-xl border px-3.5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+        style={{
+          borderColor: 'var(--border-subtle)',
+          backgroundColor: 'var(--bg-surface-subtle)',
+        }}
+      >
+        <div className="space-y-1.5">
+          <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+            {subDocuments.length} supporting sub-documents identified
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
+            {categoryCounts.federal_return > 0 && (
+              <span
+                className="rounded-full px-2 py-0.5 border"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+              >
+                Federal ({categoryCounts.federal_return})
+              </span>
+            )}
+            {categoryCounts.state_return > 0 && (
+              <span
+                className="rounded-full px-2 py-0.5 border"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+              >
+                California ({categoryCounts.state_return})
+              </span>
+            )}
+            {categoryCounts.income_forms > 0 && (
+              <span
+                className="rounded-full px-2 py-0.5 border"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+              >
+                W-2 / 1099 ({categoryCounts.income_forms})
+              </span>
+            )}
+            {categoryCounts.portfolio_deductions > 0 && (
+              <span
+                className="rounded-full px-2 py-0.5 border"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+              >
+                Portfolio &amp; Deductions ({categoryCounts.portfolio_deductions})
+              </span>
+            )}
+          </div>
         </div>
-        <div className="flex flex-wrap gap-1.5" data-testid="tax-subdoc-filters">
+
+        <button
+          type="button"
+          data-testid="expand-tax-subdocs-btn"
+          onClick={() => setExpanded(true)}
+          className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer hover:opacity-85"
+          style={{
+            borderColor: 'var(--border-strong)',
+            backgroundColor: 'var(--bg-surface)',
+            color: 'var(--brand-primary)',
+          }}
+        >
+          <span>Inspect All {subDocuments.length} Sub-Documents</span>
+          <ChevronDown className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3" data-testid="tax-subdocs-expanded-panel">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <div
+            className="text-[11px] font-semibold uppercase tracking-wider"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            Identified Sub-Documents ({subDocuments.length})
+          </div>
+          {!defaultExpanded && (
+            <button
+              type="button"
+              data-testid="collapse-tax-subdocs-btn"
+              onClick={() => setExpanded(false)}
+              className="rounded-md border px-2 py-0.5 text-[11px] font-medium cursor-pointer"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              Collapse
+            </button>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="tax-subdoc-filters">
           {FILTER_TABS.map((tab) => {
             const active = filter === tab.id;
             return (
@@ -184,6 +293,22 @@ export function TaxSubDocumentsList({
           })}
         </div>
       </div>
+
+      {!compact && (
+        <input
+          type="search"
+          data-testid="tax-subdoc-search"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Search forms, issuers, or citations…"
+          className="w-full sm:max-w-xs rounded-lg border px-3 py-1.5 text-xs"
+          style={{
+            borderColor: 'var(--border-strong)',
+            backgroundColor: 'var(--bg-surface)',
+            color: 'var(--text-primary)',
+          }}
+        />
+      )}
 
       <div className={compact ? 'space-y-2' : 'grid grid-cols-1 md:grid-cols-2 gap-3'}>
         {visibleSubDocs.map((sub) => {

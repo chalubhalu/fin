@@ -47,12 +47,15 @@
   --chart-6: #DB2777;
   --chart-other: #64748B;
   --chart-debt: #E11D48;
+  --bar-track-bg: #E5E7EB;
+  --bar-track-border: #D1D5DB;
 
   --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04);
   --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.12);
 }
 
-.dark {
+.dark,
+[data-theme="dark"] {
   --bg-canvas: #0B0E14;
   --bg-surface: #121620;
   --bg-surface-subtle: #1A202E;
@@ -97,6 +100,8 @@
   --chart-6: #F472B6;
   --chart-other: #94A3B8;
   --chart-debt: #FB7185;
+  --bar-track-bg: #263147;
+  --bar-track-border: #3B4A68;
 
   --shadow-card: none;
   --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.45);

@@ -475,13 +475,39 @@ export function TaxPage({
             </div>
 
             <TaxPacketInsightsList documentId={fr.document_id} insights={fr.insights} />
-            <TaxSubDocumentsList documentId={fr.document_id} subDocuments={fr.sub_documents} />
+            <TaxSubDocumentsList
+              documentId={fr.document_id}
+              subDocuments={fr.sub_documents}
+              defaultExpanded={false}
+            />
           </section>
         );
       })()}
 
+      {est?.filed_return && (paystubsQuery.data?.paystubs.length ?? 0) === 0 && (
+        <div
+          data-testid="derived-from-filed-return-badge"
+          className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium"
+          style={{
+            backgroundColor: 'var(--status-fresh-bg)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--status-fresh)',
+          }}
+        >
+          <CheckCircle2 className="h-3.5 w-3.5" />
+          <span>
+            Derived from Filed {est.filed_return.tax_year ?? taxYear} Return Actuals
+          </span>
+        </div>
+      )}
+
       {/* Estimate Summary KPIs */}
-      {est && (est.status === 'needs_setup' || (est.annualized_gross_minor === 0 && (paystubsQuery.data?.paystubs.length ?? 0) === 0)) && (
+      {est &&
+        est.filed_return == null &&
+        est.status !== 'ready' &&
+        (est.status === 'needs_setup' ||
+          (est.annualized_gross_minor === 0 &&
+            (paystubsQuery.data?.paystubs.length ?? 0) === 0)) && (
         <div
           data-testid="tax-needs-setup-banner"
           className="rounded-xl border px-4 py-3 text-xs"
