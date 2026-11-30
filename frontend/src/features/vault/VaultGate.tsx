@@ -1,0 +1,382 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
+import { apiRequest, ApiError, clearInMemoryCsrfToken } from '../../lib/api-client';
+import {
+  AuthMeResponseSchema,
+  VaultUsersResponseSchema,
+  type AuthMeResponse,
+  type VaultUserPickerItem,
+} from '../../types/api';
+import { useUiStore } from '../../stores/ui-store';
+import { MemberAvatar } from '../../components/ui/MemberAvatar';
+
+interface VaultGateProps {
+  vaultInitialized: boolean;
+  onUnlocked: (session: AuthMeResponse) => void;
+  onStartDemo?: () => void;
+}
+
+function scorePassphrase(pw: string): { label: string; pct: number; color: string } {
+  if (pw.length === 0) return { label: 'Enter a strong passphrase', pct: 0, color: 'var(--border-strong)' };
+  if (pw.length < 8) return { label: 'Too short (min 8 chars)', pct: 25, color: 'var(--status-error)' };
+  if (pw.length < 12) return { label: 'Fair — recommend 12+ chars', pct: 55, color: 'var(--status-stale)' };
+  return { label: 'Strong local encryption key', pct: 100, color: 'var(--status-fresh)' };
+}
+
+export function VaultGate({ vaultInitialized, onUnlocked, onStartDemo }: VaultGateProps) {
+  const [householdName, setHouseholdName] = useState('Our Household');
+  const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
+  const [passphrase, setPassphrase] = useState('');
+  const [confirmPassphrase, setConfirmPassphrase] = useState('');
+  const [unlockInPrivacy, setUnlockInPrivacy] = useState(false);
+  const [showPw, setShowPw] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const [vaultUsers, setVaultUsers] = useState<VaultUserPickerItem[]>([]);
+  const [selectedUserId, setSelectedUserId] = useState<string>('');
+
+  const setPrivacyMode = useUiStore((s) => s.setPrivacyMode);
+  const strength = scorePassphrase(passphrase);
+
+  useEffect(() => {
+    if (!vaultInitialized) return;
+    let active = true;
+    void apiRequest('/api/v1/vault/users', {
+      schema: VaultUsersResponseSchema,
+      skipAuthRedirect: true,
+    })
+      .then((res) => {
+        if (!active) return;
+        setVaultUsers(res.users);
+        if (res.users[0]) {
+          setSelectedUserId(res.users[0].id);
+        }
+      })
+      .catch(() => {
+        // Fallback to email input if /vault/users unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, [vaultInitialized]);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
+    if (!vaultInitialized) {
+      if (passphrase.length < 8) {
+        setError('Passphrase must be at least 8 characters.');
+        return;
+      }
+      if (passphrase !== confirmPassphrase) {
+        setError('Passphrases do not match.');
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    try {
+      const endpoint = vaultInitialized ? '/api/v1/vault/unlock' : '/api/v1/vault/init';
+      const payload = vaultInitialized
+        ? selectedUserId
+          ? { user_id: selectedUserId, passphrase }
+          : { email: email.trim(), passphrase }
+        : {
+            household_name: householdName.trim() || 'My Household',
+            display_name: displayName.trim() || 'Owner',
+            email: email.trim(),
+            passphrase,
+          };
+
+      const res = await apiRequest<AuthMeResponse>(endpoint, {
+        method: 'POST',
+        body: payload,
+        schema: AuthMeResponseSchema,
+        skipAuthRedirect: true,
+      });
+
+      if (unlockInPrivacy) {
+        setPrivacyMode(true);
+      }
+      clearInMemoryCsrfToken();
+      setPassphrase('');
+      setConfirmPassphrase('');
+      onUnlocked(res);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else {
+        setError('Unable to unlock vault. Please check your credentials.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="vault-gate"
+      className="min-h-screen flex items-center justify-center p-4"
+      style={{ backgroundColor: 'var(--bg-canvas)' }}
+    >
+      <div
+        className="w-full max-w-md rounded-[14px] border p-6 md:p-8 space-y-6"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-subtle)',
+          boxShadow: 'var(--shadow-popover)',
+        }}
+      >
+        <div className="space-y-2 text-center">
+          <div
+            className="mx-auto h-11 w-11 rounded-xl flex items-center justify-center text-white"
+            style={{ backgroundColor: 'var(--brand-primary)' }}
+          >
+            <Lock className="h-5 w-5" />
+          </div>
+          <h1 className="text-xl font-semibold tracking-tight">
+            {vaultInitialized ? 'Unlock Local Vault' : 'Create Encrypted Local Vault'}
+          </h1>
+          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+            Encrypted locally on this device with AES-256 SQLCipher. Zero cloud tracking.
+          </p>
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="rounded-lg px-3 py-2 text-xs font-medium"
+            style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
+          >
+            {error}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {!vaultInitialized && (
+            <>
+              <div>
+                <label className="block text-xs font-medium mb-1" htmlFor="vault-household">
+                  Household Name
+                </label>
+                <input
+                  id="vault-household"
+                  type="text"
+                  required
+                  value={householdName}
+                  onChange={(e) => setHouseholdName(e.target.value)}
+                  className="w-full rounded-lg border px-3 py-2 text-sm"
+                  style={{
+                    borderColor: 'var(--border-strong)',
+                    backgroundColor: 'var(--bg-surface)',
+                  }}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1" htmlFor="vault-display-name">
+                  Your Name
+                </label>
+                <input
+                  id="vault-display-name"
+                  type="text"
+                  required
+                  placeholder="Alex"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  className="w-full rounded-lg border px-3 py-2 text-sm"
+                  style={{
+                    borderColor: 'var(--border-strong)',
+                    backgroundColor: 'var(--bg-surface)',
+                  }}
+                />
+              </div>
+            </>
+          )}
+
+          {vaultInitialized && vaultUsers.length > 0 ? (
+            <div>
+              <div className="block text-xs font-medium mb-1.5">Select Member</div>
+              <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Vault member">
+                {vaultUsers.map((u) => {
+                  const active = selectedUserId === u.id;
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`vault-user-${u.display_name.toLowerCase()}`}
+                      onClick={() => setSelectedUserId(u.id)}
+                      className="flex items-center gap-2 rounded-lg border p-2.5 text-left text-xs cursor-pointer transition-colors"
+                      style={{
+                        borderColor: active ? 'var(--brand-primary)' : 'var(--border-subtle)',
+                        backgroundColor: active ? 'var(--brand-subtle)' : 'transparent',
+                      }}
+                    >
+                      <MemberAvatar
+                        displayName={u.display_name}
+                        avatarColor={u.avatar_color}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-semibold truncate">{u.display_name}</div>
+                        <div className="text-[10px] capitalize" style={{ color: 'var(--text-muted)' }}>
+                          {u.role}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div>
+              <label className="block text-xs font-medium mb-1" htmlFor="vault-email">
+                Email
+              </label>
+              <input
+                id="vault-email"
+                type="email"
+                required
+                autoComplete="username"
+                placeholder="alex@local.fin"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full rounded-lg border px-3 py-2 text-sm"
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  backgroundColor: 'var(--bg-surface)',
+                }}
+              />
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium mb-1" htmlFor="vault-passphrase">
+              Vault Passphrase
+            </label>
+            <div className="relative">
+              <input
+                id="vault-passphrase"
+                type={showPw ? 'text' : 'password'}
+                required
+                autoComplete={vaultInitialized ? 'current-password' : 'new-password'}
+                value={passphrase}
+                onChange={(e) => setPassphrase(e.target.value)}
+                className="w-full rounded-lg border px-3 py-2 pr-10 text-sm"
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  backgroundColor: 'var(--bg-surface)',
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPw((v) => !v)}
+                aria-label={showPw ? 'Hide passphrase' : 'Show passphrase'}
+                className="absolute right-2.5 top-2.5 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+            {!vaultInitialized && (
+              <div className="mt-1.5 space-y-1">
+                <div className="h-1 w-full rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-surface-subtle)' }}>
+                  <div
+                    className="h-full transition-all"
+                    style={{ width: `${strength.pct}%`, backgroundColor: strength.color }}
+                  />
+                </div>
+                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {strength.label}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {!vaultInitialized && (
+            <div>
+              <label className="block text-xs font-medium mb-1" htmlFor="vault-confirm">
+                Confirm Passphrase
+              </label>
+              <input
+                id="vault-confirm"
+                type={showPw ? 'text' : 'password'}
+                required
+                autoComplete="new-password"
+                value={confirmPassphrase}
+                onChange={(e) => setConfirmPassphrase(e.target.value)}
+                className="w-full rounded-lg border px-3 py-2 text-sm"
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  backgroundColor: 'var(--bg-surface)',
+                }}
+              />
+            </div>
+          )}
+
+          <label className="flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+            <input
+              type="checkbox"
+              checked={unlockInPrivacy}
+              onChange={(e) => setUnlockInPrivacy(e.target.checked)}
+              className="rounded"
+            />
+            <span>Unlock in Privacy Mode (mask all balances immediately)</span>
+          </label>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            data-testid="vault-submit-btn"
+            className="w-full rounded-[10px] py-2.5 text-sm font-semibold text-white cursor-pointer disabled:opacity-60 transition-opacity"
+            style={{ backgroundColor: 'var(--brand-primary)' }}
+          >
+            {submitting
+              ? 'Decrypting Vault…'
+              : vaultInitialized
+                ? 'Unlock Vault'
+                : 'Create & Unlock Vault'}
+          </button>
+        </form>
+
+        <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+          <button
+            type="button"
+            data-testid="explore-demo-btn"
+            onClick={() => {
+              if (onStartDemo) {
+                onStartDemo();
+                return;
+              }
+              try {
+                window.sessionStorage.setItem('fin_browser_demo', '1');
+              } catch {
+                // ignore storage errors
+              }
+              const url = new URL(window.location.href);
+              url.searchParams.set('demo', '1');
+              window.location.assign(url.toString());
+            }}
+            className="w-full rounded-[10px] border py-2 text-xs font-medium cursor-pointer transition-colors hover:opacity-90"
+            style={{
+              borderColor: 'var(--border-strong)',
+              backgroundColor: 'var(--bg-surface-subtle)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            Explore Interactive Demo (No Setup Required)
+          </button>
+        </div>
+
+        <div className="flex items-center justify-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          <ShieldCheck className="h-3.5 w-3.5" />
+          <span>Bound to 127.0.0.1 · Zero-token browser storage</span>
+        </div>
+      </div>
+    </div>
+  );
+}

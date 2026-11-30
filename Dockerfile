@@ -6,7 +6,7 @@
 # --- Stage 1: Build Frontend Static SPA ---
 FROM node:22-slim AS frontend-builder
 WORKDIR /build/frontend
-RUN corepack enable && corepack prepare pnpm@10.28.2 --activate || npm install -g pnpm@12.23.0
+RUN corepack enable && corepack prepare pnpm@10.28.2 --activate || npm install -g pnpm@10.28.2
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY frontend/ ./

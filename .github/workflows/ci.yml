@@ -33,6 +33,10 @@ jobs:
         working-directory: backend
         run: uv sync --frozen
 
+      - name: Lint backend Python code (ruff)
+        working-directory: backend
+        run: uv run ruff check app --select E9,F63,F7,F82
+
       - name: Run backend pytest suite
         working-directory: backend
         run: uv run pytest

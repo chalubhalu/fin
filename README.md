@@ -43,9 +43,33 @@ Fin is a privacy-first, mathematically audited personal and household wealth com
 - **Hardware-Local Encrypted Vault (`SQLCipher` + `Argon2id`):** Every balance, transaction, holding, paystub, tax profile, and uploaded PDF/XLSX lives encrypted at rest in `vault.sqlcipher` with per-member key envelopes in `vault.key.json`.
 - **Household Privacy & Scope Isolation:** Instant switcher between **Household**, **Mine**, and **Partner** scopes, private account isolation, and one-keystroke **Privacy Mode** masking (`SensitiveValue`).
 - **Exact Integer Minor-Unit Math:** Every monetary calculation uses integer cents and `decimal.Decimal` (`ROUND_HALF_EVEN`)—zero IEEE-754 floating-point drift.
-- **Pluggable Aggregators + Statement Fallback:** Read-only Plaid Link (`transactions`, `investments`, `liabilities`), SimpleFIN/SnapTrade adapters, and first-class `.pdf`, `.xlsx`, `.csv`, `.ofx`, and `.qfx` statement ingestion.
+- **Plaid BYOK + Universal Statement Drop + Manual Entry:** Read-only **Plaid Link** (`transactions`, `investments`, `liabilities`) as the primary automated bank/brokerage connection, paired with first-class **Universal Statement Drop** (`.pdf`, `.xlsx`, `.csv`, `.ofx`, `.qfx`) and **Manual Entry**.
 - **Double-Entry Cashflow & Ledger Network:** Canonical transaction classification (`tx_classifier.py`), automatic internal transfer pairing (`transfer_matcher.py`), 4-level Cashflow Sankey, and 6-check Cashflow Data Health verification.
 - **First-Principles Finance System Audit:** Built-in 12-check deterministic audit (`Settings → Run Finance Audit`) proving mathematical parity across Net Worth, Portfolio, Cashflow, and Annual Goals.
+
+---
+
+## Try Interactive Browser Demo (Zero Download)
+
+Want to explore Fin immediately without cloning, installing Python/Node, or creating a local vault?
+
+- **1-Click Browser Demo:** Open the GitHub Pages static build (deployed via [`.github/workflows/pages.yml`](.github/workflows/pages.yml) with `VITE_DEMO_MODE=true`) or click **"Explore Interactive Demo (No Setup Required)"** right on the local Vault Gate (`VaultGate.tsx`) or append `?demo=1`.
+- **100% Synthetic Household Data (`SEC-01`):** Runs entirely in-browser with zero backend calls, zero telemetry, and full interactive charts, Cashflow Sankey, Tax 2025 Filed Return sub-documents, Portfolio, Checklist, and Finance Audit.
+
+---
+
+## Ecosystem Comparison
+
+| Capability | **Fin** | Maybe / Sure | Actual Budget | Wealthfolio | Ghostfolio | Firefly III |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **AES-256 SQLCipher Encrypted Vault** | **Yes** | No | No | No | No | No |
+| **Exact Integer-Cent / Decimal Math** | **Yes** | Partial | Yes | Partial | Partial | Partial |
+| **Built-In 13-Check Finance Audit** | **Yes** | No | No | No | No | No |
+| **Plaid BYOK (Encrypted Locally)** | **Yes** | Yes (server) | Plugin | No | No | Importer |
+| **Universal `.pdf/.xlsx/.csv/.ofx` Drop** | **Yes** | CSV only | CSV/OFX | CSV | CSV | CSV |
+| **Multi-Form Tax Packet Parser & 2025 Linking** | **Yes** | No | No | No | No | No |
+| **Double-Entry Cashflow Sankey & Paystub Model** | **Yes** | Basic | No | No | No | Basic |
+| **Zero-Download Browser Demo** | **Yes** | No | Demo | No | Demo | Demo |
 
 ---
 
