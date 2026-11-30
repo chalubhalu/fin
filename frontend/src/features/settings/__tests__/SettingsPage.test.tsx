@@ -252,4 +252,139 @@ describe('v2.24.0 SettingsPage First-Principles Finance System Audit', () => {
       qc.clear();
     }
   });
+
+  it('v3.0.0: renders Encrypted Vault Backup & Sync Folder card, saves folder, creates backup, and verifies integrity', async () => {
+    useUiStore.setState({ privacyMode: false, scope: 'household' });
+    let currentDir = '~/FinData/backups';
+    let backups = [
+      {
+        filename: 'fin-vault-initial.finbackup',
+        path: '~/FinData/backups/fin-vault-initial.finbackup',
+        created_at: '2026-11-28T20:00:00Z',
+        size_bytes: 1_048_576,
+        db_sha256: 'abc123def4567890',
+        app_version: '3.0.0',
+      },
+    ];
+    const savedDirs: string[] = [];
+    const verifiedPaths: string[] = [];
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'test-csrf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/system/backups/settings') && method === 'PUT') {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { backup_dir?: string };
+        currentDir = parsed.backup_dir ?? currentDir;
+        savedDirs.push(currentDir);
+        return new Response(JSON.stringify({ backup_dir: currentDir, backups }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/system/backups/verify') && method === 'POST') {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { path?: string };
+        verifiedPaths.push(parsed.path ?? '');
+        return new Response(
+          JSON.stringify({
+            valid: true,
+            path: parsed.path,
+            filename: 'fin-vault-created.finbackup',
+            db_sha256: '9f86d081884c7d65',
+            encrypted_db: true,
+            app_version: '3.0.0',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/system/backups') && method === 'POST') {
+        const created = {
+          filename: 'fin-vault-created.finbackup',
+          path: `${currentDir}/fin-vault-created.finbackup`,
+          created_at: '2026-11-29T22:00:00Z',
+          size_bytes: 1_268_400,
+          db_sha256: '9f86d081884c7d65',
+          app_version: '3.0.0',
+        };
+        backups = [created, ...backups];
+        return new Response(
+          JSON.stringify({ backup: created, backup_dir: currentDir, backups }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/system/backups')) {
+        return new Response(JSON.stringify({ backup_dir: currentDir, backups }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <SettingsPage
+            session={{
+              user: {
+                id: 'u-1',
+                household_id: 'hh-1',
+                email: 'alex@synthetic.example',
+                display_name: 'Alex Chen',
+                role: 'owner',
+              },
+              household: { id: 'hh-1', name: 'Chen Household', base_currency: 'USD' },
+            }}
+            onLockVault={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+
+      const card = await screen.findByTestId('vault-backup-card');
+      await waitFor(() => {
+        expect((screen.getByTestId('backup-dir-input') as HTMLInputElement).value).toBe(
+          '~/FinData/backups',
+        );
+      });
+      expect(card).toHaveTextContent('fin-vault-initial.finbackup');
+
+      // Save folder
+      fireEvent.change(screen.getByTestId('backup-dir-input'), {
+        target: { value: '~/Sync/FinBackups' },
+      });
+      fireEvent.click(screen.getByTestId('save-backup-dir-btn'));
+      await waitFor(() => {
+        expect(savedDirs).toEqual(['~/Sync/FinBackups']);
+      });
+      expect(await screen.findByTestId('vault-backup-status')).toHaveTextContent(
+        'Backup sync folder saved.',
+      );
+
+      // Create encrypted backup
+      fireEvent.click(screen.getByTestId('create-backup-btn'));
+      await waitFor(() => {
+        expect(screen.getByTestId('backup-history-list')).toHaveTextContent(
+          'fin-vault-created.finbackup',
+        );
+      });
+
+      // Verify integrity
+      fireEvent.click(screen.getByTestId('verify-backup-btn-0'));
+      await waitFor(() => {
+        expect(verifiedPaths).toEqual(['~/Sync/FinBackups/fin-vault-created.finbackup']);
+      });
+      expect(await screen.findByTestId('backup-verify-pill-0')).toHaveTextContent(
+        'Verified Encrypted',
+      );
+    } finally {
+      fetchSpy.mockRestore();
+      qc.clear();
+    }
+  });
 });

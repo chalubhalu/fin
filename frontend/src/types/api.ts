@@ -2303,3 +2303,49 @@ export const MonteCarloResponseSchema = z
   })
   .passthrough();
 export type MonteCarloResponse = z.infer<typeof MonteCarloResponseSchema>;
+
+// --- v3.0.0 Encrypted Vault Backup & iCloud/Syncthing Sync Folder ---
+
+export const VaultBackupEntrySchema = z
+  .object({
+    filename: z.string(),
+    path: z.string(),
+    created_at: z.string(),
+    size_bytes: z.number().int().default(0),
+    db_sha256: z.string().default(''),
+    app_version: z.string().optional(),
+    encrypted_verified: z.boolean().optional(),
+  })
+  .passthrough();
+export type VaultBackupEntry = z.infer<typeof VaultBackupEntrySchema>;
+
+export const VaultBackupsResponseSchema = z
+  .object({
+    backup_dir: z.string().default(''),
+    backups: z.array(VaultBackupEntrySchema).default([]),
+  })
+  .passthrough();
+export type VaultBackupsResponse = z.infer<typeof VaultBackupsResponseSchema>;
+
+export const VaultBackupVerifyResponseSchema = z
+  .object({
+    valid: z.boolean(),
+    path: z.string().optional(),
+    filename: z.string().optional(),
+    db_sha256: z.string().default(''),
+    encrypted_db: z.boolean().optional(),
+    app_version: z.string().optional(),
+    created_at: z.string().optional(),
+    error: z.string().nullable().optional(),
+  })
+  .passthrough();
+export type VaultBackupVerifyResponse = z.infer<typeof VaultBackupVerifyResponseSchema>;
+
+export const VaultBackupCreateResponseSchema = z
+  .object({
+    backup: VaultBackupEntrySchema.optional(),
+    backup_dir: z.string().optional(),
+    backups: z.array(VaultBackupEntrySchema).optional(),
+  })
+  .passthrough();
+export type VaultBackupCreateResponse = z.infer<typeof VaultBackupCreateResponseSchema>;

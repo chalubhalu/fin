@@ -34,6 +34,9 @@ import {
   TaxEstimateResponseSchema,
   TaxProfileSchema,
   TransactionsListSchema,
+  VaultBackupCreateResponseSchema,
+  VaultBackupVerifyResponseSchema,
+  VaultBackupsResponseSchema,
 } from '../../types/api';
 
 describe('demo-api browser demo mode', () => {
@@ -188,5 +191,32 @@ describe('demo-api browser demo mode', () => {
       expect(band.p50_minor).toBeLessThanOrEqual(band.p75_minor);
       expect(band.p75_minor).toBeLessThanOrEqual(band.p90_minor);
     }
+
+    const backupsInitial = VaultBackupsResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/system/backups'),
+    );
+    expect(backupsInitial.backups.length).toBeGreaterThan(0);
+
+    const backupsUpdated = VaultBackupsResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/system/backups/settings', {
+        method: 'PUT',
+        body: { backup_dir: '~/Sync/FinBackups' },
+      }),
+    );
+    expect(backupsUpdated.backup_dir).toBe('~/Sync/FinBackups');
+
+    const backupCreated = VaultBackupCreateResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/system/backups', { method: 'POST' }),
+    );
+    expect(backupCreated.backup?.path).toContain('~/Sync/FinBackups/');
+
+    const backupVerified = VaultBackupVerifyResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/system/backups/verify', {
+        method: 'POST',
+        body: { path: backupCreated.backup?.path },
+      }),
+    );
+    expect(backupVerified.valid).toBe(true);
+    expect(backupVerified.encrypted_db).toBe(true);
   });
 });

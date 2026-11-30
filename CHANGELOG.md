@@ -2,6 +2,15 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.0.0] - 2026-11-29
+
+### Added
+- **Encrypted Vault Backup / iCloud & Syncthing Sync Folder & Native macOS Desktop App Packaging (`backend/app/services/backup_service.py`, `backend/app/routers/system.py`, `backend/app/desktop.py`, `scripts/build_macos_app.sh`, `docs/DESKTOP_BUILD.md`, `frontend/src/features/settings/SettingsPage.tsx`)**:
+  - Added configurable encrypted vault backup folder (`0700` dir / `0600` files, system-dir & traversal guards), `create_sync_encrypted_backup` (SQLCipher `VACUUM INTO`/checkpoint, ciphertext header check `!= b"SQLite format 3"`, wrapped `vault.key.json` + `manifest.json` in `.finbackup` tar.gz + `AuditLog`), `verify_sync_encrypted_backup` (tar traversal/symlink guard, SHA-256 parity, ciphertext check), and `/api/v1/system/backups*` endpoints.
+  - Added `fin-desktop` launcher (`backend/app/desktop.py`, PyInstaller `_MEIPASS` resolution, `127.0.0.1:8420` `uvicorn` + `pywebview`/browser fallback), `scripts/build_macos_app.sh` (`.app`/`.dmg` packager), and `docs/DESKTOP_BUILD.md`.
+  - Added Settings **Encrypted Vault Backup & Sync Folder (iCloud / Syncthing)** card (`vault-backup-card`) with backup folder config, **Create Encrypted Backup**, and **Verify Integrity** actions + `demo-api.ts` handlers.
+- **Tests (`backend/tests/test_v300_backup_and_desktop.py`, `frontend/src/features/settings/__tests__/SettingsPage.test.tsx`, `frontend/src/lib/__tests__/demo-api.test.ts`)**: Added backend and Vitest coverage for encrypted backups, tamper detection, desktop launch config, and UI backup/verify flows.
+
 ## [2.31.0] - 2026-11-29
 
 ### Added

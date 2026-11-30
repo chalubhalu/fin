@@ -36,6 +36,9 @@ import type {
   TaxFiledReturn,
   TaxProfile,
   TransactionDTO,
+  VaultBackupEntry,
+  VaultBackupVerifyResponse,
+  VaultBackupsResponse,
   VaultDocumentDTO,
   WealthStrategiesResponse,
 } from '../types/api';
@@ -1967,6 +1970,19 @@ const DEMO_EGRESS_ALLOWLIST = [
   'localhost',
 ];
 
+let demoBackupDir = '~/FinData/backups';
+let demoVaultBackups: VaultBackupEntry[] = [
+  {
+    filename: 'fin-vault-2026-11-28T20-00-00Z.finbackup',
+    path: '~/FinData/backups/fin-vault-2026-11-28T20-00-00Z.finbackup',
+    created_at: new Date(Date.now() - 86_400_000).toISOString(),
+    size_bytes: 1_245_184,
+    db_sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    app_version: '3.0.0',
+    encrypted_verified: true,
+  },
+];
+
 let demoStrictOfflineMode = false;
 let demoEgressLogs: EgressLogEntry[] = [
   {
@@ -2990,6 +3006,57 @@ export async function handleDemoApiRequest(
       db_sha256: 'demo-synthetic-sha256',
       db_size_bytes: 1_048_576,
     };
+  }
+
+  if (pathname === '/api/v1/system/backups') {
+    if (method === 'POST') {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const filename = `fin-vault-${stamp}.finbackup`;
+      const created: VaultBackupEntry = {
+        filename,
+        path: `${demoBackupDir.replace(/\/+$/, '')}/${filename}`,
+        created_at: new Date().toISOString(),
+        size_bytes: 1_268_400,
+        db_sha256: `9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08`,
+        app_version: '3.0.0',
+        encrypted_verified: true,
+      };
+      demoVaultBackups = [created, ...demoVaultBackups];
+      return { backup: created, backup_dir: demoBackupDir, backups: demoVaultBackups };
+    }
+    const res: VaultBackupsResponse = {
+      backup_dir: demoBackupDir,
+      backups: demoVaultBackups,
+    };
+    return res;
+  }
+
+  if (pathname === '/api/v1/system/backups/settings' && method === 'PUT') {
+    const body = (options?.body ?? {}) as { backup_dir?: string };
+    if (body.backup_dir?.trim()) {
+      demoBackupDir = body.backup_dir.trim();
+    }
+    const res: VaultBackupsResponse = {
+      backup_dir: demoBackupDir,
+      backups: demoVaultBackups,
+    };
+    return res;
+  }
+
+  if (pathname === '/api/v1/system/backups/verify' && method === 'POST') {
+    const body = (options?.body ?? {}) as { path?: string };
+    const found =
+      demoVaultBackups.find((b) => b.path === body.path) ?? demoVaultBackups[0];
+    const res: VaultBackupVerifyResponse = {
+      valid: Boolean(found),
+      path: found?.path ?? body.path ?? '',
+      filename: found?.filename ?? 'fin-vault.finbackup',
+      db_sha256: found?.db_sha256 ?? '',
+      encrypted_db: true,
+      app_version: '3.0.0',
+      ...(found?.created_at ? { created_at: found.created_at } : {}),
+    };
+    return res;
   }
 
   if (pathname === '/api/v1/system/finance-audit') {
