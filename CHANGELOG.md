@@ -2,6 +2,16 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [2.28.0] - 2026-11-29
+
+### Added
+- **Open-Source Launch Readiness, Packaging Hygiene, Privacy Input Sanitization & Zero-Download Browser Demo (`.gitignore`, `frontend/src/features/vault/VaultGate.tsx`, `backend/pyproject.toml`, `Dockerfile`, `.github/workflows/ci.yml`, `.github/workflows/pages.yml`, `README.md`, `frontend/src/components/ui/CurrencyInput.tsx`, `frontend/src/lib/demo-api.ts`)**:
+  - Anchored `/vault/` in `.gitignore` and tracked `frontend/src/features/vault/VaultGate.tsx` (with optional `onStartDemo` + `"Explore Interactive Demo (No Setup Required)"` button).
+  - Moved `httpx` to core dependencies, `playwright` to optional `browser` extra, removed unused `alembic`, added `ruff` dev/CI lint gate (`E9,F63,F7,F82`), pinned `pnpm@10.28.2` in `Dockerfile`, added `.github/workflows/pages.yml`, and updated `README.md` with Plaid BYOK primary positioning, Ecosystem Comparison, and Browser Demo docs.
+  - Masked monetary/sensitive inputs (`CurrencyInput` `sensitive=true`, `NumberInput`/`TextInput` `sensitive=false`) with `type="password"` + `data-privacy-masked="true"` when `privacyMode` is enabled.
+  - Added zero-download interactive browser demo (`demo-api.ts` with 100% synthetic `Alex & Jordan Chen` household data, `api-client.ts`, `sse.ts`, `App.tsx` boot bypass & Exit Demo banner, `VITE_BASE_PATH` support in `vite.config.mjs` & `scripts/build.mjs`).
+- **Tests (`frontend/src/components/ui/__tests__/CurrencyInput.privacy.test.tsx`, `frontend/src/lib/__tests__/demo-api.test.ts`)**: Added Vitest coverage for Privacy Mode input masking and Zod-validated demo API responses.
+
 ## [2.27.0] - 2026-11-29
 
 ### Added

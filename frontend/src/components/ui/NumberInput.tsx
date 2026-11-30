@@ -1,10 +1,12 @@
 import type { FocusEvent, InputHTMLAttributes } from 'react';
+import { useUiStore } from '../../stores/ui-store';
 
 interface NumberInputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> {
   label?: string;
   suffix?: string;
   error?: string | null;
   compact?: boolean;
+  sensitive?: boolean;
   onClearZero?: (next: string) => void;
 }
 
@@ -13,13 +15,17 @@ export function NumberInput({
   suffix,
   error,
   compact = false,
+  sensitive = false,
   className = '',
   id,
   value,
+  autoComplete,
   onFocus,
   onClearZero,
   ...rest
 }: NumberInputProps) {
+  const privacyMode = useUiStore((s) => s.privacyMode);
+  const masked = sensitive && privacyMode;
   const inputId = id ?? (label ? `num-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : undefined);
   const heightCls = compact ? 'h-8 text-xs' : 'h-10 text-sm';
 
@@ -44,7 +50,8 @@ export function NumberInput({
       <div className="relative flex items-center">
         <input
           id={inputId}
-          type="number"
+          type={masked ? 'password' : 'number'}
+          inputMode="decimal"
           value={value}
           onFocus={handleFocus}
           onWheel={(e) => e.currentTarget.blur()}
@@ -55,6 +62,11 @@ export function NumberInput({
             backgroundColor: 'var(--bg-surface)',
             borderColor: error ? 'var(--status-error)' : 'var(--border-strong)',
           }}
+          {...(masked
+            ? { autoComplete: 'off', 'data-privacy-masked': 'true' }
+            : autoComplete !== undefined
+              ? { autoComplete }
+              : {})}
           {...rest}
         />
         {suffix && (

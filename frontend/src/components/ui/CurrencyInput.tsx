@@ -1,5 +1,6 @@
 import { useRef, type ClipboardEvent, type FocusEvent, type InputHTMLAttributes } from 'react';
 import { getCurrencyExponent } from '../../lib/money';
+import { useUiStore } from '../../stores/ui-store';
 
 const CURRENCY_SYMBOLS: Record<string, string> = {
   USD: '$',
@@ -45,6 +46,7 @@ interface CurrencyInputProps
   hint?: string;
   error?: string | null;
   compact?: boolean;
+  sensitive?: boolean;
 }
 
 export function CurrencyInput({
@@ -55,11 +57,15 @@ export function CurrencyInput({
   hint,
   error,
   compact = false,
+  sensitive = true,
   className = '',
   id,
+  autoComplete,
   onFocus,
   ...rest
 }: CurrencyInputProps) {
+  const privacyMode = useUiStore((s) => s.privacyMode);
+  const masked = sensitive && privacyMode;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const symbol = CURRENCY_SYMBOLS[currency.toUpperCase()] ?? currency;
   const inputId = id ?? (label ? `curr-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : undefined);
@@ -127,7 +133,7 @@ export function CurrencyInput({
         <input
           ref={inputRef}
           id={inputId}
-          type="text"
+          type={masked ? 'password' : 'text'}
           inputMode="decimal"
           value={value}
           onChange={handleChange}
@@ -139,6 +145,11 @@ export function CurrencyInput({
             backgroundColor: 'var(--bg-surface)',
             borderColor: error ? 'var(--status-error)' : 'var(--border-strong)',
           }}
+          {...(masked
+            ? { autoComplete: 'off', 'data-privacy-masked': 'true' }
+            : autoComplete !== undefined
+              ? { autoComplete }
+              : {})}
           {...rest}
         />
       </div>

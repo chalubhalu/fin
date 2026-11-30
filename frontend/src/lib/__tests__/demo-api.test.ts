@@ -1,0 +1,145 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { apiRequest } from '../api-client';
+import {
+  disableBrowserDemoMode,
+  enableBrowserDemoMode,
+  handleDemoApiRequest,
+  isBrowserDemoMode,
+} from '../demo-api';
+import {
+  AccountsListResponseSchema,
+  AdvisorRecommendationsResponseSchema,
+  AuthMeResponseSchema,
+  CashflowModelResponseSchema,
+  CashflowSummarySchema,
+  ChecklistResponseSchema,
+  CreditSummaryResponseSchema,
+  DocumentsListResponseSchema,
+  FinanceAuditResponseSchema,
+  HealthResponseSchema,
+  HoldingsListSchema,
+  HouseholdSummaryResponseSchema,
+  NetWorthBreakdownResponseSchema,
+  NetWorthHistoryResponseSchema,
+  NetWorthSummarySchema,
+  PaystubsListResponseSchema,
+  PendingActionsResponseSchema,
+  PortfolioPerformanceResponseSchema,
+  PortfolioSummarySchema,
+  RealtimeNetWorthSchema,
+  TaxEstimateResponseSchema,
+  TaxProfileSchema,
+  TransactionsListSchema,
+} from '../../types/api';
+
+describe('demo-api browser demo mode', () => {
+  afterEach(() => {
+    disableBrowserDemoMode();
+    vi.restoreAllMocks();
+  });
+
+  it('toggles browser demo mode cleanly and short-circuits apiRequest without calling fetch', async () => {
+    expect(isBrowserDemoMode()).toBe(false);
+    enableBrowserDemoMode();
+    expect(isBrowserDemoMode()).toBe(true);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const me = await apiRequest('/api/v1/auth/me', { schema: AuthMeResponseSchema });
+    expect(me.household.name).toBe('Alex & Jordan Chen Household');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    disableBrowserDemoMode();
+    expect(isBrowserDemoMode()).toBe(false);
+  });
+
+  it('validates all core demo endpoints against actual Zod schemas', async () => {
+    HealthResponseSchema.parse(await handleDemoApiRequest('/api/v1/health'));
+    AuthMeResponseSchema.parse(await handleDemoApiRequest('/api/v1/auth/me'));
+    HouseholdSummaryResponseSchema.parse(await handleDemoApiRequest('/api/v1/household/summary'));
+    AccountsListResponseSchema.parse(await handleDemoApiRequest('/api/v1/accounts?scope=household'));
+
+    const nwSummary = NetWorthSummarySchema.parse(
+      await handleDemoApiRequest('/api/v1/net-worth/summary?scope=household'),
+    );
+    const nwRealtime = RealtimeNetWorthSchema.parse(
+      await handleDemoApiRequest('/api/v1/net-worth/realtime?scope=household'),
+    );
+    expect(nwRealtime.net_worth_minor).toBe(nwSummary.net_worth_minor);
+
+    for (const range of ['1D', '1W', '1M', '3M', '6M', 'YTD', '1Y', 'ALL']) {
+      const history = NetWorthHistoryResponseSchema.parse(
+        await handleDemoApiRequest(`/api/v1/net-worth/history?scope=household&range=${range}`),
+      );
+      expect(history.points.length).toBeGreaterThan(1);
+      if (range === '1D') {
+        const first = history.points[0]!;
+        const last = history.points[history.points.length - 1]!;
+        expect(last.net_worth_minor - first.net_worth_minor).toBe(nwRealtime.day_change_minor);
+        // Intraday breakdown support
+        NetWorthBreakdownResponseSchema.parse(
+          await handleDemoApiRequest(
+            `/api/v1/net-worth/breakdown?scope=household&date=${encodeURIComponent(first.date)}`,
+          ),
+        );
+      }
+    }
+
+    // Daily breakdown support
+    NetWorthBreakdownResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/net-worth/breakdown?scope=household&date=2026-11-29'),
+    );
+
+    const portfolio = PortfolioSummarySchema.parse(
+      await handleDemoApiRequest('/api/v1/portfolio/summary?scope=household'),
+    );
+    expect(portfolio.total_value_minor).toBeGreaterThan(0);
+    HoldingsListSchema.parse(await handleDemoApiRequest('/api/v1/portfolio/holdings?scope=household'));
+    PortfolioPerformanceResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/portfolio/performance?scope=household'),
+    );
+
+    const cashflow = CashflowSummarySchema.parse(
+      await handleDemoApiRequest('/api/v1/cashflow/summary?scope=household&month=2026-11'),
+    );
+    const sankeyLabels = [
+      ...(cashflow.sankey_nodes ?? []).map((n) => n.label),
+      ...(cashflow.account_flow_nodes ?? []).map((n) => n.label),
+    ];
+    expect(sankeyLabels.some((l) => l.toLowerCase().includes('unallocated cash'))).toBe(false);
+    CashflowModelResponseSchema.parse(await handleDemoApiRequest('/api/v1/cashflow/model?scope=household'));
+    TransactionsListSchema.parse(await handleDemoApiRequest('/api/v1/transactions?scope=household'));
+
+    TaxProfileSchema.parse(await handleDemoApiRequest('/api/v1/tax/profile?tax_year=2025'));
+    PaystubsListResponseSchema.parse(await handleDemoApiRequest('/api/v1/tax/paystubs'));
+    const tax2025 = TaxEstimateResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/tax/estimate?tax_year=2025'),
+    );
+    expect(tax2025.filed_return).toBeTruthy();
+    expect(tax2025.filed_return?.sub_documents.length).toBeGreaterThan(0);
+    expect(tax2025.filed_return?.insights.length).toBeGreaterThan(0);
+
+    const checklistInitial = ChecklistResponseSchema.parse(await handleDemoApiRequest('/api/v1/checklist'));
+    expect(checklistInitial.items.length).toBeGreaterThan(0);
+    expect(checklistInitial.tasks?.length).toBe(checklistInitial.items.length);
+
+    const pendingTask = checklistInitial.items.find((i) => i.status === 'pending')!;
+    await handleDemoApiRequest(`/api/v1/checklist/${encodeURIComponent(pendingTask.task_key)}/status`, {
+      method: 'PATCH',
+      body: { status: 'completed' },
+    });
+    const checklistUpdated = ChecklistResponseSchema.parse(await handleDemoApiRequest('/api/v1/checklist'));
+    expect(checklistUpdated.completed_count).toBe(checklistInitial.completed_count + 1);
+
+    PendingActionsResponseSchema.parse(await handleDemoApiRequest('/api/v1/actions/pending?scope=household'));
+    AdvisorRecommendationsResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/advisor/recommendations?scope=household'),
+    );
+    CreditSummaryResponseSchema.parse(await handleDemoApiRequest('/api/v1/credit/summary?scope=household'));
+    DocumentsListResponseSchema.parse(await handleDemoApiRequest('/api/v1/documents?scope=household'));
+    const audit = FinanceAuditResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/system/finance-audit?scope=household'),
+    );
+    expect(audit.score_pct).toBe(100);
+    expect(audit.fail_count).toBe(0);
+  });
+});

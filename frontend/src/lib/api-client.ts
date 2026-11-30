@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { handleDemoApiRequest, isBrowserDemoMode } from './demo-api';
 
 let inMemoryCsrfToken: string | null = null;
 let onUnauthorizedCallback: (() => void) | null = null;
@@ -51,6 +52,18 @@ export async function apiRequest<T>(
     timeoutMs?: number;
   },
 ): Promise<T> {
+  if (isBrowserDemoMode()) {
+    const demoJson = await handleDemoApiRequest(path, {
+      ...(options?.method !== undefined ? { method: options.method } : {}),
+      ...(options?.body !== undefined ? { body: options.body } : {}),
+      ...(options?.formData !== undefined ? { formData: options.formData } : {}),
+    });
+    if (options?.schema) {
+      return options.schema.parse(demoJson);
+    }
+    return demoJson as T;
+  }
+
   const method = options?.method ?? 'GET';
   const headers: Record<string, string> = {
     'X-Requested-With': 'FinClient',

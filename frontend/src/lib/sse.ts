@@ -1,4 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { isBrowserDemoMode } from './demo-api';
 
 export type SseConnectionState = 'connected' | 'reconnecting' | 'polling';
 
@@ -25,6 +26,11 @@ export function startSyncStream(
   queryClient: QueryClient,
   onStateChange: (state: SseConnectionState) => void,
 ): () => void {
+  if (isBrowserDemoMode()) {
+    onStateChange('connected');
+    return () => {};
+  }
+
   let stopped = false;
 
   const connect = () => {

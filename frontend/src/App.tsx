@@ -1,6 +1,12 @@
 import { lazy, startTransition, Suspense, useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import { keepPreviousData, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { apiRequest, clearInMemoryCsrfToken, setOnUnauthorized } from './lib/api-client';
+import {
+  disableBrowserDemoMode,
+  enableBrowserDemoMode,
+  isBrowserDemoMode,
+  isDemoModeLocked,
+} from './lib/demo-api';
 import { prefetchRouteData } from './lib/route-prefetch';
 import { startSyncStream, stopSyncStream, type SseConnectionState } from './lib/sse';
 import {
@@ -167,7 +173,7 @@ const VALID_ROUTES: readonly NavRoute[] = [
 
 function routeFromPathname(pathname: string): NavRoute {
   const clean = pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
-  if (!clean) return 'overview';
+  if (!clean || clean === 'index.html') return 'overview';
   if (clean === 'taxes') return 'tax';
   return (VALID_ROUTES as readonly string[]).includes(clean) ? (clean as NavRoute) : 'overview';
 }
@@ -182,6 +188,9 @@ function FinRoot() {
   const togglePrivacyMode = useUiStore((s) => s.togglePrivacyMode);
   const idleTimeoutMinutes = useUiStore((s) => s.idleTimeoutMinutes);
 
+  const demoLocked = isDemoModeLocked();
+  const [demoMode, setDemoMode] = useState<boolean>(() => isBrowserDemoMode());
+  const [demoBannerDismissed, setDemoBannerDismissed] = useState(false);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [session, setSession] = useState<AuthMeResponse | null>(null);
   const [booting, setBooting] = useState(true);
@@ -189,15 +198,18 @@ function FinRoot() {
     typeof window !== 'undefined' ? routeFromPathname(window.location.pathname) : 'overview',
   );
 
-  const navigate = useCallback((next: NavRoute) => {
-    startTransition(() => setRoute(next));
-    if (typeof window !== 'undefined') {
-      const targetPath = pathForRoute(next);
-      if (window.location.pathname !== targetPath) {
-        window.history.pushState({}, '', targetPath);
+  const navigate = useCallback(
+    (next: NavRoute) => {
+      startTransition(() => setRoute(next));
+      if (typeof window !== 'undefined' && !demoLocked && !demoMode) {
+        const targetPath = pathForRoute(next);
+        if (window.location.pathname !== targetPath) {
+          window.history.pushState({}, '', targetPath);
+        }
       }
-    }
-  }, []);
+    },
+    [demoLocked, demoMode],
+  );
 
   const handlePrefetchRoute = useCallback(
     (targetRoute: NavRoute) => {
@@ -231,7 +243,68 @@ function FinRoot() {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
 
+  const loadHealthAndSession = useCallback(async () => {
+    try {
+      const h = await apiRequest('/api/v1/health', {
+        schema: HealthResponseSchema,
+        skipAuthRedirect: true,
+      });
+      setHealth(h);
+      if (h.vault_unlocked) {
+        try {
+          const me = await apiRequest('/api/v1/auth/me', {
+            schema: AuthMeResponseSchema,
+            skipAuthRedirect: true,
+          });
+          setSession(me);
+        } catch {
+          setSession(null);
+        }
+      } else {
+        setSession(null);
+      }
+    } catch {
+      setHealth({
+        status: 'unreachable',
+        version: '0.1.0',
+        vault_initialized: true,
+        vault_unlocked: false,
+        deployment_mode: 'local',
+      });
+      setSession(null);
+    }
+  }, []);
+
+  const handleStartDemo = useCallback(async () => {
+    enableBrowserDemoMode();
+    setDemoMode(true);
+    setDemoBannerDismissed(false);
+    clearInMemoryCsrfToken();
+    queryClient.clear();
+    setRoute('overview');
+    await loadHealthAndSession();
+  }, [loadHealthAndSession]);
+
+  const handleExitDemo = useCallback(async () => {
+    if (demoLocked) return;
+    disableBrowserDemoMode();
+    setDemoMode(false);
+    setDemoBannerDismissed(false);
+    stopSyncStream();
+    clearInMemoryCsrfToken();
+    queryClient.clear();
+    setSession(null);
+    setIdleWarningSec(null);
+    await loadHealthAndSession();
+  }, [demoLocked, loadHealthAndSession]);
+
   const handleLockVault = useCallback(async () => {
+    if (demoMode) {
+      if (!demoLocked) {
+        await handleExitDemo();
+      }
+      return;
+    }
     stopSyncStream();
     try {
       await apiRequest('/api/v1/vault/lock', { method: 'POST', skipAuthRedirect: true });
@@ -244,48 +317,26 @@ function FinRoot() {
       setIdleWarningSec(null);
       setHealth((h) => (h ? { ...h, vault_initialized: true, vault_unlocked: false } : h));
     }
-  }, []);
+  }, [demoMode, demoLocked, handleExitDemo]);
 
   // Boot check: health + session
   useEffect(() => {
     setOnUnauthorized(() => {
+      if (isBrowserDemoMode()) return;
       stopSyncStream();
       queryClient.clear();
       setSession(null);
     });
 
     const boot = async () => {
-      try {
-        const h = await apiRequest('/api/v1/health', {
-          schema: HealthResponseSchema,
-          skipAuthRedirect: true,
-        });
-        setHealth(h);
-        if (h.vault_unlocked) {
-          try {
-            const me = await apiRequest('/api/v1/auth/me', {
-              schema: AuthMeResponseSchema,
-              skipAuthRedirect: true,
-            });
-            setSession(me);
-          } catch {
-            setSession(null);
-          }
-        }
-      } catch {
-        setHealth({
-          status: 'unreachable',
-          version: '0.1.0',
-          vault_initialized: true,
-          vault_unlocked: false,
-          deployment_mode: 'local',
-        });
-      } finally {
-        setBooting(false);
+      if (isBrowserDemoMode()) {
+        setDemoMode(true);
       }
+      await loadHealthAndSession();
+      setBooting(false);
     };
     void boot();
-  }, []);
+  }, [loadHealthAndSession]);
 
   // SSE stream when unlocked
   useEffect(() => {
@@ -389,6 +440,7 @@ function FinRoot() {
     return (
       <VaultGate
         vaultInitialized={health?.vault_initialized ?? true}
+        onStartDemo={() => void handleStartDemo()}
         onUnlocked={(unlockedSession) => {
           setSession(unlockedSession);
           setHealth((h) => (h ? { ...h, vault_initialized: true, vault_unlocked: true } : h));
@@ -399,6 +451,48 @@ function FinRoot() {
 
   return (
     <>
+      {demoMode && !demoBannerDismissed && (
+        <div
+          role="status"
+          data-testid="demo-mode-banner"
+          className="w-full border-b px-4 py-1.5 text-xs flex items-center justify-between gap-3"
+          style={{
+            backgroundColor: 'var(--brand-subtle)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <span className="font-medium truncate">
+            Interactive Demo Mode — Synthetic Data (Zero Download)
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {!demoLocked && (
+              <button
+                type="button"
+                data-testid="exit-demo-btn"
+                onClick={() => void handleExitDemo()}
+                className="rounded-md border px-2 py-0.5 text-[11px] font-semibold cursor-pointer"
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  backgroundColor: 'var(--bg-surface)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                Exit Demo
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Dismiss demo banner"
+              onClick={() => setDemoBannerDismissed(true)}
+              className="px-1 text-[11px] cursor-pointer"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
       <AppShell
         activeRoute={route}
         onNavigate={navigate}

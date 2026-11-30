@@ -1,4 +1,5 @@
 import { forwardRef, type InputHTMLAttributes, type ReactNode } from 'react';
+import { useUiStore } from '../../stores/ui-store';
 
 interface TextInputProps extends InputHTMLAttributes<HTMLInputElement> {
   label?: string;
@@ -7,12 +8,28 @@ interface TextInputProps extends InputHTMLAttributes<HTMLInputElement> {
   prefixIcon?: ReactNode;
   suffix?: ReactNode;
   compact?: boolean;
+  sensitive?: boolean;
 }
 
 export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(function TextInput(
-  { label, hint, error, prefixIcon, suffix, compact = false, className = '', id, ...rest },
+  {
+    label,
+    hint,
+    error,
+    prefixIcon,
+    suffix,
+    compact = false,
+    sensitive = false,
+    className = '',
+    id,
+    type,
+    autoComplete,
+    ...rest
+  },
   ref,
 ) {
+  const privacyMode = useUiStore((s) => s.privacyMode);
+  const masked = sensitive && privacyMode;
   const inputId = id ?? (label ? `input-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : undefined);
   const heightCls = compact ? 'h-8 text-xs' : 'h-10 text-sm';
 
@@ -47,6 +64,12 @@ export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(function T
             borderColor: error ? 'var(--status-error)' : 'var(--border-strong)',
           }}
           {...rest}
+          {...(masked
+            ? { type: 'password', autoComplete: 'off', 'data-privacy-masked': 'true' }
+            : {
+                ...(type !== undefined ? { type } : {}),
+                ...(autoComplete !== undefined ? { autoComplete } : {}),
+              })}
         />
         {suffix && (
           <span
