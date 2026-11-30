@@ -128,11 +128,21 @@ def ensure_schema(engine: Engine) -> list[str]:
             "match_value_2": "VARCHAR(256)",
             "match_combinator": "VARCHAR(8) NOT NULL DEFAULT 'AND'",
             "amount_direction": "VARCHAR(16)",
+            "stop_processing": "BOOLEAN NOT NULL DEFAULT 1",
         }
         for col_name, col_ddl in rule_col_ddls.items():
             if col_name not in existing_rule_cols:
                 conn.execute(text(f'ALTER TABLE categorization_rules ADD COLUMN {col_name} {col_ddl}'))
                 changes.append(f"categorization_rules.{col_name}")
+        existing_tx_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(transactions)"))}
+        tx_col_ddls = {
+            "parent_transaction_id": "VARCHAR(36)",
+            "tags_json": "TEXT NOT NULL DEFAULT '[]'",
+        }
+        for col_name, col_ddl in tx_col_ddls.items():
+            if col_name not in existing_tx_cols:
+                conn.execute(text(f"ALTER TABLE transactions ADD COLUMN {col_name} {col_ddl}"))
+                changes.append(f"transactions.{col_name}")
         existing_paystub_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(paystub_snapshots)"))}
         paystub_col_ddls = {
             "source_document_id": "VARCHAR(36) REFERENCES vault_documents(id) ON DELETE SET NULL",

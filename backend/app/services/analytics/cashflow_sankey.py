@@ -444,7 +444,7 @@ def compute_cashflow_summary(
         Transaction.account_id.in_(acc_ids),
         Transaction.posted_date >= start,
         Transaction.posted_date < end,
-        Transaction.status != "removed",
+        Transaction.status.notin_(("removed", "split_parent")),
         Transaction.is_excluded_from_cashflow.is_(False),
         Transaction.is_quarantined.is_(False),
     ]
@@ -529,7 +529,7 @@ def compute_cashflow_summary(
                         Transaction.amount_minor > 0,
                         Transaction.posted_date >= start,
                         Transaction.posted_date < end,
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_quarantined.is_(False),
                     )
                 )
@@ -1182,7 +1182,7 @@ def compute_account_flow_graph(
                     Transaction.account_id.in_(acc_ids),
                     Transaction.posted_date >= start,
                     Transaction.posted_date < end,
-                    Transaction.status != "removed",
+                    Transaction.status.notin_(("removed", "split_parent")),
                     Transaction.is_quarantined.is_(False),
                 )
             )
@@ -1631,7 +1631,7 @@ def compute_ledger_network(
                         Transaction.account_id.in_(acc_ids),
                         Transaction.posted_date >= start,
                         Transaction.posted_date < end,
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_quarantined.is_(False),
                     )
                 )
@@ -2083,7 +2083,7 @@ def compute_cashflow_audit(
                         Transaction.account_id.in_(acc_ids),
                         Transaction.posted_date >= start,
                         Transaction.posted_date < end,
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_quarantined.is_(False),
                     )
                 )
@@ -2103,7 +2103,7 @@ def compute_cashflow_audit(
                         Transaction.posted_date >= prev3_start,
                         Transaction.posted_date < start,
                         Transaction.amount_minor < 0,
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_internal_transfer.is_(False),
                         Transaction.is_excluded_from_cashflow.is_(False),
                         Transaction.is_quarantined.is_(False),

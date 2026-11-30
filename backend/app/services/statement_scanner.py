@@ -533,7 +533,7 @@ def get_plaid_tx_coverage_start(db: Session, acc: Account) -> date | None:
         select(func.min(Transaction.posted_date)).where(
             and_(
                 Transaction.account_id == acc.id,
-                Transaction.status != "removed",
+                Transaction.status.notin_(("removed", "split_parent")),
                 or_(
                     Transaction.external_tx_id.like("plaid:%"),
                     Transaction.external_tx_id.like("plaid_inv:%"),

@@ -188,7 +188,7 @@ def compute_portfolio_quant_analytics(
                 select(Transaction).where(
                     and_(
                         Transaction.account_id.in_(inv_ids),
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_quarantined.is_(False),
                         Transaction.posted_date >= year_ago,
                         Transaction.posted_date <= today,
@@ -235,7 +235,7 @@ def compute_portfolio_quant_analytics(
                 select(Transaction).where(
                     and_(
                         Transaction.account_id.in_(all_hh_ids),
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_quarantined.is_(False),
                         Transaction.posted_date >= wash_window_start,
                         Transaction.posted_date <= wash_window_end,

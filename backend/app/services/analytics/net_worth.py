@@ -148,7 +148,7 @@ def _guarded_today_account_balances(
                             Transaction.account_id == acc.id,
                             Transaction.amount_minor <= -(drop_minor // 2),
                             Transaction.posted_date >= cutoff_tx_dt,
-                            Transaction.status != "removed",
+                            Transaction.status.notin_(("removed", "split_parent")),
                         )
                     )
                     .limit(1)
@@ -187,7 +187,7 @@ def _guarded_today_account_balances(
                             Transaction.account_id == acc.id,
                             Transaction.amount_minor >= (spike_minor // 2),
                             Transaction.posted_date >= cutoff_tx_dt,
-                            Transaction.status != "removed",
+                            Transaction.status.notin_(("removed", "split_parent")),
                         )
                     )
                     .limit(1)
@@ -1192,7 +1192,7 @@ def compute_net_worth_timeseries(
                 .where(
                     and_(
                         Transaction.account_id.in_(acc_ids),
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_internal_transfer.is_(False),
                         Transaction.is_excluded_from_cashflow.is_(False),
                         Transaction.is_quarantined.is_(False),
@@ -1490,7 +1490,7 @@ def compute_net_worth_history(
                     .where(
                         and_(
                             Transaction.account_id.in_(acc_ids),
-                            Transaction.status != "removed",
+                            Transaction.status.notin_(("removed", "split_parent")),
                             Transaction.is_internal_transfer.is_(False),
                             Transaction.is_excluded_from_cashflow.is_(False),
                             Transaction.is_quarantined.is_(False),
@@ -1828,7 +1828,7 @@ def compute_net_worth_history(
                         Transaction.account_id.in_(attr_acc_ids),
                         Transaction.posted_date >= attr_start,
                         Transaction.posted_date <= today,
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_quarantined.is_(False),
                         Transaction.is_internal_transfer.is_(False),
                         Transaction.is_excluded_from_cashflow.is_(False),
@@ -1967,7 +1967,7 @@ def compute_net_worth_date_breakdown(
                 .where(
                     and_(
                         Transaction.account_id.in_(acc_ids),
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_internal_transfer.is_(False),
                         Transaction.is_excluded_from_cashflow.is_(False),
                         Transaction.is_quarantined.is_(False),

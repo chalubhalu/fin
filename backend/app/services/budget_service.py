@@ -122,7 +122,7 @@ def get_flex_budget(
                         Transaction.account_id.in_(acc_ids),
                         Transaction.posted_date >= start,
                         Transaction.posted_date < end,
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_internal_transfer.is_(False),
                         Transaction.is_excluded_from_cashflow.is_(False),
                         Transaction.is_quarantined.is_(False),

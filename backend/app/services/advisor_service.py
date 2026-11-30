@@ -338,7 +338,7 @@ def generate_recommendations(
                         Transaction.account_id.in_(acc_ids),
                         Transaction.category_id.is_(None),
                         Transaction.is_internal_transfer.is_(False),
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                     )
                 )
             )

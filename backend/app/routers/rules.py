@@ -33,6 +33,21 @@ class RuleCreateRequest(BaseModel):
     assign_category_id: str | None = None
     assign_merchant_name: str | None = Field(default=None, max_length=255)
     mark_as_transfer: bool = False
+    stop_processing: bool = True
+
+
+class RulePatchRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    priority: int | None = Field(default=None, ge=1, le=10000)
+    is_active: bool | None = None
+    stop_processing: bool | None = None
+    assign_category_id: str | None = None
+    assign_merchant_name: str | None = Field(default=None, max_length=255)
+    mark_as_transfer: bool | None = None
+
+
+class RuleReorderRequest(BaseModel):
+    rule_ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class RuleApplyRequest(BaseModel):
@@ -72,6 +87,7 @@ def _rule_dto(r: CategorizationRule) -> dict[str, Any]:
         "assign_category_id": r.assign_category_id,
         "assign_merchant_name": r.assign_merchant_name,
         "mark_as_transfer": r.mark_as_transfer,
+        "stop_processing": bool(getattr(r, "stop_processing", True)),
         "is_active": r.is_active,
     }
 
@@ -114,7 +130,74 @@ def post_rule(
         match_value_2=payload.match_value_2,
         match_combinator=payload.match_combinator or "AND",
         amount_direction=payload.amount_direction,
+        stop_processing=payload.stop_processing,
     )
+    return _rule_dto(rule)
+
+
+@router.put("/rules/reorder")
+def put_rules_reorder(
+    payload: RuleReorderRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    rules = list(
+        db.scalars(select(CategorizationRule).where(CategorizationRule.household_id == ctx.household_id))
+    )
+    by_id = {r.id: r for r in rules}
+    prio = 10
+    seen: set[str] = set()
+    for rid in payload.rule_ids:
+        r = by_id.get(rid)
+        if r is not None and rid not in seen:
+            r.priority = prio
+            prio += 10
+            seen.add(rid)
+    for r in sorted(rules, key=lambda item: (item.priority, item.created_at)):
+        if r.id not in seen:
+            r.priority = prio
+            prio += 10
+    db.commit()
+    ordered = list(
+        db.scalars(
+            select(CategorizationRule)
+            .where(CategorizationRule.household_id == ctx.household_id)
+            .order_by(CategorizationRule.priority.asc(), CategorizationRule.created_at.asc())
+        )
+    )
+    return {"rules": [_rule_dto(r) for r in ordered]}
+
+
+@router.patch("/rules/{rule_id}")
+def patch_rule(
+    rule_id: str,
+    payload: RulePatchRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    rule = db.scalar(
+        select(CategorizationRule).where(
+            and_(CategorizationRule.id == rule_id, CategorizationRule.household_id == ctx.household_id)
+        )
+    )
+    if rule is None:
+        raise ApiError("NOT_FOUND", "Rule not found", status_code=404)
+    if payload.name is not None:
+        rule.name = payload.name.strip()
+    if payload.priority is not None:
+        rule.priority = payload.priority
+    if payload.is_active is not None:
+        rule.is_active = payload.is_active
+    if payload.stop_processing is not None:
+        rule.stop_processing = payload.stop_processing
+    if payload.assign_category_id is not None:
+        rule.assign_category_id = payload.assign_category_id
+    if payload.assign_merchant_name is not None:
+        rule.assign_merchant_name = payload.assign_merchant_name.strip() or None
+    if payload.mark_as_transfer is not None:
+        rule.mark_as_transfer = payload.mark_as_transfer
+    db.commit()
+    db.refresh(rule)
     return _rule_dto(rule)
 
 

@@ -412,7 +412,7 @@ def infer_monthly_investment_flows(
                     Transaction.external_tx_id.like("plaid_inv:%"),
                     Transaction.amount_minor > 0,
                     Transaction.posted_date >= cutoff_dt,
-                    Transaction.status != "removed",
+                    Transaction.status.notin_(("removed", "split_parent")),
                 )
             )
         )
@@ -439,7 +439,7 @@ def infer_monthly_investment_flows(
                         Transaction.account_id.in_(non_inv_ids),
                         Transaction.amount_minor < 0,
                         Transaction.posted_date >= cutoff_dt,
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                     )
                 )
             )
@@ -555,7 +555,7 @@ def get_actuals_suggestion(
                 and_(
                     Transaction.account_id.in_(acc_ids),
                     Transaction.amount_minor != 0,
-                    Transaction.status != "removed",
+                    Transaction.status.notin_(("removed", "split_parent")),
                     Transaction.is_internal_transfer.is_(False),
                     Transaction.is_excluded_from_cashflow.is_(False),
                     Transaction.is_quarantined.is_(False),
@@ -1066,7 +1066,7 @@ def compute_final_destination_savings_flows(
                         Transaction.account_id.in_(list(dep_ids)),
                         Transaction.posted_date >= start,
                         Transaction.posted_date < end,
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_quarantined.is_(False),
                     )
                 )
@@ -1133,7 +1133,7 @@ def compute_final_destination_savings_flows(
                         Transaction.amount_minor > 0,
                         Transaction.posted_date >= start,
                         Transaction.posted_date < end,
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_quarantined.is_(False),
                     )
                 )
@@ -1173,7 +1173,7 @@ def compute_final_destination_savings_flows(
                         Transaction.posted_date >= inflow_window_start,
                         Transaction.posted_date < inflow_window_end,
                         Transaction.transfer_pair_tx_id.is_(None),
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_quarantined.is_(False),
                     )
                 )
@@ -1192,7 +1192,7 @@ def compute_final_destination_savings_flows(
                             Transaction.amount_minor < 0,
                             Transaction.posted_date >= start,
                             Transaction.posted_date < end,
-                            Transaction.status != "removed",
+                            Transaction.status.notin_(("removed", "split_parent")),
                             Transaction.is_quarantined.is_(False),
                         )
                     )

@@ -131,6 +131,7 @@ def create_rule(
     match_value_2: str | None = None,
     match_combinator: str = "AND",
     amount_direction: str | None = None,
+    stop_processing: bool = True,
 ) -> CategorizationRule:
     _compiled, _compiled2, cat, norm_comb, norm_dir = _validate_rule_inputs(
         db,
@@ -167,6 +168,7 @@ def create_rule(
         assign_category_id=assign_category_id,
         assign_merchant_name=assign_merchant_name.strip() if assign_merchant_name else None,
         mark_as_transfer=eff_mark_transfer,
+        stop_processing=stop_processing,
     )
     db.add(rule)
     db.commit()
@@ -288,7 +290,7 @@ def _visible_active_txs(db: Session, ctx: ViewerContext) -> list[Transaction]:
                     Account.household_id == ctx.household_id,
                     Account.is_suppressed.is_(False),
                     or_(Account.visibility == "household", Account.owner_user_id == ctx.user_id),
-                    Transaction.status != "removed",
+                    Transaction.status.notin_(("removed", "split_parent")),
                     Transaction.is_quarantined.is_(False),
                 )
             )
@@ -433,6 +435,7 @@ def apply_rules(
     matched_count = 0
     updated_count = 0
     for tx in txs:
+        tx_changed = False
         for r in rules:
             if _matches_rule(r, tx, compiled[r.id], compiled_2[r.id]):
                 matched_count += 1
@@ -442,7 +445,7 @@ def apply_rules(
                     assign_cat is not None and assign_cat.group_type in ("expense", "income") and not eff_mark_transfer
                 )
                 if _would_rule_change_tx(tx, r.assign_category_id, r.assign_merchant_name, eff_mark_transfer, clear_transfer):
-                    updated_count += 1
+                    tx_changed = True
                     if not dry_run:
                         if r.assign_category_id is not None:
                             tx.category_id = r.assign_category_id
@@ -454,7 +457,10 @@ def apply_rules(
                         elif clear_transfer:
                             tx.is_internal_transfer = False
                             tx.is_excluded_from_cashflow = False
-                break
+                if getattr(r, "stop_processing", True):
+                    break
+        if tx_changed:
+            updated_count += 1
 
     if not dry_run and updated_count > 0:
         db.commit()

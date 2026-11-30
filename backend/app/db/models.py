@@ -16,6 +16,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -268,6 +269,8 @@ class Transaction(Base):
     is_quarantined: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_reviewed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    parent_transaction_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    tags_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]", server_default=text("'[]'"))
     import_batch_id: Mapped[str | None] = mapped_column(ForeignKey("import_batches.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
 
@@ -316,6 +319,7 @@ class CategorizationRule(Base):
     assign_category_id: Mapped[str | None] = mapped_column(ForeignKey("categories.id", ondelete="SET NULL"), nullable=True)
     assign_merchant_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     mark_as_transfer: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    stop_processing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("1"))
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
 

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from datetime import date
-
-from typing import Literal
+import json
+import secrets
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.db.models import Account, Category, Transaction
@@ -38,6 +39,64 @@ class TransactionPatch(BaseModel):
     is_excluded_from_cashflow: bool | None = None
     is_internal_transfer: bool | None = None
     is_reviewed: bool | None = None
+    tags: list[str] | None = None
+
+
+class SplitItemInput(BaseModel):
+    amount_minor: int
+    category_id: str | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+    tags: list[str] | None = None
+
+
+class TransactionSplitRequest(BaseModel):
+    splits: list[SplitItemInput] = Field(min_length=2, max_length=50)
+
+
+class TransactionBulkRequest(BaseModel):
+    tx_ids: list[str] = Field(min_length=1, max_length=500)
+    category_id: str | None = None
+    add_tags: list[str] | None = None
+    remove_tags: list[str] | None = None
+    is_excluded_from_cashflow: bool | None = None
+    is_reviewed: bool | None = None
+
+
+class CategoryCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    group_type: Literal["expense", "income", "transfer"] = "expense"
+    color: str = Field(default="#64748B", max_length=16)
+
+
+class CategoryPatchRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    group_type: Literal["expense", "income", "transfer"] | None = None
+    color: str | None = Field(default=None, max_length=16)
+
+
+def _parse_tags(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return [str(t).strip() for t in parsed if str(t).strip()]
+    except Exception:
+        pass
+    return []
+
+
+def _clean_tags(tags: list[str] | None) -> list[str]:
+    if not tags:
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for t in tags:
+        s = str(t).strip()[:40]
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            out.append(s)
+    return out
 
 
 def _tx_dto(tx: Transaction, acc: Account | None = None) -> dict:
@@ -60,6 +119,8 @@ def _tx_dto(tx: Transaction, acc: Account | None = None) -> dict:
         "is_excluded_from_cashflow": tx.is_excluded_from_cashflow,
         "is_reviewed": tx.is_reviewed,
         "notes": tx.notes,
+        "parent_transaction_id": getattr(tx, "parent_transaction_id", None),
+        "tags": _parse_tags(getattr(tx, "tags_json", "[]")),
         "import_batch_id": tx.import_batch_id,
     }
 
@@ -74,6 +135,7 @@ def get_transactions(
     category_ids: str | None = Query(default=None),
     tx_ids: str | None = Query(default=None),
     include_transfers: bool | None = Query(default=None),
+    tag: str | None = Query(default=None),
     search: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -86,7 +148,7 @@ def get_transactions(
     if not acc_ids:
         return {"items": [], "total": 0}
 
-    conds = [Transaction.account_id.in_(acc_ids), Transaction.status != "removed"]
+    conds = [Transaction.account_id.in_(acc_ids), Transaction.status.notin_(("removed", "split_parent"))]
     if date_from is not None:
         conds.append(Transaction.posted_date >= date_from)
     if date_to is not None:
@@ -112,6 +174,8 @@ def get_transactions(
             return {"items": [], "total": 0}
     if include_transfers is False:
         conds.append(Transaction.is_internal_transfer.is_(False))
+    if tag and tag.strip():
+        conds.append(Transaction.tags_json.ilike(f'%"{tag.strip()}"%'))
     if search:
         term = f"%{search.strip()}%"
         conds.append(or_(Transaction.merchant_normalized.ilike(term), Transaction.description_raw.ilike(term)))
@@ -167,9 +231,165 @@ def patch_transaction(
         tx.is_internal_transfer = payload.is_internal_transfer
     if payload.is_reviewed is not None:
         tx.is_reviewed = payload.is_reviewed
+    if payload.tags is not None:
+        tx.tags_json = json.dumps(_clean_tags(payload.tags))
     db.commit()
     db.refresh(tx)
     return _tx_dto(tx, db.get(Account, tx.account_id))
+
+
+@router.post("/transactions/{tx_id}/split")
+def split_transaction(
+    tx_id: str,
+    payload: TransactionSplitRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    parent = get_visible_transaction_or_404(db, ctx, tx_id)
+    if parent.parent_transaction_id is not None:
+        raise ApiError("VALIDATION_ERROR", "Cannot split a child split transaction.", status_code=422)
+    if parent.status == "split_parent":
+        raise ApiError("VALIDATION_ERROR", "Transaction is already split.", status_code=422)
+    if parent.amount_minor == 0:
+        raise ApiError("VALIDATION_ERROR", "Cannot split a zero-amount transaction.", status_code=422)
+
+    parent_sign = 1 if parent.amount_minor > 0 else -1
+    total_split = 0
+    for idx, item in enumerate(payload.splits):
+        if item.amount_minor == 0:
+            raise ApiError("VALIDATION_ERROR", f"Split #{idx + 1} must be non-zero.", status_code=422)
+        if (1 if item.amount_minor > 0 else -1) != parent_sign:
+            raise ApiError("VALIDATION_ERROR", f"Split #{idx + 1} must have the same sign as the parent transaction.", status_code=422)
+        if item.category_id is not None:
+            cat = db.scalar(
+                select(Category).where(and_(Category.id == item.category_id, Category.household_id == ctx.household_id))
+            )
+            if cat is None:
+                raise ApiError("NOT_FOUND", "Split category not found.", status_code=404)
+        total_split += item.amount_minor
+
+    if total_split != parent.amount_minor:
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"Split amounts ({total_split}) must equal parent amount ({parent.amount_minor}) to the exact cent.",
+            status_code=422,
+        )
+
+    parent.status = "split_parent"
+    parent.is_excluded_from_cashflow = True
+    acc = db.get(Account, parent.account_id)
+    created_children: list[Transaction] = []
+    for idx, item in enumerate(payload.splits):
+        child_tags = _clean_tags(item.tags if item.tags is not None else _parse_tags(parent.tags_json))
+        child = Transaction(
+            household_id=parent.household_id,
+            account_id=parent.account_id,
+            external_tx_id=None,
+            idempotency_fingerprint=f"{parent.idempotency_fingerprint}:split:{idx}:{secrets.token_hex(4)}",
+            posted_date=parent.posted_date,
+            amount_minor=item.amount_minor,
+            currency=parent.currency,
+            status="posted",
+            merchant_raw=parent.merchant_raw,
+            merchant_normalized=parent.merchant_normalized,
+            description_raw=parent.description_raw,
+            category_id=item.category_id if item.category_id is not None else parent.category_id,
+            is_internal_transfer=False,
+            is_excluded_from_cashflow=False,
+            is_quarantined=parent.is_quarantined,
+            is_reviewed=True,
+            notes=item.notes if item.notes is not None else parent.notes,
+            parent_transaction_id=parent.id,
+            tags_json=json.dumps(child_tags),
+            import_batch_id=parent.import_batch_id,
+        )
+        db.add(child)
+        created_children.append(child)
+
+    db.commit()
+    for ch in created_children:
+        db.refresh(ch)
+    return {"parent_id": parent.id, "splits": [_tx_dto(ch, acc) for ch in created_children]}
+
+
+@router.delete("/transactions/{tx_id}/split")
+def unsplit_transaction(
+    tx_id: str,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    target = get_visible_transaction_or_404(db, ctx, tx_id)
+    parent = (
+        get_visible_transaction_or_404(db, ctx, target.parent_transaction_id)
+        if target.parent_transaction_id is not None
+        else target
+    )
+    if parent.status != "split_parent":
+        raise ApiError("VALIDATION_ERROR", "Transaction is not split.", status_code=422)
+
+    children = list(db.scalars(select(Transaction).where(Transaction.parent_transaction_id == parent.id)))
+    for ch in children:
+        db.delete(ch)
+    parent.status = "posted"
+    parent.is_excluded_from_cashflow = False
+    db.commit()
+    db.refresh(parent)
+    return {"restored": _tx_dto(parent, db.get(Account, parent.account_id)), "deleted_splits": len(children)}
+
+
+@router.post("/transactions/bulk")
+def bulk_update_transactions(
+    payload: TransactionBulkRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    unique_ids = list(dict.fromkeys(payload.tx_ids))
+    visible_acc_ids = [a.id for a in db.scalars(scoped_accounts_stmt(ctx, "household"))]
+    if not visible_acc_ids:
+        raise ApiError("NOT_FOUND", "One or more transactions not found.", status_code=404)
+
+    txs = list(
+        db.scalars(
+            select(Transaction).where(
+                and_(
+                    Transaction.id.in_(unique_ids),
+                    Transaction.account_id.in_(visible_acc_ids),
+                    Transaction.status.notin_(("removed", "split_parent")),
+                )
+            )
+        )
+    )
+    if len(txs) != len(unique_ids):
+        raise ApiError("NOT_FOUND", "One or more transactions not found or not visible.", status_code=404)
+
+    cat: Category | None = None
+    if payload.category_id is not None:
+        cat = db.scalar(
+            select(Category).where(and_(Category.id == payload.category_id, Category.household_id == ctx.household_id))
+        )
+        if cat is None:
+            raise ApiError("NOT_FOUND", "Category not found.", status_code=404)
+
+    add_tags = _clean_tags(payload.add_tags)
+    remove_set = {t.lower() for t in _clean_tags(payload.remove_tags)}
+
+    for tx in txs:
+        if cat is not None:
+            tx.category_id = cat.id
+            if cat.group_type in ("expense", "income") and payload.is_excluded_from_cashflow is None:
+                tx.is_internal_transfer = False
+                tx.is_excluded_from_cashflow = False
+        if payload.is_excluded_from_cashflow is not None:
+            tx.is_excluded_from_cashflow = payload.is_excluded_from_cashflow
+        if payload.is_reviewed is not None:
+            tx.is_reviewed = payload.is_reviewed
+        if add_tags or remove_set:
+            curr = [t for t in _parse_tags(tx.tags_json) if t.lower() not in remove_set]
+            merged = _clean_tags(curr + add_tags)
+            tx.tags_json = json.dumps(merged)
+
+    db.commit()
+    return {"updated_count": len(txs)}
 
 
 @router.get("/categories")
@@ -184,6 +404,71 @@ def get_categories(
             for c in cats
         ]
     }
+
+
+@router.post("/categories", status_code=201)
+def create_category(
+    payload: CategoryCreateRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    clean_name = payload.name.strip()
+    existing = db.scalar(
+        select(Category).where(and_(Category.household_id == ctx.household_id, func.lower(Category.name) == clean_name.lower()))
+    )
+    if existing is not None:
+        raise ApiError("CONFLICT", f"Category '{clean_name}' already exists.", status_code=409)
+    cat = Category(
+        household_id=ctx.household_id,
+        name=clean_name,
+        group_type=payload.group_type,
+        color=payload.color.strip() or "#64748B",
+        is_system=False,
+    )
+    db.add(cat)
+    db.commit()
+    db.refresh(cat)
+    return {"id": cat.id, "name": cat.name, "group_type": cat.group_type, "color": cat.color, "is_system": cat.is_system}
+
+
+@router.patch("/categories/{cat_id}")
+def patch_category(
+    cat_id: str,
+    payload: CategoryPatchRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    cat = db.scalar(select(Category).where(and_(Category.id == cat_id, Category.household_id == ctx.household_id)))
+    if cat is None:
+        raise ApiError("NOT_FOUND", "Category not found.", status_code=404)
+    if payload.name is not None:
+        cat.name = payload.name.strip()
+    if payload.group_type is not None:
+        cat.group_type = payload.group_type
+    if payload.color is not None:
+        cat.color = payload.color.strip() or cat.color
+    db.commit()
+    db.refresh(cat)
+    return {"id": cat.id, "name": cat.name, "group_type": cat.group_type, "color": cat.color, "is_system": cat.is_system}
+
+
+@router.delete("/categories/{cat_id}")
+def delete_category(
+    cat_id: str,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    cat = db.scalar(select(Category).where(and_(Category.id == cat_id, Category.household_id == ctx.household_id)))
+    if cat is None:
+        raise ApiError("NOT_FOUND", "Category not found.", status_code=404)
+    res = db.execute(
+        update(Transaction)
+        .where(and_(Transaction.household_id == ctx.household_id, Transaction.category_id == cat.id))
+        .values(category_id=None)
+    )
+    db.delete(cat)
+    db.commit()
+    return {"deleted": True, "cleared_transactions": int(res.rowcount or 0)}
 
 
 @router.post("/transactions/match-transfers")

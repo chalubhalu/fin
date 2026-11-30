@@ -342,7 +342,7 @@ def get_annual_goals(db: Session, ctx: ViewerContext, year: int, scope: ScopeTyp
                         Transaction.account_id.in_([a.id for a in scoped_accs]),
                         Transaction.posted_date >= yr_start,
                         Transaction.posted_date <= yr_end,
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.is_quarantined.is_(False),
                     )
                 )

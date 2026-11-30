@@ -55,7 +55,7 @@ def deduplicate_transactions(db: Session, ctx: ViewerContext) -> int:
                     Account.household_id == ctx.household_id,
                     Account.is_suppressed.is_(False),
                     or_(Account.visibility == "household", Account.owner_user_id == ctx.user_id),
-                    Transaction.status != "removed",
+                    Transaction.status.notin_(("removed", "split_parent")),
                 )
             )
             .order_by(Transaction.account_id.asc(), Transaction.posted_date.asc(), Transaction.created_at.asc())
@@ -314,7 +314,7 @@ def match_internal_transfers(db: Session, ctx: ViewerContext, max_days: int = 7)
                     Account.is_suppressed.is_(False),
                     or_(Account.visibility == "household", Account.owner_user_id == ctx.user_id),
                     Transaction.transfer_pair_tx_id.is_(None),
-                    Transaction.status != "removed",
+                    Transaction.status.notin_(("removed", "split_parent")),
                 )
             )
             .order_by(Transaction.posted_date.asc(), Transaction.id.asc())
@@ -389,7 +389,7 @@ def match_internal_transfers(db: Session, ctx: ViewerContext, max_days: int = 7)
                     Account.household_id == ctx.household_id,
                     Account.is_suppressed.is_(False),
                     or_(Account.visibility == "household", Account.owner_user_id == ctx.user_id),
-                    Transaction.status != "removed",
+                    Transaction.status.notin_(("removed", "split_parent")),
                     Transaction.is_internal_transfer.is_(False),
                     or_(
                         and_(func.lower(Account.account_class) == "depository", Transaction.amount_minor < 0),

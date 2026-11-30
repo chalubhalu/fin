@@ -951,7 +951,7 @@ def sync_plaid_connection(
                                     and_(
                                         Transaction.account_id == acc.id,
                                         Transaction.external_tx_id.is_(None),
-                                        Transaction.status != "removed",
+                                        Transaction.status.notin_(("removed", "split_parent")),
                                         Transaction.amount_minor == amt_minor,
                                     )
                                 )
@@ -1500,7 +1500,7 @@ def sync_plaid_connection(
                 select(func.min(Transaction.posted_date)).where(
                     and_(
                         Transaction.account_id == linked_acc.id,
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         or_(
                             Transaction.external_tx_id.like("plaid:%"),
                             Transaction.external_tx_id.like("plaid_inv:%"),
@@ -1514,7 +1514,7 @@ def sync_plaid_connection(
                 select(Transaction).where(
                     and_(
                         Transaction.account_id == linked_acc.id,
-                        Transaction.status != "removed",
+                        Transaction.status.notin_(("removed", "split_parent")),
                         Transaction.external_tx_id.is_(None),
                         Transaction.posted_date >= min_plaid_dt,
                         or_(
