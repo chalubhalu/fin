@@ -163,6 +163,27 @@ describe('v3.1.0 Overview Dashboard Customize Mode', () => {
       expect(screen.getByTestId('dashboard-widget-portfolio_summary')).toBeInTheDocument();
       expect(useUiStore.getState().hiddenDashboardWidgets).not.toContain('portfolio_summary');
 
+      // Drag-and-drop reordering in Customize Mode (move accounts_overview before cashflow_snapshot)
+      expect(screen.getByTestId('widget-drag-handle-accounts_overview')).toBeInTheDocument();
+      const sourceWidget = screen.getByTestId('dashboard-widget-accounts_overview');
+      const targetWidget = screen.getByTestId('dashboard-widget-cashflow_snapshot');
+      expect(sourceWidget).toHaveAttribute('draggable', 'true');
+      const transfer = {
+        data: {} as Record<string, string>,
+        effectAllowed: 'move',
+        setData(k: string, v: string) {
+          this.data[k] = v;
+        },
+        getData(k: string) {
+          return this.data[k] ?? '';
+        },
+      };
+      fireEvent.dragStart(sourceWidget, { dataTransfer: transfer });
+      fireEvent.dragOver(targetWidget, { dataTransfer: transfer });
+      fireEvent.drop(targetWidget, { dataTransfer: transfer });
+      fireEvent.dragEnd(sourceWidget);
+      expect(getRenderedOrder()[0]).toBe('accounts_overview');
+
       // Reset layout restores default order
       fireEvent.click(screen.getByTestId('reset-dashboard-layout-btn'));
       expect(getRenderedOrder()).toEqual([...DEFAULT_DASHBOARD_ORDER]);

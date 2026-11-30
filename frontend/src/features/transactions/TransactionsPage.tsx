@@ -4,9 +4,12 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  Brain,
   CheckCircle2,
   Download,
+  FileText,
   FolderCog,
+  Paperclip,
   Scissors,
   Search,
   Sparkles,
@@ -21,6 +24,8 @@ import { exportTransactionsCsv } from '../../lib/csv';
 import {
   AccountsListResponseSchema,
   ApplyRulesResponseSchema,
+  BayesAutoCategorizeResponseSchema,
+  BayesSuggestionsResponseSchema,
   CategorizationRuleDTOSchema,
   CategoriesListSchema,
   RulePreviewResponseSchema,
@@ -56,6 +61,8 @@ export function TransactionsPage() {
   const [bulkTagInput, setBulkTagInput] = useState('');
   const [splitTx, setSplitTx] = useState<TransactionDTO | null>(null);
   const [categoriesModalOpen, setCategoriesModalOpen] = useState(false);
+  const [bayesOpen, setBayesOpen] = useState(false);
+  const [bayesStatus, setBayesStatus] = useState<string | null>(null);
 
   // Rules Modal state
   const [rulesOpen, setRulesOpen] = useState(false);
@@ -181,6 +188,53 @@ export function TransactionsPage() {
       setSelectedIds([]);
       invalidateLedger();
     },
+  });
+
+  const bayesQuery = useQuery({
+    queryKey: ['transactions', 'suggest-categories', scope],
+    queryFn: () =>
+      apiRequest(
+        `/api/v1/transactions/suggest-categories?scope=${scope}&min_confidence_bps=6500`,
+        { schema: BayesSuggestionsResponseSchema },
+      ),
+    enabled: bayesOpen,
+  });
+
+  const autoCategorizeMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/transactions/auto-categorize', {
+        method: 'POST',
+        body: { scope, min_confidence_bps: 7500, dry_run: false },
+        schema: BayesAutoCategorizeResponseSchema,
+      }),
+    onSuccess: (res) => {
+      setBayesStatus(`Auto-categorized ${res.updated_count} transaction(s).`);
+      invalidateLedger();
+      void queryClient.invalidateQueries({ queryKey: ['transactions', 'suggest-categories'] });
+    },
+  });
+
+  const attachReceiptMutation = useMutation({
+    mutationFn: ({ txId, file }: { txId: string; file: File }) => {
+      const formData = new FormData();
+      formData.append('file', file);
+      return apiRequest(`/api/v1/transactions/${encodeURIComponent(txId)}/receipt`, {
+        method: 'POST',
+        formData,
+      });
+    },
+    onSuccess: () => {
+      invalidateLedger();
+      void queryClient.invalidateQueries({ queryKey: ['documents'] });
+    },
+  });
+
+  const unlinkReceiptMutation = useMutation({
+    mutationFn: (txId: string) =>
+      apiRequest(`/api/v1/transactions/${encodeURIComponent(txId)}/receipt`, {
+        method: 'DELETE',
+      }),
+    onSuccess: invalidateLedger,
   });
 
   const matchTransfers = useMutation({
@@ -552,6 +606,24 @@ export function TransactionsPage() {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            data-testid="bayes-suggest-btn"
+            onClick={() => {
+              setBayesStatus(null);
+              setBayesOpen((v) => !v);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium cursor-pointer"
+            style={{
+              backgroundColor: bayesOpen ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+              borderColor: bayesOpen ? 'var(--brand-primary)' : 'var(--border-subtle)',
+              color: bayesOpen ? 'var(--brand-primary)' : 'var(--text-secondary)',
+            }}
+          >
+            <Brain className="h-3.5 w-3.5" />
+            <span>Smart Suggest (Bayes)</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="open-categories-btn"
             onClick={() => setCategoriesModalOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium cursor-pointer"
@@ -676,6 +748,128 @@ export function TransactionsPage() {
               Dismiss
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Smart Bayes Auto-Categorizer Panel (v3.2.0) */}
+      {bayesOpen && (
+        <div
+          data-testid="bayes-suggestions-panel"
+          className="rounded-[14px] border p-4 space-y-3 text-xs"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--brand-primary)',
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-semibold text-sm flex items-center gap-1.5">
+                <Brain className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
+                <span>Local Naive Bayes Auto-Categorizer</span>
+              </div>
+              <p style={{ color: 'var(--text-muted)' }}>
+                Trained 100% locally on your categorized ledger (reviewed rows weighted 2×).
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="bayes-auto-apply-btn"
+                disabled={
+                  autoCategorizeMutation.isPending ||
+                  (bayesQuery.data?.suggestions.length ?? 0) === 0
+                }
+                onClick={() => autoCategorizeMutation.mutate()}
+                className="rounded-lg px-3 py-1.5 font-semibold text-white cursor-pointer disabled:opacity-50"
+                style={{ backgroundColor: 'var(--fin-gain)' }}
+              >
+                Auto-Categorize All
+              </button>
+              <button
+                type="button"
+                onClick={() => setBayesOpen(false)}
+                aria-label="Close smart suggestions"
+                className="p-1 rounded cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {bayesStatus && (
+            <div
+              className="rounded-lg px-3 py-1.5 font-medium"
+              style={{ backgroundColor: 'var(--fin-gain-bg)', color: 'var(--fin-gain)' }}
+            >
+              {bayesStatus}
+            </div>
+          )}
+
+          {bayesQuery.isLoading ? (
+            <div style={{ color: 'var(--text-muted)' }}>Analyzing uncategorized transactions…</div>
+          ) : (bayesQuery.data?.suggestions.length ?? 0) === 0 ? (
+            <div style={{ color: 'var(--text-muted)' }}>
+              No high-confidence suggestions right now. Categorize a few transactions to train the local classifier.
+            </div>
+          ) : (
+            <div className="divide-y rounded-xl border" style={{ borderColor: 'var(--border-subtle)' }}>
+              {bayesQuery.data!.suggestions.map((s) => {
+                const txMatch = items.find((i) => i.id === s.transaction_id);
+                return (
+                  <div
+                    key={s.transaction_id}
+                    data-testid={`bayes-suggestion-${s.transaction_id}`}
+                    className="px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium">
+                        {txMatch ? (txMatch.merchant_normalized ?? txMatch.merchant_raw) : s.transaction_id}
+                        {' → '}
+                        <span style={{ color: 'var(--brand-primary)' }}>
+                          {s.suggested_category_name}
+                        </span>
+                      </div>
+                      <div className="text-[11px] flex flex-wrap items-center gap-2" style={{ color: 'var(--text-muted)' }}>
+                        <span
+                          className="rounded-full px-1.5 py-0.5 font-semibold tabular-nums"
+                          style={{ backgroundColor: 'var(--fin-gain-bg)', color: 'var(--fin-gain)' }}
+                        >
+                          {Math.round(s.confidence_bps / 100)}% confidence
+                        </span>
+                        {s.matched_tokens.length > 0 && (
+                          <span>Tokens: {s.matched_tokens.join(', ')}</span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`bayes-accept-${s.transaction_id}`}
+                      onClick={() =>
+                        patchTx.mutate(
+                          {
+                            id: s.transaction_id,
+                            body: { category_id: s.suggested_category_id },
+                          },
+                          {
+                            onSuccess: () => {
+                              void queryClient.invalidateQueries({
+                                queryKey: ['transactions', 'suggest-categories'],
+                              });
+                            },
+                          },
+                        )
+                      }
+                      className="rounded-lg px-2.5 py-1 font-semibold text-white cursor-pointer"
+                      style={{ backgroundColor: 'var(--brand-primary)' }}
+                    >
+                      Accept
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -891,6 +1085,35 @@ export function TransactionsPage() {
                               Excluded
                             </span>
                           )}
+                          {tx.receipt_document_id && (
+                            <span className="inline-flex items-center gap-1">
+                              <a
+                                data-testid={`tx-receipt-pill-${tx.id}`}
+                                href={`/api/v1/documents/${encodeURIComponent(tx.receipt_document_id)}/content`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                                style={{
+                                  backgroundColor: 'var(--fin-gain-bg)',
+                                  color: 'var(--fin-gain)',
+                                }}
+                              >
+                                <FileText className="h-2.5 w-2.5" />
+                                <span>Receipt</span>
+                              </a>
+                              <button
+                                type="button"
+                                data-testid={`tx-receipt-unlink-${tx.id}`}
+                                aria-label={`Unlink receipt from ${merchantLabel}`}
+                                title="Unlink receipt"
+                                onClick={() => unlinkReceiptMutation.mutate(tx.id)}
+                                className="text-[10px] cursor-pointer px-1 rounded"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs flex flex-wrap items-center gap-1.5 mt-0.5" style={{ color: 'var(--text-muted)' }}>
                           <span className="truncate max-w-[260px]">{tx.description_raw}</span>
@@ -965,6 +1188,28 @@ export function TransactionsPage() {
                   </td>
                   <td className="px-4 py-3 text-center">
                     <div className="inline-flex items-center gap-1">
+                      <label
+                        data-testid={`tx-attach-receipt-${tx.id}`}
+                        title="Attach encrypted receipt (PDF or image)"
+                        className="p-1 rounded cursor-pointer inline-flex items-center"
+                        style={{ color: tx.receipt_document_id ? 'var(--fin-gain)' : 'var(--text-muted)' }}
+                      >
+                        <Paperclip className="h-3.5 w-3.5" />
+                        <input
+                          type="file"
+                          data-testid={`tx-receipt-input-${tx.id}`}
+                          aria-label={`Attach receipt to ${merchantLabel}`}
+                          accept=".pdf,.png,.jpg,.jpeg,.webp"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) {
+                              attachReceiptMutation.mutate({ txId: tx.id, file });
+                            }
+                            e.currentTarget.value = '';
+                          }}
+                        />
+                      </label>
                       {isSplitChild ? (
                         <button
                           type="button"

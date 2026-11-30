@@ -10,6 +10,7 @@ import {
   ChevronDown,
   Eye,
   EyeOff,
+  GripVertical,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -81,6 +82,8 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
   const resetDashboardLayout = useUiStore((s) => s.resetDashboardLayout);
   const queryClient = useQueryClient();
   const [customizeMode, setCustomizeMode] = useState(false);
+  const [draggingWidget, setDraggingWidget] = useState<DashboardWidgetId | null>(null);
+  const [dragOverWidget, setDragOverWidget] = useState<DashboardWidgetId | null>(null);
   const [range, setRange] = useState<(typeof RANGES)[number]>('1Y');
   const [showAssetsDebt, setShowAssetsDebt] = useState(false);
   const [includeProjection, setIncludeProjection] = useState(false);
@@ -401,6 +404,15 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
       [nextOrder[a], nextOrder[b]] = [nextOrder[b]!, nextOrder[a]!];
       setDashboardOrder(nextOrder);
     }
+  };
+
+  const reorderDraggedWidget = (sourceId: DashboardWidgetId, targetId: DashboardWidgetId) => {
+    if (sourceId === targetId) return;
+    const nextOrder = normalizedOrder.filter((id) => id !== sourceId);
+    const targetIdx = nextOrder.indexOf(targetId);
+    if (targetIdx < 0) return;
+    nextOrder.splice(targetIdx, 0, sourceId);
+    setDashboardOrder(nextOrder);
   };
 
   return (
@@ -1596,12 +1608,57 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
             );
           }
 
+          const isDropTarget =
+            customizeMode && dragOverWidget === widgetId && draggingWidget !== widgetId;
+
           return (
             <div
               key={widgetId}
               data-testid={`dashboard-widget-${widgetId}`}
               data-widget-id={widgetId}
-              className={`${meta.fullWidth ? 'lg:col-span-2' : 'lg:col-span-1'} space-y-2`}
+              draggable={customizeMode}
+              onDragStart={(e) => {
+                if (!customizeMode) return;
+                setDraggingWidget(widgetId);
+                e.dataTransfer?.setData('text/plain', widgetId);
+                if (e.dataTransfer) {
+                  e.dataTransfer.effectAllowed = 'move';
+                }
+              }}
+              onDragOver={(e) => {
+                if (!customizeMode) return;
+                e.preventDefault();
+                if (dragOverWidget !== widgetId) setDragOverWidget(widgetId);
+              }}
+              onDragLeave={() => {
+                if (dragOverWidget === widgetId) setDragOverWidget(null);
+              }}
+              onDrop={(e) => {
+                if (!customizeMode) return;
+                e.preventDefault();
+                const dropped = e.dataTransfer?.getData('text/plain');
+                const sourceId =
+                  dropped && dropped in WIDGET_META
+                    ? (dropped as DashboardWidgetId)
+                    : draggingWidget;
+                if (sourceId && sourceId !== widgetId) {
+                  reorderDraggedWidget(sourceId, widgetId);
+                }
+                setDraggingWidget(null);
+                setDragOverWidget(null);
+              }}
+              onDragEnd={() => {
+                setDraggingWidget(null);
+                setDragOverWidget(null);
+              }}
+              className={`${meta.fullWidth ? 'lg:col-span-2' : 'lg:col-span-1'} space-y-2 transition-all ${
+                isDropTarget ? 'ring-2 rounded-[14px]' : ''
+              }`}
+              style={
+                isDropTarget
+                  ? { outline: '2px dashed var(--brand-primary)', outlineOffset: '2px' }
+                  : undefined
+              }
             >
               {customizeMode && (
                 <div
@@ -1611,8 +1668,16 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                     borderColor: 'var(--brand-primary)',
                   }}
                 >
-                  <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    {meta.title}
+                  <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    <span
+                      data-testid={`widget-drag-handle-${widgetId}`}
+                      title="Drag card to reorder"
+                      className="inline-flex items-center cursor-grab"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      <GripVertical className="h-3.5 w-3.5" />
+                    </span>
+                    <span>{meta.title}</span>
                   </span>
                   <div className="flex items-center gap-1.5">
                     <button

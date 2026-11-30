@@ -10,6 +10,8 @@ import {
   AccountsListResponseSchema,
   AdvisorRecommendationsResponseSchema,
   AuthMeResponseSchema,
+  BayesAutoCategorizeResponseSchema,
+  BayesSuggestionsResponseSchema,
   CashflowModelResponseSchema,
   CashflowSummarySchema,
   CategorizationRuleDTOSchema,
@@ -22,6 +24,7 @@ import {
   HealthResponseSchema,
   HoldingsListSchema,
   HouseholdSummaryResponseSchema,
+  LoanAmortizationResponseSchema,
   MonteCarloResponseSchema,
   NetWorthBreakdownResponseSchema,
   NetWorthHistoryResponseSchema,
@@ -306,5 +309,42 @@ describe('demo-api browser demo mode', () => {
       }),
     );
     expect(patchedRule.stop_processing).toBe(false);
+
+    // v3.2.0 Receipt Attach/Unlink, Bayes Auto-Categorizer, and Loan Amortization Simulator
+    const receiptLinked = (await handleDemoApiRequest('/api/v1/transactions/demo-tx-5/receipt', {
+      method: 'POST',
+      body: { document_id: 'demo-doc-tax-2025' },
+    })) as { receipt_document_id: string | null };
+    expect(receiptLinked.receipt_document_id).toBe('demo-doc-tax-2025');
+    const receiptUnlinked = (await handleDemoApiRequest('/api/v1/transactions/demo-tx-5/receipt', {
+      method: 'DELETE',
+    })) as { receipt_document_id: string | null };
+    expect(receiptUnlinked.receipt_document_id).toBeNull();
+
+    const bayesSuggest = BayesSuggestionsResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/transactions/suggest-categories?scope=household'),
+    );
+    expect(bayesSuggest.suggestions.some((s) => s.transaction_id === 'demo-tx-9')).toBe(true);
+    const bayesApplied = BayesAutoCategorizeResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/transactions/auto-categorize', {
+        method: 'POST',
+        body: { min_confidence_bps: 7500, dry_run: true },
+      }),
+    );
+    expect(bayesApplied.updated_count).toBeGreaterThanOrEqual(1);
+
+    const amortBase = LoanAmortizationResponseSchema.parse(
+      await handleDemoApiRequest(
+        '/api/v1/accounts/demo-acc-mortgage/amortization?apr_bps=375&term_months=360&extra_monthly_minor=0',
+      ),
+    );
+    const amortExtra = LoanAmortizationResponseSchema.parse(
+      await handleDemoApiRequest(
+        '/api/v1/accounts/demo-acc-mortgage/amortization?apr_bps=375&term_months=360&extra_monthly_minor=50000',
+      ),
+    );
+    expect(amortBase.schedule[amortBase.schedule.length - 1]!.remaining_balance_minor).toBe(0);
+    expect(amortExtra.months_saved).toBeGreaterThan(0);
+    expect(amortExtra.interest_saved_minor).toBeGreaterThan(0);
   });
 });

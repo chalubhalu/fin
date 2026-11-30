@@ -2,6 +2,16 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.2.0] - 2026-11-29
+
+### Added
+- **Encrypted Receipts, Local Bayes Auto-Categorizer, Loan Amortization Simulator, Overview Drag-and-Drop & GitHub Positioning (`backend/app/services/bayes_categorizer.py`, `backend/app/services/analytics/loan_amortization.py`, `backend/app/routers/transactions.py`, `backend/app/routers/accounts.py`, `frontend/src/features/overview/OverviewPage.tsx`, `frontend/src/features/transactions/TransactionsPage.tsx`, `frontend/src/features/accounts/LoanAmortizationModal.tsx`, `README.md`)**:
+  - Added `Transaction.receipt_document_id` with encrypted multipart receipt upload (`.pdf`/`.png`/`.jpg`/`.jpeg`/`.webp`) or visible `document_id` linking (`POST/DELETE /api/v1/transactions/{tx_id}/receipt`, SEC-03 guarded) and TransactionsPage Attach Receipt / Receipt pill UI.
+  - Added pure-Python Laplace-smoothed Multinomial Naive Bayes auto-categorizer (`GET /api/v1/transactions/suggest-categories`, `POST /api/v1/transactions/auto-categorize`) excluding `removed`/`split_parent` rows, plus **Smart Suggest (Bayes)** UI.
+  - Added exact `Decimal` `ROUND_HALF_EVEN` loan/mortgage amortization engine (`compute_loan_amortization`, `GET /api/v1/accounts/{account_id}/amortization`) with `apr_bps == 0` support, negative-amortization guard, extra-payment `months_saved`/`interest_saved_minor`, and `LoanAmortizationModal.tsx` simulator.
+  - Added native HTML5 drag-and-drop widget reordering in Overview Customize Mode and updated `README.md` with `"Sure's UX. Beancount's Math. Zero Cloud. Built-In Tax & Quant Engine."` + `"What Fin Does That Sure Doesn't"`.
+- **Tests (`backend/tests/test_v320_receipts_bayes_amortization.py`, `frontend/src/features/accounts/__tests__/LoanAmortization.test.tsx`, `TransactionsPowerTools.test.tsx`, `OverviewCustomize.test.tsx`, `demo-api.test.ts`)**: Added backend and Vitest coverage.
+
 ## [3.1.0] - 2026-11-29
 
 ### Added

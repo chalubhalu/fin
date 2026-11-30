@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Eye, History, Lock, Pencil, RefreshCw, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Calculator, Eye, History, Lock, Pencil, RefreshCw, Trash2, X } from 'lucide-react';
 import { apiRequest, ApiError } from '../../lib/api-client';
 import { DatePicker } from '../../components/ui/DatePicker';
 import {
@@ -27,6 +27,7 @@ import { Button } from '../../components/ui/Button';
 import { CurrencyInput, formatCurrencyInputDisplay } from '../../components/ui/CurrencyInput';
 import { TextInput } from '../../components/ui/TextInput';
 import { Select } from '../../components/ui/Select';
+import { LoanAmortizationModal } from './LoanAmortizationModal';
 import { PlaidConnectModal } from './PlaidConnectModal';
 import { WatchFolderInbox } from './WatchFolderInbox';
 
@@ -86,6 +87,7 @@ export function AccountsPage({
   const [plaidRemapConnId, setPlaidRemapConnId] = useState<string | null>(null);
   const [confirmPermanentDeleteConnId, setConfirmPermanentDeleteConnId] = useState<string | null>(null);
   const [historyAcct, setHistoryAcct] = useState<AccountDTO | null>(null);
+  const [amortAcct, setAmortAcct] = useState<AccountDTO | null>(null);
   const [snapDateInput, setSnapDateInput] = useState(() => new Date().toISOString().slice(0, 10));
   const [snapBalInput, setSnapBalInput] = useState('');
   const [snapError, setSnapError] = useState<string | null>(null);
@@ -1009,6 +1011,24 @@ export function AccountsPage({
                       }
                     />
                   </div>
+                  {(acct.is_liability || acct.account_class === 'loan') && (
+                    <button
+                      type="button"
+                      data-testid="loan-amortization-btn"
+                      data-account-id={acct.id}
+                      aria-label={`Amortization & Payoff Simulator for ${acct.name}`}
+                      onClick={() => setAmortAcct(acct)}
+                      className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium cursor-pointer"
+                      style={{
+                        borderColor: 'var(--brand-primary)',
+                        backgroundColor: 'var(--brand-subtle)',
+                        color: 'var(--brand-primary)',
+                      }}
+                    >
+                      <Calculator className="h-3.5 w-3.5" />
+                      <span>Amortization &amp; Payoff Simulator</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     data-testid={`history-account-${acct.id}`}
@@ -1413,6 +1433,13 @@ export function AccountsPage({
             </div>
           </div>
         </div>
+      )}
+
+      {amortAcct && (
+        <LoanAmortizationModal
+          account={amortAcct}
+          onClose={() => setAmortAcct(null)}
+        />
       )}
 
       <PlaidConnectModal

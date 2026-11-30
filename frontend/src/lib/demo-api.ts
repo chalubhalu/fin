@@ -5,6 +5,7 @@ import type {
   AnnualCalendarResponse,
   AnnualGoalsResponse,
   AuthMeResponse,
+  BayesSuggestionDTO,
   CashflowAuditResponse,
   CashflowModelResponse,
   CashflowSummary,
@@ -23,6 +24,8 @@ import type {
   HealthResponse,
   HoldingDTO,
   HouseholdSummaryResponse,
+  LoanAmortizationResponse,
+  LoanAmortizationScheduleRow,
   NetWorthBreakdownResponse,
   NetWorthHistoryResponse,
   NetWorthPoint,
@@ -1391,8 +1394,180 @@ let demoTransactions: TransactionDTO[] = [
     notes: null,
     parent_transaction_id: null,
     tags: ['dividend'],
+    receipt_document_id: null,
+  },
+  {
+    id: 'demo-tx-9',
+    account_id: 'demo-acc-cc',
+    account_name: 'Chase Sapphire Reserve',
+    account_mask_last4: '3099',
+    institution_id: 'chase',
+    posted_date: isoDateOffset(-1),
+    amount_minor: -9_650,
+    currency: 'USD',
+    status: 'posted',
+    merchant_raw: 'TRADER JOES #205',
+    merchant_normalized: "Trader Joe's",
+    description_raw: "TRADER JOE'S GROCERY MARKET",
+    category_id: null,
+    category_name: null,
+    is_internal_transfer: false,
+    is_excluded_from_cashflow: false,
+    is_reviewed: false,
+    notes: null,
+    parent_transaction_id: null,
+    tags: [],
+    receipt_document_id: null,
   },
 ];
+
+function computeDemoBayesSuggestions(
+  scope: 'household' | 'mine' | 'partner',
+  minConfidenceBps: number,
+): BayesSuggestionDTO[] {
+  const visibleIds = new Set(getScopeAccounts(scope).map((a) => a.id));
+  const pool = demoTransactions.filter(
+    (t) =>
+      t.status !== 'removed' &&
+      t.status !== 'split_parent' &&
+      visibleIds.has(t.account_id),
+  );
+  const categorized = pool.filter((t) => Boolean(t.category_id));
+  const uncategorized = pool.filter((t) => !t.category_id && !t.is_internal_transfer);
+
+  const tokenize = (tx: TransactionDTO): string[] =>
+    `${tx.merchant_normalized ?? ''} ${tx.merchant_raw} ${tx.description_raw}`
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3);
+
+  const suggestions: BayesSuggestionDTO[] = [];
+  for (const tx of uncategorized) {
+    const tokens = tokenize(tx);
+    const sameSign = categorized.filter((c) =>
+      tx.amount_minor < 0 ? c.amount_minor < 0 : c.amount_minor > 0,
+    );
+    let bestCatId: string | null = null;
+    let bestCatName = '';
+    let bestMatched: string[] = [];
+    let bestScore = 0;
+
+    for (const candidate of sameSign) {
+      if (!candidate.category_id) continue;
+      const candTokens = new Set(tokenize(candidate));
+      const matched = tokens.filter((t) => candTokens.has(t));
+      const score = matched.length;
+      if (score > bestScore) {
+        bestScore = score;
+        bestCatId = candidate.category_id;
+        bestCatName =
+          demoCategories.find((c) => c.id === candidate.category_id)?.name ??
+          candidate.category_name ??
+          'Categorized';
+        bestMatched = Array.from(new Set(matched));
+      }
+    }
+
+    const confidenceBps = bestScore >= 2 ? 9300 : bestScore === 1 ? 8200 : 0;
+    if (bestCatId && confidenceBps >= minConfidenceBps) {
+      suggestions.push({
+        transaction_id: tx.id,
+        suggested_category_id: bestCatId,
+        suggested_category_name: bestCatName,
+        confidence_bps: confidenceBps,
+        matched_tokens: bestMatched,
+      });
+    }
+  }
+  return suggestions;
+}
+
+function runAmortizationSchedule(
+  principalMinor: number,
+  aprBps: number,
+  termMonths: number,
+  extraMonthlyMinor: number,
+) {
+  const safePrincipal = Math.max(0, Math.trunc(principalMinor));
+  const safeTerm = Math.max(1, Math.min(600, Math.trunc(termMonths)));
+  const monthlyRate = aprBps / 10000 / 12;
+  const basePayment =
+    safePrincipal === 0
+      ? 0
+      : monthlyRate === 0
+        ? Math.round(safePrincipal / safeTerm)
+        : Math.round(
+            (safePrincipal * monthlyRate * Math.pow(1 + monthlyRate, safeTerm)) /
+              (Math.pow(1 + monthlyRate, safeTerm) - 1),
+          );
+
+  const schedule: LoanAmortizationScheduleRow[] = [];
+  let balance = safePrincipal;
+  let totalInterest = 0;
+  let month = 0;
+  const baseDate = new Date();
+  baseDate.setDate(1);
+
+  while (balance > 0 && month < safeTerm + 120) {
+    month += 1;
+    const interest = Math.round(balance * monthlyRate);
+    const desiredPayment = basePayment + Math.max(0, Math.trunc(extraMonthlyMinor));
+    const maxPayoff = balance + interest;
+    const payment = Math.min(desiredPayment, maxPayoff);
+    const principalPaid = payment - interest;
+    balance = Math.max(0, balance - principalPaid);
+    totalInterest += interest;
+    const d = new Date(baseDate.getFullYear(), baseDate.getMonth() + month, 1);
+    schedule.push({
+      month,
+      date: d.toISOString().slice(0, 10),
+      payment_minor: payment,
+      principal_minor: principalPaid,
+      interest_minor: interest,
+      remaining_balance_minor: balance,
+    });
+  }
+
+  return {
+    basePayment,
+    remainingMonths: schedule.length,
+    totalInterest,
+    payoffDate: schedule[schedule.length - 1]?.date ?? baseDate.toISOString().slice(0, 10),
+    schedule,
+  };
+}
+
+function computeDemoLoanAmortization(
+  accountId: string,
+  principalMinor: number,
+  aprBps: number,
+  termMonths: number,
+  extraMonthlyMinor: number,
+): LoanAmortizationResponse {
+  const baseline = runAmortizationSchedule(principalMinor, aprBps, termMonths, 0);
+  const accelerated =
+    extraMonthlyMinor > 0
+      ? runAmortizationSchedule(principalMinor, aprBps, termMonths, extraMonthlyMinor)
+      : baseline;
+  const monthsSaved = Math.max(0, baseline.remainingMonths - accelerated.remainingMonths);
+  const interestSaved = Math.max(0, baseline.totalInterest - accelerated.totalInterest);
+
+  return {
+    account_id: accountId,
+    principal_minor: Math.max(0, Math.trunc(principalMinor)),
+    apr_bps: Math.max(0, Math.trunc(aprBps)),
+    term_months: Math.max(1, Math.trunc(termMonths)),
+    extra_monthly_minor: Math.max(0, Math.trunc(extraMonthlyMinor)),
+    monthly_payment_minor: baseline.basePayment,
+    remaining_months: accelerated.remainingMonths,
+    payoff_date: baseline.payoffDate,
+    total_interest_minor: accelerated.totalInterest,
+    months_saved: monthsSaved,
+    interest_saved_minor: interestSaved,
+    accelerated_payoff_date: extraMonthlyMinor > 0 ? accelerated.payoffDate : null,
+    schedule: accelerated.schedule,
+  };
+}
 
 function demoClauseMatches(
   tx: TransactionDTO,
@@ -2395,6 +2570,21 @@ export async function handleDemoApiRequest(
     return { candidates: [] };
   }
 
+  if (pathname.startsWith('/api/v1/accounts/') && pathname.endsWith('/amortization')) {
+    const acctId = decodeURIComponent(pathname.split('/')[4] ?? 'demo-acc-mortgage');
+    const acct = DEMO_ACCOUNTS.find((a) => a.id === acctId) ?? DEMO_ACCOUNTS.find((a) => a.is_liability) ?? DEMO_ACCOUNTS[0]!;
+    const aprBps = Number(params.get('apr_bps') ?? String(acct.liability_detail?.apr_bps ?? 625));
+    const termMonths = Number(params.get('term_months') ?? '360');
+    const extraMinor = Number(params.get('extra_monthly_minor') ?? '0');
+    return computeDemoLoanAmortization(
+      acct.id,
+      Math.abs(acct.current_balance_minor),
+      Number.isFinite(aprBps) ? aprBps : 625,
+      Number.isFinite(termMonths) && termMonths > 0 ? termMonths : 360,
+      Number.isFinite(extraMinor) && extraMinor >= 0 ? extraMinor : 0,
+    );
+  }
+
   if (pathname.startsWith('/api/v1/accounts/') && pathname.endsWith('/snapshots')) {
     const acctId = pathname.split('/')[4] ?? 'demo-acc-checking';
     const acct = DEMO_ACCOUNTS.find((a) => a.id === acctId) ?? DEMO_ACCOUNTS[0]!;
@@ -2713,6 +2903,87 @@ export async function handleDemoApiRequest(
       items: list.slice(offset, offset + limit),
       total: list.length,
     };
+  }
+
+  if (pathname === '/api/v1/transactions/suggest-categories') {
+    const minConfidence = Number(params.get('min_confidence_bps') ?? '6500') || 6500;
+    return { suggestions: computeDemoBayesSuggestions(scope, minConfidence) };
+  }
+
+  if (pathname === '/api/v1/transactions/auto-categorize' && method === 'POST') {
+    const body = (options?.body ?? {}) as { min_confidence_bps?: number; dry_run?: boolean };
+    const minConfidence = body.min_confidence_bps ?? 7500;
+    const suggestions = computeDemoBayesSuggestions(scope, minConfidence);
+    const sugMap = new Map(suggestions.map((s) => [s.transaction_id, s]));
+    if (!body.dry_run && suggestions.length > 0) {
+      demoTransactions = demoTransactions.map((tx) => {
+        const hit = sugMap.get(tx.id);
+        if (!hit) return tx;
+        return {
+          ...tx,
+          category_id: hit.suggested_category_id,
+          category_name: hit.suggested_category_name,
+        };
+      });
+    }
+    return {
+      updated_count: suggestions.length,
+      suggestions,
+      dry_run: Boolean(body.dry_run),
+    };
+  }
+
+  if (pathname.startsWith('/api/v1/transactions/') && pathname.endsWith('/receipt')) {
+    const txId = decodeURIComponent(pathname.split('/')[4] ?? '');
+    const tx = demoTransactions.find((t) => t.id === txId);
+    if (!tx) throw new Error('Transaction not found');
+    if (method === 'POST') {
+      const body = (options?.body ?? {}) as { document_id?: string };
+      let docId = body.document_id;
+      if (!docId) {
+        const fileEntry = options?.formData?.get('file');
+        const fileName =
+          fileEntry && typeof fileEntry === 'object' && 'name' in fileEntry
+            ? String((fileEntry as File).name)
+            : 'receipt.pdf';
+        docId = `demo-receipt-${Date.now()}`;
+        const merchantLabel = tx.merchant_normalized ?? tx.merchant_raw;
+        DEMO_DOCUMENTS.unshift({
+          id: docId,
+          household_id: HOUSEHOLD_ID,
+          owner_user_id: ALEX_ID,
+          owner_display_name: 'Alex Chen',
+          series_key: `receipt-${txId}`,
+          title: `Receipt — ${merchantLabel} (${tx.posted_date})`,
+          category: 'other',
+          document_date: tx.posted_date,
+          version_number: 1,
+          filename: fileName,
+          file_ext: fileName.includes('.') ? `.${fileName.split('.').pop()}` : '.pdf',
+          sha256: '00'.repeat(32),
+          byte_size: 24500,
+          visibility: 'household',
+          structured_summary: { summary: `Attached receipt for ${merchantLabel}` },
+          raw_text_char_count: 120,
+          notes_count: 0,
+          notes: [],
+          routed_targets: [],
+          pending_clarifications: [],
+          has_raw_file: false,
+          created_at: new Date().toISOString(),
+        });
+      }
+      demoTransactions = demoTransactions.map((t) =>
+        t.id === txId ? { ...t, receipt_document_id: docId } : t,
+      );
+      return { transaction_id: txId, receipt_document_id: docId };
+    }
+    if (method === 'DELETE') {
+      demoTransactions = demoTransactions.map((t) =>
+        t.id === txId ? { ...t, receipt_document_id: null } : t,
+      );
+      return { transaction_id: txId, receipt_document_id: null };
+    }
   }
 
   if (pathname === '/api/v1/transactions/bulk' && method === 'POST') {

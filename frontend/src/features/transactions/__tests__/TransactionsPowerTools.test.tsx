@@ -330,4 +330,154 @@ describe('v3.1.0 Transactions Power-Tools, MerchantBadge & Visual IF/THEN Rules'
       qc.clear();
     }
   });
+
+  it('v3.2.0: attaches & unlinks receipts and runs Smart Bayes Suggest + Auto-Categorize', async () => {
+    const requests: Array<{ method: string; url: string }> = [];
+    let txRows = [
+      {
+        id: 'tx-bayes-1',
+        account_id: 'acc-1',
+        account_name: 'Chase Checking',
+        mask_last4: '4102',
+        institution_id: 'chase',
+        posted_date: '2026-11-22',
+        amount_minor: -6420,
+        currency: 'USD',
+        status: 'posted',
+        merchant_raw: 'WHOLE FOODS #109',
+        merchant_normalized: 'Whole Foods',
+        description_raw: 'WHOLE FOODS MARKET',
+        category_id: null as string | null,
+        category_name: null as string | null,
+        is_internal_transfer: false,
+        is_excluded_from_cashflow: false,
+        is_reviewed: false,
+        notes: null,
+        parent_transaction_id: null,
+        tags: [],
+        receipt_document_id: null as string | null,
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      requests.push({ method, url });
+
+      if (url.endsWith('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'csrf-1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/accounts')) {
+        return new Response(JSON.stringify({ scope: 'household', accounts: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/categories')) {
+        return new Response(
+          JSON.stringify({
+            categories: [
+              { id: 'cat-food', name: 'Groceries', group_type: 'expense', color: '#10B981' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (method === 'POST' && url.includes('/api/v1/transactions/tx-bayes-1/receipt')) {
+        txRows = txRows.map((t) =>
+          t.id === 'tx-bayes-1' ? { ...t, receipt_document_id: 'doc-rcpt-1' } : t,
+        );
+        return new Response(
+          JSON.stringify({ transaction_id: 'tx-bayes-1', receipt_document_id: 'doc-rcpt-1' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (method === 'DELETE' && url.includes('/api/v1/transactions/tx-bayes-1/receipt')) {
+        txRows = txRows.map((t) =>
+          t.id === 'tx-bayes-1' ? { ...t, receipt_document_id: null } : t,
+        );
+        return new Response(
+          JSON.stringify({ transaction_id: 'tx-bayes-1', receipt_document_id: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/transactions/suggest-categories')) {
+        return new Response(
+          JSON.stringify({
+            suggestions: [
+              {
+                transaction_id: 'tx-bayes-1',
+                suggested_category_id: 'cat-food',
+                suggested_category_name: 'Groceries',
+                confidence_bps: 9200,
+                matched_tokens: ['whole', 'foods'],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (method === 'POST' && url.includes('/api/v1/transactions/auto-categorize')) {
+        txRows = txRows.map((t) =>
+          t.id === 'tx-bayes-1'
+            ? { ...t, category_id: 'cat-food', category_name: 'Groceries' }
+            : t,
+        );
+        return new Response(JSON.stringify({ updated_count: 1 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/transactions')) {
+        return new Response(JSON.stringify({ items: txRows, total: txRows.length }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <TransactionsPage />
+        </QueryClientProvider>,
+      );
+
+      // Attach receipt file
+      const fileInput = await screen.findByTestId('tx-receipt-input-tx-bayes-1');
+      const file = new File(['%PDF-1.4'], 'whole-foods-receipt.pdf', { type: 'application/pdf' });
+      fireEvent.change(fileInput, { target: { files: [file] } });
+
+      const receiptPill = await screen.findByTestId('tx-receipt-pill-tx-bayes-1');
+      expect(receiptPill).toHaveAttribute('href', '/api/v1/documents/doc-rcpt-1/content');
+
+      // Unlink receipt
+      fireEvent.click(screen.getByTestId('tx-receipt-unlink-tx-bayes-1'));
+      await waitFor(() => {
+        expect(screen.queryByTestId('tx-receipt-pill-tx-bayes-1')).toBeNull();
+      });
+
+      // Smart Suggest (Bayes)
+      fireEvent.click(screen.getByTestId('bayes-suggest-btn'));
+      const sugRow = await screen.findByTestId('bayes-suggestion-tx-bayes-1');
+      expect(sugRow).toHaveTextContent('92% confidence');
+      expect(sugRow).toHaveTextContent('Groceries');
+
+      fireEvent.click(screen.getByTestId('bayes-auto-apply-btn'));
+      await waitFor(() => {
+        expect(
+          requests.some(
+            (r) => r.method === 'POST' && r.url.endsWith('/api/v1/transactions/auto-categorize'),
+          ),
+        ).toBe(true);
+      });
+    } finally {
+      qc.clear();
+    }
+  });
 });

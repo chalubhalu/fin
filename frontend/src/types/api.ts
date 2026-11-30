@@ -312,6 +312,7 @@ export const TransactionDTOSchema = z.object({
   import_batch_id: z.string().nullable().optional(),
   parent_transaction_id: z.string().nullable().optional(),
   tags: z.array(z.string()).optional(),
+  receipt_document_id: z.string().nullable().optional(),
 });
 export type TransactionDTO = z.infer<typeof TransactionDTOSchema>;
 
@@ -333,6 +334,64 @@ export const TransactionBulkResponseSchema = z
   })
   .passthrough();
 export type TransactionBulkResponse = z.infer<typeof TransactionBulkResponseSchema>;
+
+export const BayesSuggestionSchema = z
+  .object({
+    transaction_id: z.string(),
+    suggested_category_id: z.string(),
+    suggested_category_name: z.string(),
+    confidence_bps: z.number().int(),
+    matched_tokens: z.array(z.string()).optional().default([]),
+  })
+  .passthrough();
+export type BayesSuggestionDTO = z.infer<typeof BayesSuggestionSchema>;
+
+export const BayesSuggestionsResponseSchema = z
+  .object({
+    suggestions: z.array(BayesSuggestionSchema),
+  })
+  .passthrough();
+export type BayesSuggestionsResponse = z.infer<typeof BayesSuggestionsResponseSchema>;
+
+export const BayesAutoCategorizeResponseSchema = z
+  .object({
+    updated_count: z.number().int(),
+    suggestions: z.array(BayesSuggestionSchema).optional(),
+    dry_run: z.boolean().optional(),
+  })
+  .passthrough();
+export type BayesAutoCategorizeResponse = z.infer<typeof BayesAutoCategorizeResponseSchema>;
+
+export const LoanAmortizationScheduleRowSchema = z
+  .object({
+    month: z.number().int(),
+    date: z.string(),
+    payment_minor: z.number().int(),
+    principal_minor: z.number().int(),
+    interest_minor: z.number().int(),
+    remaining_balance_minor: z.number().int(),
+  })
+  .passthrough();
+export type LoanAmortizationScheduleRow = z.infer<typeof LoanAmortizationScheduleRowSchema>;
+
+export const LoanAmortizationResponseSchema = z
+  .object({
+    account_id: z.string().optional(),
+    principal_minor: z.number().int(),
+    apr_bps: z.number().int(),
+    term_months: z.number().int(),
+    extra_monthly_minor: z.number().int().optional().default(0),
+    monthly_payment_minor: z.number().int(),
+    remaining_months: z.number().int(),
+    payoff_date: z.string(),
+    total_interest_minor: z.number().int(),
+    months_saved: z.number().int().optional().default(0),
+    interest_saved_minor: z.number().int().optional().default(0),
+    accelerated_payoff_date: z.string().nullable().optional(),
+    schedule: z.array(LoanAmortizationScheduleRowSchema),
+  })
+  .passthrough();
+export type LoanAmortizationResponse = z.infer<typeof LoanAmortizationResponseSchema>;
 
 export const CategoryDTOSchema = z.object({
   id: z.string(),
