@@ -1,0 +1,5 @@
+Date,Transaction,Category,Amount,Balance
+01/03/2026,Employer Contribution,Contribution,150.00,2150.00
+01/05/2026,Employee Payroll Deduction,Contribution,160.00,2310.00
+01/06/2026,Transfer to Investment Account,Investment Transfer,-200.00,2110.00
+01/19/2026,BAY AREA PHARMACY #102,Qualified Medical Expense,-48.25,2061.75

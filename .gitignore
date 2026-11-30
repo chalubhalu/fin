@@ -1,0 +1,127 @@
+# =============================================================================
+# Security-Hardened .gitignore — Personal & Couple Finance Tracker
+# NEVER commit secrets, credentials, financial databases, tokens, or statements
+# =============================================================================
+
+# --- Environment & Secrets ---
+.env
+.env.*
+!.env.example
+!.env.template
+*.secret
+*.secrets
+*secret*.json
+*secret*.yaml
+*secret*.yml
+*credential*.json
+*credentials*.json
+*token*.json
+secrets/
+.secrets/
+
+# --- Keys, Certificates & Keystores ---
+*.key
+*.pem
+*.crt
+*.cer
+*.der
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.gpg
+*.age
+id_rsa*
+id_ed25519*
+*.vault-key
+vault.key.json
+*.key.json
+
+# --- Local Financial Databases & Encrypted Vaults ---
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.sqlcipher
+*.duckdb
+*.enc
+*.finbackup
+data/
+fin-data/
+vault/
+backups/
+*.bak
+*.dump
+*.sql.gz
+
+# --- Raw Financial Exports & Statements (PII / Account Numbers) ---
+# Allow synthetic fixtures explicitly under tests/fixtures/
+*.csv
+*.xlsx
+*.ofx
+*.qfx
+*.qbo
+*.iif
+*.pdf
+!tests/fixtures/**/*.csv
+!tests/fixtures/**/*.xlsx
+!tests/fixtures/**/*.ofx
+!tests/fixtures/**/*.qfx
+
+# --- Logs & Telemetry (May Contain Sanitization-Miss PII or Request Traces) ---
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+uvicorn*.log
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# --- Node / TypeScript / Frontend ---
+node_modules/
+.next/
+.nuxt/
+.vite/
+.turbo/
+frontend/dist/
+frontend/build/
+coverage/
+.eslintcache
+*.tsbuildinfo
+
+# --- OS & Editors ---
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*~
+
+# --- Local Tooling & Temp ---
+tmp/
+temp/
+.cache/

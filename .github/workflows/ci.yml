@@ -1,0 +1,102 @@
+name: Fin CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-and-qa:
+    name: Backend & QA Invariants
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system SQLCipher libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends sqlcipher libsqlcipher-dev
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync backend dependencies
+        working-directory: backend
+        run: uv sync --frozen
+
+      - name: Run backend pytest suite
+        working-directory: backend
+        run: uv run pytest
+
+      - name: Run root QA & financial invariants suites
+        working-directory: backend
+        run: uv run pytest ../tests ../tests/invariants/
+
+  frontend:
+    name: Frontend Build & Vitest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Build frontend production bundle
+        working-directory: frontend
+        run: pnpm build
+
+      - name: Run Vitest unit & component tests
+        working-directory: frontend
+        run: pnpm test
+
+  security-scan:
+    name: Secret & Hygiene Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install gitleaks
+        run: |
+          GITLEAKS_VERSION="8.21.2"
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          sudo mv /tmp/gitleaks /usr/local/bin/gitleaks
+          rm -f /tmp/gitleaks.tar.gz
+
+      - name: Run gitleaks secret detection
+        run: gitleaks detect --source . --verbose
+
+      - name: Verify sensitive files are gitignored
+        run: |
+          for f in .env fin.db vault.sqlcipher vault.key.json chase.csv key.pem logs/app.log; do
+            git check-ignore -q "$f" || { echo "NOT IGNORED: $f"; exit 1; }
+          done
+
+      - name: Verify start.sh syntax and check mode
+        run: bash -n start.sh

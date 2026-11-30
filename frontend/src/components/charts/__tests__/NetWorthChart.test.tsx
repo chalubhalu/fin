@@ -1,0 +1,380 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  NetWorthChart,
+  computeNetWorthYDomain,
+  formatNetWorthAxisTick,
+  formatNetWorthTooltipDate,
+} from '../NetWorthChart';
+import { OverviewPage } from '../../../features/overview/OverviewPage';
+import { useUiStore } from '../../../stores/ui-store';
+
+describe('v2.26.0 NetWorthChart Dynamic Y-Axis, Intraday Ticks & Overview 1D Badge', () => {
+  let origRO: typeof globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    origRO = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = origRO;
+    vi.restoreAllMocks();
+  });
+
+  it('computes tight non-zero Y-axis domain on high-NW 1D data and formats 1D/1W intraday ticks', () => {
+    const domain1D = computeNetWorthYDomain([350_000_000, 350_450_000, 351_000_000], '1D');
+      expect(domain1D[0]).toBeGreaterThan(349_000_000);
+      expect(domain1D[1]).toBeLessThan(352_000_000);
+
+      const domain1Y = computeNetWorthYDomain([350_000_000, 351_000_000], '1Y');
+      expect(Number(domain1Y[1]) - Number(domain1Y[0])).toBeGreaterThan(
+        Number(domain1D[1]) - Number(domain1D[0]),
+      );
+
+      expect(formatNetWorthAxisTick('2026-11-29T10:30:00', '1D')).toBe('10:30 AM');
+      expect(formatNetWorthAxisTick('2026-11-28T14:00:00', '1W')).toBe('Nov 28 2p');
+      expect(formatNetWorthTooltipDate('2026-11-29T10:30:00')).toBe('Nov 29, 2026 · 10:30 AM');
+
+      const onSelectPoint = vi.fn();
+      const onSelectDate = vi.fn();
+      const { container } = render(
+        <NetWorthChart
+          range="1D"
+          points={[
+            {
+              date: '2026-11-29T09:30:00',
+              assets_minor: 350_000_000,
+              liabilities_minor: 0,
+              net_worth_minor: 350_000_000,
+              has_stale_accounts: false,
+            },
+            {
+              date: '2026-11-29T10:30:00',
+              assets_minor: 351_000_000,
+              liabilities_minor: 0,
+              net_worth_minor: 351_000_000,
+              has_stale_accounts: false,
+            },
+          ]}
+          showAssetsDebt={false}
+          onSelectPoint={onSelectPoint}
+          onSelectDate={onSelectDate}
+        />,
+      );
+
+      const chartImg = container.querySelector('[role="img"]');
+      expect(chartImg).toHaveAttribute('data-y-domain', `${domain1D[0]},${domain1D[1]}`);
+
+      fireEvent.click(screen.getByText('Table view'));
+      fireEvent.click(screen.getByText('Nov 29, 2026 · 10:30 AM'));
+      expect(onSelectPoint).toHaveBeenCalledTimes(1);
+      expect(onSelectPoint.mock.calls[0]?.[0]?.date).toBe('2026-11-29T10:30:00');
+      expect(onSelectDate).toHaveBeenCalledWith('2026-11-29T10:30:00');
+  });
+
+  it('shows only realtime Today badge on OverviewPage in 1D range and keeps both badges on 1W/1Y', async () => {
+    useUiStore.setState({ privacyMode: false, scope: 'household' });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/net-worth/realtime')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            currency: 'USD',
+            net_worth_minor: 351_000_000,
+            assets_minor: 355_000_000,
+            liabilities_minor: 4_000_000,
+            day_change_minor: 145_000,
+            day_change_bps: 41,
+            live_priced_count: 2,
+            untracked_accounts: [],
+            crash_anomalies: [],
+            accounts: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/net-worth/summary')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            currency: 'USD',
+            assets_minor: 355_000_000,
+            liabilities_minor: 4_000_000,
+            net_worth_minor: 351_000_000,
+            delta_30d_minor: 500_000,
+            as_of: '2026-11-29T16:00:00Z',
+            account_count: 2,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/net-worth/history')) {
+        const rangeMatch = /range=([^&]+)/.exec(url);
+        const activeRange = rangeMatch?.[1] ?? '1Y';
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            range: activeRange,
+            current_net_worth_minor: 351_000_000,
+            period_start_net_worth_minor: 350_000_000,
+            period_change_minor: 145_000,
+            period_change_bps: 41,
+            points: [
+              {
+                date: activeRange === '1D' ? '2026-11-29T09:30:00' : '2026-11-01',
+                assets_minor: 354_000_000,
+                liabilities_minor: 4_000_000,
+                net_worth_minor: 350_000_000,
+                has_stale_accounts: false,
+              },
+              {
+                date: activeRange === '1D' ? '2026-11-29T16:00:00' : '2026-11-29',
+                assets_minor: 355_000_000,
+                liabilities_minor: 4_000_000,
+                net_worth_minor: 351_000_000,
+                has_stale_accounts: false,
+              },
+            ],
+            projected_points: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/accounts')) {
+        return new Response(JSON.stringify({ scope: 'household', accounts: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <OverviewPage onNavigate={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    // Default 1Y shows both period-change-badge and Today badge
+    expect(await screen.findByTestId('realtime-day-change-badge')).toHaveTextContent('Today');
+    expect(await screen.findByTestId('period-change-badge')).toHaveTextContent('(1Y)');
+
+    // First range button renders as "Today" (while keeping API range=1D)
+    const rangeSelector = screen.getByTestId('net-worth-range-selector');
+    const rangeButtons = rangeSelector.querySelectorAll('button');
+    expect(rangeButtons[0]).toHaveTextContent('Today');
+
+    // Switching to Today keeps Today badge and hides duplicate (1D) period-change badge
+    fireEvent.click(screen.getByRole('button', { name: 'Today' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('period-change-badge')).toBeNull();
+    });
+    expect(screen.getByTestId('realtime-day-change-badge')).toHaveTextContent('Today');
+
+    // Switching to 1W restores both badges
+    fireEvent.click(screen.getByRole('button', { name: '1W' }));
+    expect(await screen.findByTestId('period-change-badge')).toHaveTextContent('(1W)');
+    expect(screen.getByTestId('realtime-day-change-badge')).toHaveTextContent('Today');
+  });
+
+  it('v2.26.3: preserves previous chart via keepPreviousData without empty flash on Today switch and prefetches sibling ranges', async () => {
+    useUiStore.setState({ privacyMode: false, scope: 'household' });
+
+    const requestedRanges: string[] = [];
+    const deferred1D: { resolve: ((res: Response) => void) | null } = { resolve: null };
+    const points1Y = [
+      {
+        date: '2025-11-29',
+        assets_minor: 280_000_000,
+        liabilities_minor: 4_000_000,
+        net_worth_minor: 276_000_000,
+        has_stale_accounts: false,
+      },
+      {
+        date: '2026-11-29',
+        assets_minor: 355_000_000,
+        liabilities_minor: 4_000_000,
+        net_worth_minor: 351_000_000,
+        has_stale_accounts: false,
+      },
+    ];
+    const points1D = [
+      {
+        date: '2026-11-29T09:30:00',
+        assets_minor: 354_500_000,
+        liabilities_minor: 4_000_000,
+        net_worth_minor: 350_500_000,
+        has_stale_accounts: false,
+      },
+      {
+        date: '2026-11-29T16:00:00',
+        assets_minor: 355_000_000,
+        liabilities_minor: 4_000_000,
+        net_worth_minor: 351_000_000,
+        has_stale_accounts: false,
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/net-worth/realtime')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            currency: 'USD',
+            net_worth_minor: 351_000_000,
+            assets_minor: 355_000_000,
+            liabilities_minor: 4_000_000,
+            day_change_minor: 50_000,
+            day_change_bps: 14,
+            live_priced_count: 1,
+            untracked_accounts: [],
+            crash_anomalies: [],
+            accounts: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/net-worth/summary')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            currency: 'USD',
+            assets_minor: 355_000_000,
+            liabilities_minor: 4_000_000,
+            net_worth_minor: 351_000_000,
+            delta_30d_minor: 500_000,
+            as_of: '2026-11-29T16:00:00Z',
+            account_count: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/net-worth/history')) {
+        const activeRange = /range=([^&]+)/.exec(url)?.[1] ?? '1Y';
+        requestedRanges.push(activeRange);
+        if (activeRange === '1D') {
+          return new Promise<Response>((resolve) => {
+            deferred1D.resolve = resolve;
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            range: activeRange,
+            current_net_worth_minor: 351_000_000,
+            period_start_net_worth_minor: 276_000_000,
+            period_change_minor: 75_000_000,
+            period_change_bps: 2717,
+            points: points1Y,
+            projected_points: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/net-worth/breakdown')) {
+        requestedRanges.push(url);
+        return new Response(
+          JSON.stringify({
+            date: '2026-11-29T16:00:00',
+            scope: 'household',
+            assets_minor: 355_000_000,
+            liabilities_minor: 4_000_000,
+            net_worth_minor: 351_000_000,
+            today_net_worth_minor: 351_000_000,
+            delta_vs_today_minor: 0,
+            accounts: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/accounts')) {
+        return new Response(JSON.stringify({ scope: 'household', accounts: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const { container } = render(
+        <QueryClientProvider client={qc}>
+          <OverviewPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByTestId('period-change-badge')).toHaveTextContent('(1Y)');
+      await waitFor(() => {
+        for (const r of ['1D', '1W', '1M', '3M', '5Y', 'ALL']) {
+          expect(requestedRanges).toContain(r);
+        }
+      });
+
+      const expected1YDomain = computeNetWorthYDomain([276_000_000, 351_000_000], '1Y');
+      const expected1DDomain = computeNetWorthYDomain([350_500_000, 351_000_000], '1D');
+
+      await waitFor(() => {
+        expect(container.querySelector('[role="img"]')).toHaveAttribute(
+          'data-y-domain',
+          `${expected1YDomain[0]},${expected1YDomain[1]}`,
+        );
+      });
+
+      // Switch to Today while 1D fetch is still pending: keepPreviousData prevents empty-state flash
+      fireEvent.click(screen.getByRole('button', { name: 'Today' }));
+      expect(screen.queryByText(/Add an account or import a statement/)).toBeNull();
+      expect(container.querySelector('[role="img"]')).toHaveAttribute(
+        'data-y-domain',
+        `${expected1YDomain[0]},${expected1YDomain[1]}`,
+      );
+
+      // Resolve 1D response and verify chart transitions smoothly to 1D Y-domain
+      deferred1D.resolve?.(
+        new Response(
+          JSON.stringify({
+            scope: 'household',
+            range: '1D',
+            current_net_worth_minor: 351_000_000,
+            period_start_net_worth_minor: 350_500_000,
+            period_change_minor: 50_000,
+            period_change_bps: 14,
+            points: points1D,
+            projected_points: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+      await waitFor(() => {
+        expect(container.querySelector('[role="img"]')).toHaveAttribute(
+          'data-y-domain',
+          `${expected1DDomain[0]},${expected1DDomain[1]}`,
+        );
+      });
+
+      // Selecting an intraday point sends exact encoded timestamp and formats breakdown header
+      fireEvent.click(screen.getByText('Table view'));
+      fireEvent.click(screen.getByText('Nov 29, 2026 · 4:00 PM'));
+      const breakdown = await screen.findByTestId('nw-date-breakdown');
+      expect(breakdown).toHaveTextContent('Net Worth Breakdown · Nov 29, 2026 · 4:00 PM');
+      await waitFor(() => {
+        expect(
+          requestedRanges.some((u) => u.includes('date=2026-11-29T16%3A00%3A00')),
+        ).toBe(true);
+      });
+    } finally {
+      qc.clear();
+    }
+  });
+});

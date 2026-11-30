@@ -1,0 +1,386 @@
+"""Exact integer-cent Federal + California MFJ Quarterly Tax Liability Estimator (v0.7.0)."""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal, ROUND_HALF_EVEN
+from typing import Any
+
+from sqlalchemy import and_, or_, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session
+
+from app.db.models import PaystubSnapshot, TaxProfile, User, VaultDocument, new_uuid
+from app.db.repository import ScopeType, ViewerContext
+
+# 2026 Federal MFJ Standard Deduction ($30,000) & Brackets (minor units)
+FED_MFJ_STD_DEDUCTION_MINOR = 3_000_000
+FED_MFJ_BRACKETS: list[tuple[int | None, Decimal]] = [
+    (2_385_000, Decimal("0.10")),
+    (9_695_000, Decimal("0.12")),
+    (20_670_000, Decimal("0.22")),
+    (39_460_000, Decimal("0.24")),
+    (50_105_000, Decimal("0.32")),
+    (75_160_000, Decimal("0.35")),
+    (None, Decimal("0.37")),
+]
+
+# 2026 California MFJ Standard Deduction ($11,080) & Brackets (minor units)
+CA_MFJ_STD_DEDUCTION_MINOR = 1_108_000
+CA_MFJ_BRACKETS: list[tuple[int | None, Decimal]] = [
+    (2_151_200, Decimal("0.01")),
+    (5_099_800, Decimal("0.02")),
+    (8_049_000, Decimal("0.04")),
+    (11_173_200, Decimal("0.06")),
+    (14_121_200, Decimal("0.08")),
+    (72_131_800, Decimal("0.093")),
+    (86_557_400, Decimal("0.103")),
+    (144_262_800, Decimal("0.113")),
+    (None, Decimal("0.123")),
+]
+CA_MENTAL_HEALTH_THRESHOLD_MINOR = 100_000_000  # $1,000,000
+
+
+def _compute_progressive_tax(taxable_minor: int, brackets: list[tuple[int | None, Decimal]]) -> int:
+    if taxable_minor <= 0:
+        return 0
+    tax = Decimal("0")
+    prev_cap = 0
+    for cap, rate in brackets:
+        if cap is None or taxable_minor <= cap:
+            tax += Decimal(taxable_minor - prev_cap) * rate
+            break
+        tax += Decimal(cap - prev_cap) * rate
+        prev_cap = cap
+    return int(tax.quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+
+
+def _annualize(ytd_minor: int, periods_per_year: int, periods_elapsed: int) -> int:
+    if periods_elapsed <= 0:
+        return ytd_minor
+    val = (Decimal(ytd_minor) * Decimal(periods_per_year) / Decimal(periods_elapsed)).quantize(
+        Decimal("1"), rounding=ROUND_HALF_EVEN
+    )
+    return int(val)
+
+
+def get_or_create_tax_profile(db: Session, household_id: str, tax_year: int = 2026) -> TaxProfile:
+    prof = db.scalar(
+        select(TaxProfile).where(and_(TaxProfile.household_id == household_id, TaxProfile.tax_year == tax_year))
+    )
+    if prof is None:
+        stmt = (
+            sqlite_insert(TaxProfile)
+            .values(id=new_uuid(), household_id=household_id, tax_year=tax_year, filing_status="mfj", state="CA")
+            .on_conflict_do_nothing(index_elements=["household_id", "tax_year"])
+        )
+        db.execute(stmt)
+        db.commit()
+        prof = db.scalar(
+            select(TaxProfile).where(and_(TaxProfile.household_id == household_id, TaxProfile.tax_year == tax_year))
+        )
+        assert prof is not None
+    return prof
+
+
+def compute_tax_estimate(
+    db: Session,
+    ctx: ViewerContext,
+    tax_year: int = 2026,
+    scope: ScopeType = "household",
+) -> dict[str, Any]:
+    prof = get_or_create_tax_profile(db, ctx.household_id, tax_year)
+
+    stub_cond = and_(PaystubSnapshot.household_id == ctx.household_id, PaystubSnapshot.tax_year == tax_year)
+    if scope == "mine":
+        stub_cond = and_(stub_cond, PaystubSnapshot.partner_user_id == ctx.user_id)
+    elif scope == "partner":
+        stub_cond = and_(stub_cond, PaystubSnapshot.partner_user_id != ctx.user_id)
+
+    stubs = list(
+        db.scalars(
+            select(PaystubSnapshot)
+            .where(stub_cond)
+            .order_by(PaystubSnapshot.pay_date.desc(), PaystubSnapshot.created_at.desc())
+        )
+    )
+
+    # Take latest paystub per partner
+    latest_by_partner: dict[str, PaystubSnapshot] = {}
+    for s in stubs:
+        if s.partner_user_id not in latest_by_partner:
+            latest_by_partner[s.partner_user_id] = s
+
+    annual_w2_gross = 0
+    annual_401k = 0
+    annual_hsa = 0
+    annual_health_fsa = 0
+    annual_hsa_er_seed = 0
+    annual_employer_401k_match = 0
+    annual_aftertax_401k = 0
+    annual_ss_withheld = 0
+    annual_medicare_withheld = 0
+    annual_ca_vpdi_withheld = 0
+    proj_fed_withheld = 0
+    proj_ca_withheld = 0
+
+    users_by_id = {
+        u.id: u
+        for u in db.scalars(select(User).where(User.household_id == ctx.household_id))
+    }
+
+    for s in latest_by_partner.values():
+        as_is = bool(s.is_full_year_summary) or (s.periods_elapsed >= s.pay_periods_per_year)
+        partner = users_by_id.get(s.partner_user_id)
+        partner_age = (tax_year - partner.birth_year) if (partner and partner.birth_year) else 35
+
+        def _val(ytd: int) -> int:
+            return ytd if as_is else _annualize(ytd, s.pay_periods_per_year, s.periods_elapsed)
+
+        # 1. Component-aware gross: scale Regular Pay only; keep Bonuses/RSU/HSA ER Seed/Imputed unscaled (1x)
+        has_itemized_earnings = any(
+            v > 0
+            for v in (s.ytd_regular_minor, s.ytd_bonus_minor, s.ytd_rsu_minor, s.ytd_hsa_er_seed_minor, s.ytd_imputed_minor)
+        )
+        if has_itemized_earnings:
+            p_gross = _val(s.ytd_regular_minor) + s.ytd_bonus_minor + s.ytd_rsu_minor + s.ytd_hsa_er_seed_minor + s.ytd_imputed_minor
+        else:
+            p_gross = _val(s.ytd_gross_minor)
+
+        # 2. 2026 IRS statutory cap-clamping (including SECURE 2.0 super catch-up for ages 60-63)
+        if partner_age < 50:
+            cap_401k_ee, cap_415c = 2_450_000, 7_200_000
+        elif 60 <= partner_age <= 63:
+            cap_401k_ee, cap_415c = 3_575_000, 8_325_000
+        else:
+            cap_401k_ee, cap_415c = 3_250_000, 8_000_000
+        p_401k = s.ytd_pretax_401k_minor if as_is else min(cap_401k_ee, _annualize(s.ytd_pretax_401k_minor, s.pay_periods_per_year, s.periods_elapsed))
+
+        cap_hsa_total = (875_000 if prof.filing_status == "mfj" else 440_000) + (100_000 if partner_age >= 55 else 0)
+        cap_hsa_ee = max(0, cap_hsa_total - s.ytd_hsa_er_seed_minor)
+        p_hsa = s.ytd_pretax_hsa_minor if as_is else min(cap_hsa_ee, _annualize(s.ytd_pretax_hsa_minor, s.pay_periods_per_year, s.periods_elapsed))
+
+        p_health_fsa = _val(s.ytd_pretax_health_fsa_minor)
+
+        p_er_match = (
+            s.ytd_employer_401k_match_minor
+            if as_is
+            else min(max(0, cap_415c - p_401k), _annualize(s.ytd_employer_401k_match_minor, s.pay_periods_per_year, s.periods_elapsed))
+        )
+        p_aftertax_401k = (
+            s.ytd_aftertax_401k_minor
+            if as_is
+            else min(
+                max(0, cap_415c - p_401k - p_er_match),
+                _annualize(s.ytd_aftertax_401k_minor, s.pay_periods_per_year, s.periods_elapsed),
+            )
+        )
+        p_ss_withheld = (
+            s.ytd_ss_withheld_minor
+            if as_is
+            else min(1_143_900, _annualize(s.ytd_ss_withheld_minor, s.pay_periods_per_year, s.periods_elapsed))
+        )
+
+        annual_w2_gross += p_gross
+        annual_401k += p_401k
+        annual_hsa += p_hsa
+        annual_health_fsa += p_health_fsa
+        annual_hsa_er_seed += s.ytd_hsa_er_seed_minor
+        annual_employer_401k_match += p_er_match
+        annual_aftertax_401k += p_aftertax_401k
+        annual_ss_withheld += p_ss_withheld
+        annual_medicare_withheld += _val(s.ytd_medicare_withheld_minor)
+        annual_ca_vpdi_withheld += _val(s.ytd_ca_vpdi_withheld_minor)
+        proj_fed_withheld += _val(s.ytd_fed_withheld_minor)
+        proj_ca_withheld += _val(s.ytd_ca_withheld_minor)
+
+    annualized_gross = annual_w2_gross + prof.other_income_minor
+    pretax_fed = annual_401k + annual_hsa + annual_health_fsa
+    # California does NOT conform to federal HSA pre-tax exclusion; 401(k) + Sec 125 health/FSA reduce CA AGI, while HSA ER Seed is taxable in CA
+    pretax_ca = annual_401k + annual_health_fsa
+
+    fed_agi = max(0, annualized_gross - pretax_fed)
+    ca_agi = max(0, annualized_gross - pretax_ca + annual_hsa_er_seed)
+
+    fed_deduction = max(FED_MFJ_STD_DEDUCTION_MINOR, prof.itemized_deductions_minor)
+    ca_deduction = max(CA_MFJ_STD_DEDUCTION_MINOR, prof.itemized_deductions_minor)
+
+    fed_taxable = max(0, fed_agi - fed_deduction)
+    ca_taxable = max(0, ca_agi - ca_deduction)
+
+    fed_liability = _compute_progressive_tax(fed_taxable, FED_MFJ_BRACKETS)
+    # Child Tax Credit ($2,000 per dependent, phasing out above $400k MFJ)
+    if prof.dependents_count > 0:
+        raw_ctc = prof.dependents_count * 200_000
+        phaseout_excess = max(0, fed_agi - 40_000_000)
+        reduction = ((phaseout_excess + 99_999) // 100_000) * 5_000 if phaseout_excess > 0 else 0
+        fed_liability = max(0, fed_liability - max(0, raw_ctc - reduction))
+
+    ca_liability = _compute_progressive_tax(ca_taxable, CA_MFJ_BRACKETS)
+    if ca_taxable > CA_MENTAL_HEALTH_THRESHOLD_MINOR:
+        mh_tax = int(
+            (Decimal(ca_taxable - CA_MENTAL_HEALTH_THRESHOLD_MINOR) * Decimal("0.01")).quantize(
+                Decimal("1"), rounding=ROUND_HALF_EVEN
+            )
+        )
+        ca_liability += mh_tax
+
+    total_liability = fed_liability + ca_liability
+    proj_total_withheld = proj_fed_withheld + proj_ca_withheld + prof.quarterly_payments_made_minor
+    net_balance_due = total_liability - proj_total_withheld
+
+    # IRS/FTB Safe Harbor: 90% current year OR 100%/110% prior year
+    ninety_pct = int((Decimal(total_liability) * Decimal("0.90")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+    prior_total = prof.prior_year_fed_tax_minor + prof.prior_year_ca_tax_minor
+    if prior_total > 0:
+        mult = Decimal("1.10") if fed_agi > 15_000_000 else Decimal("1.00")
+        prior_safe = int((Decimal(prior_total) * mult).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        safe_harbor_target = min(ninety_pct, prior_safe)
+    else:
+        safe_harbor_target = ninety_pct
+
+    safe_harbor_gap = max(0, safe_harbor_target - proj_total_withheld)
+
+    remaining_to_pay = max(0, net_balance_due)
+    q_base = remaining_to_pay // 4
+    q_rem = remaining_to_pay - (q_base * 4)
+    quarterly_schedule = [
+        {"quarter": "Q1", "due_date": f"{tax_year}-04-15", "recommended_payment_minor": q_base + (1 if q_rem >= 1 else 0)},
+        {"quarter": "Q2", "due_date": f"{tax_year}-06-15", "recommended_payment_minor": q_base + (1 if q_rem >= 2 else 0)},
+        {"quarter": "Q3", "due_date": f"{tax_year}-09-15", "recommended_payment_minor": q_base + (1 if q_rem >= 3 else 0)},
+        {"quarter": "Q4", "due_date": f"{tax_year + 1}-01-15", "recommended_payment_minor": q_base},
+    ]
+
+    # FICA (Social Security 6.2% up to $184,500/partner in 2026 + Medicare 1.45% + 0.9% Additional Medicare over $250k MFJ)
+    ss_wage_cap = 18_450_000
+    ss_liability = 0
+    for s in latest_by_partner.values():
+        as_is = bool(s.is_full_year_summary) or (s.periods_elapsed >= s.pay_periods_per_year)
+        has_itemized = any(
+            v > 0
+            for v in (s.ytd_regular_minor, s.ytd_bonus_minor, s.ytd_rsu_minor, s.ytd_hsa_er_seed_minor, s.ytd_imputed_minor)
+        )
+        if has_itemized:
+            p_reg = s.ytd_regular_minor if as_is else _annualize(s.ytd_regular_minor, s.pay_periods_per_year, s.periods_elapsed)
+            p_gross = p_reg + s.ytd_bonus_minor + s.ytd_rsu_minor + s.ytd_hsa_er_seed_minor + s.ytd_imputed_minor
+        else:
+            p_gross = s.ytd_gross_minor if as_is else _annualize(s.ytd_gross_minor, s.pay_periods_per_year, s.periods_elapsed)
+        p_sec125 = s.ytd_pretax_health_fsa_minor if as_is else _annualize(s.ytd_pretax_health_fsa_minor, s.pay_periods_per_year, s.periods_elapsed)
+        fica_wages = min(ss_wage_cap, max(0, p_gross - p_sec125))
+        ss_liability += int((Decimal(fica_wages) * Decimal("0.062")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+
+    medicare_base = max(0, annual_w2_gross - annual_health_fsa)
+    medicare_liability = int((Decimal(medicare_base) * Decimal("0.0145")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+    addl_medicare_excess = max(0, medicare_base - 25_000_000)
+    additional_medicare = int((Decimal(addl_medicare_excess) * Decimal("0.009")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+    fica_total_liability = ss_liability + medicare_liability + additional_medicare
+    fica_total_withheld = annual_ss_withheld + annual_medicare_withheld
+
+    missing: list[str] = []
+    if not latest_by_partner and (prof.other_income_minor or 0) == 0:
+        missing.append("paystub_or_income")
+    tax_status = "needs_setup" if missing else "ready"
+
+    today_iso = date.today().isoformat()
+    next_due_date = next(
+        (q["due_date"] for q in quarterly_schedule if q["due_date"] >= today_iso),
+        f"{tax_year + 1}-01-15",
+    )
+    fed_taxes_paid = proj_fed_withheld + prof.quarterly_payments_made_minor
+    fed_rate_bps = (
+        int((Decimal(fed_liability) * Decimal("10000") / Decimal(fed_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        if fed_taxable > 0
+        else 0
+    )
+    ca_rate_bps = (
+        int((Decimal(ca_liability) * Decimal("10000") / Decimal(ca_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        if ca_taxable > 0
+        else 0
+    )
+
+    # Lookup visible filed tax return matching `tax_year` (lazily parsing & caching if needed)
+    from app.services.rag_service import ensure_tax_packet_parsed
+
+    doc_cond = and_(VaultDocument.household_id == ctx.household_id, VaultDocument.category == "tax_returns")
+    if scope == "mine":
+        doc_cond = and_(doc_cond, VaultDocument.owner_user_id == ctx.user_id)
+    elif scope == "partner":
+        doc_cond = and_(doc_cond, VaultDocument.owner_user_id != ctx.user_id, VaultDocument.visibility == "household")
+    else:
+        doc_cond = and_(doc_cond, or_(VaultDocument.owner_user_id == ctx.user_id, VaultDocument.visibility == "household"))
+
+    filed_return: dict[str, Any] | None = None
+    tax_docs = list(
+        db.scalars(
+            select(VaultDocument)
+            .where(doc_cond)
+            .order_by(VaultDocument.document_date.desc(), VaultDocument.version_number.desc(), VaultDocument.created_at.desc())
+        )
+    )
+    for tdoc in tax_docs:
+        pkt = ensure_tax_packet_parsed(db, tdoc, commit=True)
+        if int(pkt.get("tax_year") or 0) == tax_year:
+            filed_return = {
+                "document_id": tdoc.id,
+                "document_title": tdoc.title,
+                "tax_year": tax_year,
+                "page_count": int(pkt.get("page_count") or 0),
+                "actuals": pkt.get("actuals", {}),
+                "sub_documents": pkt.get("sub_documents", []),
+                "insights": pkt.get("insights", []),
+            }
+            break
+
+    return {
+        "status": tax_status,
+        "missing": missing,
+        "tax_year": tax_year,
+        "filing_status": prof.filing_status,
+        "state": prof.state,
+        "annualized_gross_minor": annualized_gross,
+        "pretax_deductions_minor": pretax_fed,
+        "pretax_health_fsa_minor": annual_health_fsa,
+        "employer_401k_match_minor": annual_employer_401k_match,
+        "aftertax_401k_minor": annual_aftertax_401k,
+        "agi_minor": fed_agi,
+        "fed_taxable_income_minor": fed_taxable,
+        "ca_taxable_income_minor": ca_taxable,
+        "fed_liability_minor": fed_liability,
+        "ca_liability_minor": ca_liability,
+        "total_liability_minor": total_liability,
+        "ss_liability_minor": ss_liability,
+        "medicare_liability_minor": medicare_liability,
+        "additional_medicare_minor": additional_medicare,
+        "ca_vpdi_withheld_minor": annual_ca_vpdi_withheld,
+        "fica_total_withheld_minor": fica_total_withheld,
+        "fica_total_liability_minor": fica_total_liability,
+        "projected_fed_withheld_minor": proj_fed_withheld,
+        "projected_ca_withheld_minor": proj_ca_withheld,
+        "projected_total_withheld_minor": proj_total_withheld,
+        "net_balance_due_minor": net_balance_due,
+        "safe_harbor_target_minor": safe_harbor_target,
+        "safe_harbor_gap_minor": safe_harbor_gap,
+        "quarterly_schedule": quarterly_schedule,
+        "federal": {
+            "label": "Federal",
+            "period_label": f"Jan {tax_year} - Dec {tax_year}",
+            "taxable_income_minor": fed_taxable,
+            "estimated_tax_minor": fed_liability,
+            "taxes_paid_minor": fed_taxes_paid,
+            "effective_rate_bps": fed_rate_bps,
+            "balance_due_minor": fed_liability - fed_taxes_paid,
+            "next_due_date": next_due_date,
+        },
+        "state": {
+            "label": "State",
+            "state_code": prof.state,
+            "period_label": f"Jan {tax_year} - Dec {tax_year}",
+            "taxable_income_minor": ca_taxable,
+            "estimated_tax_minor": ca_liability,
+            "taxes_paid_minor": proj_ca_withheld,
+            "effective_rate_bps": ca_rate_bps,
+            "balance_due_minor": ca_liability - proj_ca_withheld,
+            "next_due_date": next_due_date,
+        },
+        "filed_return": filed_return,
+    }

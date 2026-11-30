@@ -1,0 +1,31 @@
+# =============================================================================
+# Fin — Windows 10 Docker Desktop (WSL2) + Tailscale Serve Compose
+# Security invariants: loopback-only port bind (127.0.0.1:8420), non-root,
+# no Docker socket mount, cap_drop ALL, no-new-privileges (SEC-28, SEC-35)
+# =============================================================================
+
+services:
+  fin:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fin-vault
+    restart: unless-stopped
+    ports:
+      # Strictly loopback-only by default — Tailscale Serve proxies HTTPS -> 127.0.0.1:8420
+      - "${FIN_DOCKER_BIND:-127.0.0.1}:8420:8420"
+    environment:
+      FIN_DEPLOYMENT_MODE: "${FIN_DEPLOYMENT_MODE:-remote}"
+      FIN_REMOTE_PROXY: "${FIN_REMOTE_PROXY:-tailscale_serve}"
+      FIN_PUBLIC_ORIGIN: "${FIN_PUBLIC_ORIGIN:?Set FIN_PUBLIC_ORIGIN e.g. https://fin.your-tailnet.ts.net}"
+      FIN_DATA_DIR: "/data"
+      FIN_IDLE_TIMEOUT_SECONDS: "${FIN_IDLE_TIMEOUT_SECONDS:-900}"
+    volumes:
+      - "${FIN_HOST_DATA_DIR:-./fin-data}:/data"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m

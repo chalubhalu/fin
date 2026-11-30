@@ -1,0 +1,356 @@
+"""Decoupled MarketDataService ($0, zero dev keys) using yfinance / CoinGecko with offline fallback."""
+
+from __future__ import annotations
+
+import time
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_EVEN
+from typing import Callable
+
+from sqlalchemy import and_, select
+from sqlalchemy.orm import Session
+
+from app.db.models import BalanceSnapshot, Holding, Security, SecurityQuote
+from app.db.repository import ViewerContext, scoped_accounts_stmt
+from app.services.portfolio_math import compute_market_value_minor
+
+QuoteFetcher = Callable[[list[str]], dict[str, tuple[str, str] | tuple[str, str, str | None]]]
+HistoryFetcher = Callable[[list[str], date, date], dict[str, dict[date, Decimal]]]
+IntradayFetcher = Callable[[list[str], str], dict[str, list[tuple[str, Decimal]]]]
+
+_INTRADAY_CACHE_TTL_SECONDS = 300.0
+_INTRADAY_CACHE: dict[tuple[str, ...], tuple[float, dict[str, list[tuple[datetime, Decimal]]]]] = {}
+
+
+def default_quote_fetcher(symbols: list[str]) -> dict[str, tuple[str, str, str | None]]:
+    """Fetch latest quotes + previousClose via yfinance in batch; returns {symbol: (price_decimal, source, previous_close_decimal)}."""
+    if not symbols:
+        return {}
+    results: dict[str, tuple[str, str, str | None]] = {}
+    try:
+        import yfinance as yf  # type: ignore[import-untyped]
+
+        tickers = yf.Tickers(" ".join(symbols))
+        for sym in symbols:
+            try:
+                t = tickers.tickers.get(sym)
+                if t is None:
+                    continue
+                info = t.fast_info
+                last_price = getattr(info, "last_price", None)
+                prev_close = getattr(info, "previous_close", None)
+                prev_dec = (
+                    str(Decimal(str(prev_close)).quantize(Decimal("0.0001")))
+                    if prev_close is not None and float(prev_close) > 0
+                    else None
+                )
+                if last_price is not None and float(last_price) > 0:
+                    results[sym] = (str(Decimal(str(last_price)).quantize(Decimal("0.0001"))), "yfinance", prev_dec)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return results
+
+
+def refresh_portfolio_quotes(
+    db: Session,
+    ctx: ViewerContext,
+    quote_fetcher: QuoteFetcher | None = None,
+) -> dict:
+    """Refresh quotes for all securities in viewer's visible accounts and revalue holdings."""
+    accounts = list(db.scalars(scoped_accounts_stmt(ctx, "household")))
+    acc_ids = [a.id for a in accounts if a.is_active and not a.is_hidden]
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    if not acc_ids:
+        return {"updated_count": 0, "stale_count": 0, "as_of": now_iso}
+
+    rows = db.execute(
+        select(Holding, Security)
+        .join(Security, Holding.security_id == Security.id)
+        .where(Holding.account_id.in_(acc_ids))
+    ).all()
+
+    if not rows:
+        return {"updated_count": 0, "stale_count": 0, "as_of": now_iso}
+
+    symbols = sorted({sec.symbol for _h, sec in rows})
+    fetcher = quote_fetcher or default_quote_fetcher
+    fetched = fetcher(symbols)
+
+    updated_count = 0
+    stale_count = 0
+    acc_market_delta: dict[str, int] = {}
+    quotes_by_sec_id: dict[str, SecurityQuote] = {}
+
+    for holding, sec in rows:
+        quote = quotes_by_sec_id.get(sec.id)
+        if quote is None:
+            quote = db.get(SecurityQuote, sec.id)
+            if quote is not None:
+                quotes_by_sec_id[sec.id] = quote
+
+        if sec.symbol in fetched:
+            raw_tuple = fetched[sec.symbol]
+            price_dec = raw_tuple[0]
+            source = raw_tuple[1]
+            prev_close_dec = raw_tuple[2] if len(raw_tuple) >= 3 else None
+            if quote is None:
+                quote = SecurityQuote(
+                    security_id=sec.id,
+                    price_decimal=price_dec,
+                    previous_close_decimal=prev_close_dec,
+                    as_of=now_iso,
+                    source=source,
+                    is_stale=False,
+                )
+                db.add(quote)
+                quotes_by_sec_id[sec.id] = quote
+            else:
+                quote.price_decimal = price_dec
+                if prev_close_dec is not None:
+                    quote.previous_close_decimal = prev_close_dec
+                quote.as_of = now_iso
+                quote.source = source
+                quote.is_stale = False
+
+            old_mv = int(holding.market_value_minor or 0)
+            new_mv = compute_market_value_minor(holding.quantity_decimal, price_dec)
+            holding.unit_price_decimal = price_dec
+            holding.market_value_minor = new_mv
+            holding.quote_as_of = now_iso
+            holding.price_is_stale = False
+            holding.quote_source = source
+            holding.as_of = now_iso
+            acc_market_delta[holding.account_id] = acc_market_delta.get(holding.account_id, 0) + (new_mv - old_mv)
+            updated_count += 1
+        else:
+            # Graceful offline fallback: retain existing unit_price_decimal and mark stale
+            holding.price_is_stale = True
+            if quote is not None:
+                quote.is_stale = True
+            stale_count += 1
+
+    # Apply ONLY pure market-price delta to positive account balances so cash & unquoted holdings are NEVER wiped out
+    for acc in accounts:
+        if not acc.is_active or acc.is_hidden or acc.is_liability:
+            continue
+        if acc.id in acc_market_delta and acc.current_balance_minor > 0:
+            acc.current_balance_minor = max(0, acc.current_balance_minor + acc_market_delta[acc.id])
+            acc.last_synced_at = now_iso
+
+    db.commit()
+    return {"updated_count": updated_count, "stale_count": stale_count, "as_of": now_iso}
+
+
+def default_history_fetcher(symbols: list[str], start_date: date, end_date: date) -> dict[str, dict[date, Decimal]]:
+    """Fetch weekly historical closing prices via yfinance; returns {symbol: {date: close_price}}."""
+    if not symbols:
+        return {}
+    out: dict[str, dict[date, Decimal]] = {}
+    try:
+        import yfinance as yf  # type: ignore[import-untyped]
+
+        df = yf.download(
+            tickers=symbols,
+            start=start_date.isoformat(),
+            end=(end_date + timedelta(days=1)).isoformat(),
+            interval="1wk",
+            progress=False,
+            group_by="ticker",
+        )
+        if df is None or df.empty:
+            return {}
+        for sym in symbols:
+            series = None
+            if len(symbols) == 1 and "Close" in df:
+                series = df["Close"]
+            elif sym in df and "Close" in df[sym]:
+                series = df[sym]["Close"]
+            if series is None:
+                continue
+            sym_map: dict[date, Decimal] = {}
+            for idx, val in series.dropna().items():
+                try:
+                    dt = idx.date() if hasattr(idx, "date") else date.fromisoformat(str(idx)[:10])
+                    price = Decimal(str(float(val)))
+                    if price > 0:
+                        sym_map[dt] = price
+                except Exception:
+                    continue
+            if sym_map:
+                out[sym] = sym_map
+    except Exception:
+        pass
+    return out
+
+
+def default_intraday_fetcher(symbols: list[str], range_key: str) -> dict[str, list[tuple[str, Decimal]]]:
+    """Fetch 5d/5m intraday bars once via yfinance (300s TTL cache) and slice/downsample for 1D (5m) or 1W (15m)."""
+    if not symbols or range_key not in ("1D", "1W"):
+        return {}
+
+    clean_syms = tuple(sorted({s.strip().upper() for s in symbols if s and s.strip()}))
+    if not clean_syms:
+        return {}
+
+    now_mono = time.monotonic()
+    cached = _INTRADAY_CACHE.get(clean_syms)
+    if cached is not None and (now_mono - cached[0]) < _INTRADAY_CACHE_TTL_SECONDS:
+        raw_bars = cached[1]
+    else:
+        raw_bars = {}
+        try:
+            import yfinance as yf  # type: ignore[import-untyped]
+
+            df = yf.download(
+                tickers=list(clean_syms),
+                period="5d",
+                interval="5m",
+                progress=False,
+                group_by="ticker",
+            )
+            if df is not None and not df.empty:
+                for sym in clean_syms:
+                    series = None
+                    if len(clean_syms) == 1 and "Close" in df:
+                        series = df["Close"]
+                    elif sym in df and "Close" in df[sym]:
+                        series = df[sym]["Close"]
+                    if series is None:
+                        continue
+
+                    bars: list[tuple[datetime, Decimal]] = []
+                    for idx, val in series.dropna().items():
+                        try:
+                            dt = idx.to_pydatetime() if hasattr(idx, "to_pydatetime") else datetime.fromisoformat(str(idx)[:19])
+                            price = Decimal(str(float(val)))
+                            if price > 0:
+                                bars.append((dt, price))
+                        except Exception:
+                            continue
+                    if bars:
+                        bars.sort(key=lambda b: b[0])
+                        raw_bars[sym] = bars
+        except Exception:
+            return {}
+        _INTRADAY_CACHE[clean_syms] = (now_mono, raw_bars)
+
+    out: dict[str, list[tuple[str, Decimal]]] = {}
+    for sym, bars in raw_bars.items():
+        if not bars:
+            continue
+        if range_key == "1D":
+            latest_day = max(b[0].date() for b in bars)
+            sel = [b for b in bars if b[0].date() == latest_day]
+        else:
+            sel = bars[::3]
+            if sel and sel[-1][0] != bars[-1][0]:
+                sel.append(bars[-1])
+        out[sym] = [(b[0].strftime("%Y-%m-%dT%H:%M:%S"), b[1]) for b in sel]
+    return out
+
+
+def backfill_portfolio_history(
+    db: Session,
+    ctx: ViewerContext,
+    *,
+    years: int = 5,
+    history_fetcher: HistoryFetcher | None = None,
+) -> dict[str, int]:
+    """Backfill weekly/monthly BalanceSnapshot(source='market_backfill') rows for held securities."""
+    accounts = [
+        a
+        for a in db.scalars(scoped_accounts_stmt(ctx, "household"))
+        if a.is_active and not a.is_hidden and a.account_class in ("investment", "retirement")
+    ]
+    if not accounts:
+        return {"accounts_backfilled": 0, "snapshots_written": 0, "tickers_priced": 0}
+
+    acc_ids = [a.id for a in accounts]
+    rows = db.execute(
+        select(Holding, Security)
+        .join(Security, Holding.security_id == Security.id)
+        .where(and_(Holding.account_id.in_(acc_ids), Security.symbol != "CASH/FUND"))
+    ).all()
+    if not rows:
+        return {"accounts_backfilled": 0, "snapshots_written": 0, "tickers_priced": 0}
+
+    holdings_by_acc: dict[str, list[tuple[Holding, Security]]] = {}
+    symbols_set: set[str] = set()
+    for h, sec in rows:
+        holdings_by_acc.setdefault(h.account_id, []).append((h, sec))
+        symbols_set.add(sec.symbol)
+
+    today = date.today()
+    start_date = (
+        date(today.year - years, today.month, 1)
+        if today.month != 2 or today.day != 29
+        else date(today.year - years, 2, 28)
+    )
+    fetcher = history_fetcher or default_history_fetcher
+    price_map = fetcher(sorted(symbols_set), start_date, today)
+    if not price_map:
+        return {"accounts_backfilled": 0, "snapshots_written": 0, "tickers_priced": 0}
+
+    all_hist_dates = sorted({d for sym_d in price_map.values() for d in sym_d.keys() if start_date <= d < today})
+    if not all_hist_dates:
+        return {"accounts_backfilled": 0, "snapshots_written": 0, "tickers_priced": len(price_map)}
+
+    accounts_backfilled = 0
+    snapshots_written = 0
+
+    for acc in accounts:
+        acc_holdings = holdings_by_acc.get(acc.id, [])
+        if not acc_holdings:
+            continue
+        existing_snaps = {
+            s.snapshot_date: s
+            for s in db.scalars(select(BalanceSnapshot).where(BalanceSnapshot.account_id == acc.id))
+        }
+        current_holdings_mv_minor = sum(h.market_value_minor for h, _ in acc_holdings)
+        residual_cash_minor = max(0, acc.current_balance_minor - current_holdings_mv_minor)
+        acc_wrote = False
+        for d in all_hist_dates:
+            existing = existing_snaps.get(d)
+            if existing is not None and existing.source != "market_backfill":
+                continue  # Never overwrite manual or plaid snapshots
+            total_val = Decimal(residual_cash_minor) / Decimal("100")
+            any_priced = False
+            for h, sec in acc_holdings:
+                sym_prices = price_map.get(sec.symbol)
+                prior_dates = [pd for pd in sym_prices.keys() if pd <= d] if sym_prices else []
+                if prior_dates:
+                    close_px = sym_prices[max(prior_dates)]  # type: ignore[index]
+                    qty = Decimal(h.quantity_decimal or "0")
+                    total_val += qty * close_px
+                    any_priced = True
+                else:
+                    # Preserve unpriced/529/money-market holdings instead of dropping them to $0
+                    total_val += Decimal(h.market_value_minor) / Decimal("100")
+            if not any_priced:
+                continue
+            mv_minor = int((total_val * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+            if existing is not None:
+                existing.balance_minor = mv_minor
+            else:
+                db.add(
+                    BalanceSnapshot(
+                        account_id=acc.id,
+                        snapshot_date=d,
+                        balance_minor=mv_minor,
+                        source="market_backfill",
+                    )
+                )
+            snapshots_written += 1
+            acc_wrote = True
+        if acc_wrote:
+            accounts_backfilled += 1
+
+    db.commit()
+    return {
+        "accounts_backfilled": accounts_backfilled,
+        "snapshots_written": snapshots_written,
+        "tickers_priced": len(price_map),
+    }

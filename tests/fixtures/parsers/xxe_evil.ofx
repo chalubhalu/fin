@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE foo [
+  <!ENTITY xxe SYSTEM "file:///etc/passwd">
+]>
+<OFX>
+  <SIGNONMSGSRSV1>
+    <SONRS>
+      <STATUS><CODE>0<SEVERITY>INFO</STATUS>
+      <FI><ORG>&xxe;</ORG></FI>
+    </SONRS>
+  </SIGNONMSGSRSV1>
+</OFX>

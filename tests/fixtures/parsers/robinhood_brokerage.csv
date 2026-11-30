@@ -1,0 +1,5 @@
+Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount
+01/05/2026,01/05/2026,01/07/2026,VTI,Vanguard Total Stock Market ETF,Buy,2.500000,$280.12,($700.30)
+01/12/2026,01/12/2026,01/12/2026,BTC,Bitcoin Crypto Buy,Buy,0.00123456,$90000.00,($111.11)
+01/15/2026,01/15/2026,01/15/2026,VTI,Cash Div,CDIV,,$1.45,$14.50
+01/20/2026,01/20/2026,01/20/2026,,ACH Deposit,ACH,,,$1000.00

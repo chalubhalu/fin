@@ -1,0 +1,507 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Activity, AlertTriangle, CheckCircle2, Download, Globe, ShieldCheck, XCircle } from 'lucide-react';
+import { apiDownloadBlob, apiRequest, ApiError } from '../../lib/api-client';
+import {
+  BackupVerifyResponseSchema,
+  DeploymentStatusResponseSchema,
+  FinanceAuditResponseSchema,
+  type AuthMeResponse,
+  type BackupVerifyResponse,
+  type FinanceAuditResponse,
+} from '../../types/api';
+import { useUiStore } from '../../stores/ui-store';
+import { FileDropzone } from '../../components/ui/FileDropzone';
+import { SensitiveValue } from '../../components/ui/SensitiveValue';
+
+const AUDIT_PILLARS: { key: string; label: string }[] = [
+  { key: 'net_worth', label: 'Net Worth' },
+  { key: 'portfolio', label: 'Portfolio' },
+  { key: 'cashflow', label: 'Cashflow' },
+  { key: 'goals', label: 'Goals' },
+];
+
+function getAuditStatusStyle(status: string): { bg: string; color: string; label: string } {
+  if (status === 'pass') {
+    return { bg: 'var(--status-fresh-bg)', color: 'var(--status-fresh)', label: 'PASS' };
+  }
+  if (status === 'warn') {
+    return { bg: 'var(--status-stale-bg)', color: 'var(--status-stale)', label: 'WARN' };
+  }
+  return { bg: 'var(--status-error-bg)', color: 'var(--status-error)', label: 'FAIL' };
+}
+
+export function SettingsPage({
+  session,
+  onLockVault,
+}: {
+  session: AuthMeResponse;
+  onLockVault: () => void;
+}) {
+  const theme = useUiStore((s) => s.theme);
+  const setTheme = useUiStore((s) => s.setTheme);
+  const privacyMode = useUiStore((s) => s.privacyMode);
+  const setPrivacyMode = useUiStore((s) => s.setPrivacyMode);
+  const strictPrivacyCharts = useUiStore((s) => s.strictPrivacyCharts);
+  const setStrictPrivacyCharts = useUiStore((s) => s.setStrictPrivacyCharts);
+  const idleTimeoutMinutes = useUiStore((s) => s.idleTimeoutMinutes);
+  const setIdleTimeoutMinutes = useUiStore((s) => s.setIdleTimeoutMinutes);
+  const scope = useUiStore((s) => s.scope);
+
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const [verifyingBackup, setVerifyingBackup] = useState(false);
+  const [verifyResult, setVerifyResult] = useState<BackupVerifyResponse | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [runningAudit, setRunningAudit] = useState(false);
+  const [auditResult, setAuditResult] = useState<FinanceAuditResponse | null>(null);
+  const [auditError, setAuditError] = useState<string | null>(null);
+
+  const deploymentQuery = useQuery({
+    queryKey: ['system', 'deployment-status'],
+    queryFn: () =>
+      apiRequest('/api/v1/system/deployment-status', {
+        schema: DeploymentStatusResponseSchema,
+      }),
+  });
+
+  const handleDownloadBackup = async () => {
+    setBackupError(null);
+    setDownloadingBackup(true);
+    try {
+      const { blob, filename } = await apiDownloadBlob('/api/v1/vault/backup', 'POST');
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setBackupError(err instanceof ApiError ? err.message : 'Failed to export encrypted backup.');
+    } finally {
+      setDownloadingBackup(false);
+    }
+  };
+
+  const handleVerifyBackup = async (file: File | null) => {
+    if (!file) return;
+    setBackupError(null);
+    setVerifyResult(null);
+    if (file.size > 50 * 1024 * 1024) {
+      setBackupError('Backup file exceeds 50 MB limit.');
+      return;
+    }
+    setVerifyingBackup(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await apiRequest('/api/v1/vault/backup/verify', {
+        method: 'POST',
+        formData: fd,
+        schema: BackupVerifyResponseSchema,
+      });
+      setVerifyResult(res);
+    } catch (err) {
+      setBackupError(
+        err instanceof ApiError ? err.message : 'Backup integrity verification failed.',
+      );
+    } finally {
+      setVerifyingBackup(false);
+    }
+  };
+
+  const handleRunAudit = async () => {
+    setAuditError(null);
+    setRunningAudit(true);
+    try {
+      const res = await apiRequest(`/api/v1/system/finance-audit?scope=${scope}`, {
+        schema: FinanceAuditResponseSchema,
+      });
+      setAuditResult(res);
+    } catch (err) {
+      setAuditError(err instanceof ApiError ? err.message : 'Failed to run finance system audit.');
+    } finally {
+      setRunningAudit(false);
+    }
+  };
+
+  const dep = deploymentQuery.data;
+  const modeLabel =
+    dep?.deployment_mode === 'remote'
+      ? dep.remote_proxy === 'cloudflare_access'
+        ? 'Remote · Cloudflare Access'
+        : 'Remote · Tailscale HTTPS'
+      : 'Local Loopback (127.0.0.1)';
+
+  return (
+    <div className="max-w-2xl space-y-5">
+      {/* Remote Access & Tailscale Status (v0.5) */}
+      <section
+        className="rounded-[14px] border p-5 space-y-3"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Globe className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
+            <h2 className="text-[15px] font-semibold">Remote Access &amp; Tailscale Status</h2>
+          </div>
+          <span
+            data-testid="deployment-mode-badge"
+            className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+            style={{
+              backgroundColor: dep?.tls_active ? 'var(--status-fresh-bg)' : 'var(--bg-surface-subtle)',
+              color: dep?.tls_active ? 'var(--status-fresh)' : 'var(--text-secondary)',
+            }}
+          >
+            {modeLabel}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div>
+            <div style={{ color: 'var(--text-muted)' }}>Public Origin</div>
+            <div className="font-medium mt-0.5 truncate">
+              {dep?.public_origin ?? 'Loopback Only (http://127.0.0.1:8420)'}
+            </div>
+          </div>
+          <div>
+            <div style={{ color: 'var(--text-muted)' }}>Transport &amp; Version</div>
+            <div className="font-medium mt-0.5">
+              {dep?.tls_active ? 'HTTPS / TLS Active' : 'Localhost HTTP'} · v{dep?.version ?? '0.5.0'}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Encrypted Backup & Integrity Verify (SEC-34) */}
+      <section
+        className="rounded-[14px] border p-5 space-y-4"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="h-4 w-4" style={{ color: 'var(--status-fresh)' }} />
+          <h2 className="text-[15px] font-semibold">Encrypted Backup &amp; Restore Verify</h2>
+        </div>
+        <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+          Exports an AES-256-GCM encrypted <code>.finbackup</code> bundle containing your SQLCipher
+          database, key envelope, and SHA-256 manifest. Verify backups anytime without altering live data.
+        </p>
+
+        {backupError && (
+          <div
+            role="alert"
+            className="rounded-lg px-3 py-2 text-xs font-medium"
+            style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
+          >
+            {backupError}
+          </div>
+        )}
+
+        {verifyResult && (
+          <div
+            data-testid="backup-verify-result"
+            className="rounded-lg px-3 py-2 text-xs space-y-1"
+            style={{ backgroundColor: 'var(--status-fresh-bg)', color: 'var(--status-fresh)' }}
+          >
+            <div className="flex items-center gap-1.5 font-semibold">
+              <CheckCircle2 className="h-4 w-4" />
+              <span>Backup Valid ({verifyResult.format_version})</span>
+            </div>
+            <div>
+              Size: {verifyResult.db_size_bytes.toLocaleString()} bytes · SHA-256:{' '}
+              <span className="font-mono-ticker">{verifyResult.db_sha256.slice(0, 16)}…</span>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            data-testid="download-backup-btn"
+            disabled={downloadingBackup}
+            onClick={() => void handleDownloadBackup()}
+            className="inline-flex items-center gap-1.5 rounded-[10px] px-4 py-2 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+            style={{ backgroundColor: 'var(--brand-primary)' }}
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{downloadingBackup ? 'Exporting…' : 'Download Encrypted Backup'}</span>
+          </button>
+
+          <div className="flex-1 min-w-[260px]">
+            <FileDropzone
+              accept=".finbackup"
+              selectedFile={null}
+              disabled={verifyingBackup}
+              testId="backup-verify-dropzone"
+              label={
+                verifyingBackup
+                  ? 'Verifying .finbackup...'
+                  : 'Drag & drop .finbackup file to verify integrity, or click to browse'
+              }
+              onFileSelect={(file) => void handleVerifyBackup(file)}
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Vault & Session Security */}
+      <section
+        className="rounded-[14px] border p-5 space-y-4"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <h2 className="text-[15px] font-semibold">Vault &amp; Session Security</h2>
+        <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+          Active session: <strong>{session.user.email}</strong>
+        </div>
+
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="text-sm font-medium">Idle Auto-Lock Timeout</div>
+            <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              Automatically clears memory cache and locks vault after inactivity
+            </div>
+          </div>
+          <select
+            value={idleTimeoutMinutes}
+            onChange={(e) => setIdleTimeoutMinutes(Number(e.target.value))}
+            className="rounded-lg border px-3 py-1.5 text-sm"
+            style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+          >
+            <option value={5}>5 minutes</option>
+            <option value={15}>15 minutes (Default)</option>
+            <option value={30}>30 minutes</option>
+            <option value={60}>60 minutes</option>
+          </select>
+        </div>
+
+        <div className="pt-2">
+          <button
+            type="button"
+            onClick={onLockVault}
+            className="rounded-[10px] border px-4 py-2 text-xs font-semibold cursor-pointer"
+            style={{
+              borderColor: 'var(--status-error)',
+              color: 'var(--status-error)',
+            }}
+          >
+            Lock Vault Now (⌘⇧L)
+          </button>
+        </div>
+      </section>
+
+      {/* Privacy & Appearance */}
+      <section
+        className="rounded-[14px] border p-5 space-y-4"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <h2 className="text-[15px] font-semibold">Privacy &amp; Appearance</h2>
+
+        <label className="flex items-center justify-between cursor-pointer">
+          <div>
+            <div className="text-sm font-medium">Privacy Mode (⌘⇧P / Shift+P)</div>
+            <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              Redacts dollar amounts and account masks from DOM text nodes
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={privacyMode}
+            onChange={(e) => setPrivacyMode(e.target.checked)}
+          />
+        </label>
+
+        <label className="flex items-center justify-between cursor-pointer">
+          <div>
+            <div className="text-sm font-medium">Strict Privacy Mode on Charts</div>
+            <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              Additionally blurs chart curves while Privacy Mode is active
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={strictPrivacyCharts}
+            onChange={(e) => setStrictPrivacyCharts(e.target.checked)}
+          />
+        </label>
+
+        <div className="flex items-center justify-between">
+          <div className="text-sm font-medium">Theme</div>
+          <div className="inline-flex gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setTheme('light')}
+              className="rounded-lg border px-3 py-1.5 font-medium cursor-pointer"
+              style={{
+                borderColor: theme === 'light' ? 'var(--brand-primary)' : 'var(--border-subtle)',
+              }}
+            >
+              Light
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme('dark')}
+              className="rounded-lg border px-3 py-1.5 font-medium cursor-pointer"
+              style={{
+                borderColor: theme === 'dark' ? 'var(--brand-primary)' : 'var(--border-subtle)',
+              }}
+            >
+              Dark
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* First-Principles Finance System Audit (v2.24.0) */}
+      <section
+        data-testid="finance-audit-card"
+        className="rounded-[14px] border p-5 space-y-4"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Activity className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
+            <div>
+              <h2 className="text-[15px] font-semibold">First-Principles Finance System Audit</h2>
+              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                Verifies 12 accounting identities &amp; cross-surface invariants across Net Worth, Portfolio, Cashflow, and Goals
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            data-testid="run-finance-audit-btn"
+            disabled={runningAudit}
+            onClick={() => void handleRunAudit()}
+            className="inline-flex items-center gap-1.5 rounded-[10px] px-4 py-2 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+            style={{ backgroundColor: 'var(--brand-primary)' }}
+          >
+            <Activity className={`h-3.5 w-3.5 ${runningAudit ? 'animate-pulse' : ''}`} />
+            <span>{runningAudit ? 'Running Audit…' : 'Run Finance Audit'}</span>
+          </button>
+        </div>
+
+        {auditError && (
+          <div
+            role="alert"
+            className="rounded-lg px-3 py-2 text-xs font-medium"
+            style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
+          >
+            {auditError}
+          </div>
+        )}
+
+        {auditResult && (
+          <div className="space-y-4">
+            <div
+              data-testid="finance-audit-summary"
+              className="rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-surface-subtle)',
+              }}
+            >
+              <div className="flex items-center gap-2 flex-wrap">
+                <span
+                  data-testid="finance-audit-overall-status"
+                  className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                  style={{
+                    backgroundColor: getAuditStatusStyle(auditResult.overall_status).bg,
+                    color: getAuditStatusStyle(auditResult.overall_status).color,
+                  }}
+                >
+                  {getAuditStatusStyle(auditResult.overall_status).label}
+                </span>
+                <span className="font-semibold tabular-nums" data-testid="finance-audit-score">
+                  {auditResult.score_pct}%
+                </span>
+                {auditResult.month && (
+                  <span style={{ color: 'var(--text-muted)' }}>· {auditResult.month}</span>
+                )}
+              </div>
+              <div className="tabular-nums font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {auditResult.passed_count} passed / {auditResult.warn_count} warn / {auditResult.fail_count} fail
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              {AUDIT_PILLARS.map((pillar) => {
+                const pillarChecks = auditResult.checks.filter((c) => c.pillar === pillar.key);
+                if (pillarChecks.length === 0) return null;
+                return (
+                  <div key={pillar.key} className="space-y-1.5">
+                    <div
+                      className="text-[11px] font-semibold uppercase tracking-wider"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {pillar.label}
+                    </div>
+                    <div className="space-y-1.5">
+                      {pillarChecks.map((c) => {
+                        const st = getAuditStatusStyle(c.status);
+                        return (
+                          <div
+                            key={c.id}
+                            data-testid={`finance-audit-check-${c.id}`}
+                            className="rounded-xl border p-3 text-xs space-y-1"
+                            style={{
+                              borderColor: 'var(--border-subtle)',
+                              backgroundColor: 'var(--bg-surface-subtle)',
+                            }}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 font-semibold min-w-0">
+                                {c.status === 'pass' ? (
+                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: st.color }} />
+                                ) : c.status === 'warn' ? (
+                                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" style={{ color: st.color }} />
+                                ) : (
+                                  <XCircle className="h-3.5 w-3.5 shrink-0" style={{ color: st.color }} />
+                                )}
+                                <span className="truncate">{c.title}</span>
+                              </div>
+                              <span
+                                className="rounded-full px-2 py-0.5 text-[10px] font-semibold shrink-0"
+                                style={{ backgroundColor: st.bg, color: st.color }}
+                              >
+                                {st.label}
+                              </span>
+                            </div>
+                            {c.detail && (
+                              <div style={{ color: 'var(--text-secondary)' }}>{c.detail}</div>
+                            )}
+                            {(c.expected_minor != null || c.actual_minor != null) && (
+                              <div className="tabular-nums text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                {c.expected_minor != null && (
+                                  <>
+                                    Expected:{' '}
+                                    <SensitiveValue kind="money" amountMinor={c.expected_minor} showCents={false} />
+                                  </>
+                                )}
+                                {c.expected_minor != null && c.actual_minor != null && ' · '}
+                                {c.actual_minor != null && (
+                                  <>
+                                    Actual:{' '}
+                                    <SensitiveValue kind="money" amountMinor={c.actual_minor} showCents={false} />
+                                  </>
+                                )}
+                              </div>
+                            )}
+                            {c.remediation && (
+                              <div className="text-[11px] font-medium" style={{ color: 'var(--brand-primary)' }}>
+                                Remediation: {c.remediation}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

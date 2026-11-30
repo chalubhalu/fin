@@ -1,0 +1,903 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Calculator, CheckCircle2, Trash2 } from 'lucide-react';
+import { apiRequest, ApiError } from '../../lib/api-client';
+import { DatePicker } from '../../components/ui/DatePicker';
+import {
+  HouseholdSummaryResponseSchema,
+  PaystubIngestResponseSchema,
+  PaystubPreviewResponseSchema,
+  PaystubsListResponseSchema,
+  TaxEstimateResponseSchema,
+  TaxProfileSchema,
+  type PaystubPreviewResponse,
+} from '../../types/api';
+import { SensitiveValue } from '../../components/ui/SensitiveValue';
+import { Button } from '../../components/ui/Button';
+import { CurrencyInput, formatCurrencyInputDisplay } from '../../components/ui/CurrencyInput';
+import { FileDropzone } from '../../components/ui/FileDropzone';
+import { FederalStateTaxCard } from '../../components/widgets/FederalStateTaxCard';
+import {
+  TaxPacketInsightsList,
+  TaxSubDocumentsList,
+  documentPageHref,
+} from '../../components/widgets/TaxPacketViewer';
+import { NumberInput } from '../../components/ui/NumberInput';
+import { TextInput } from '../../components/ui/TextInput';
+import { Select } from '../../components/ui/Select';
+import { formatBpsPercent, formatMinorToInputString, parseAmountToMinor } from '../../lib/money';
+
+export function TaxPage() {
+  const queryClient = useQueryClient();
+  const [taxYear, setTaxYear] = useState(2026);
+  const [error, setError] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  // Tax profile editor
+  const [otherIncome, setOtherIncome] = useState('');
+  const [itemizedDed, setItemizedDed] = useState('');
+  const [priorFed, setPriorFed] = useState('');
+  const [priorCa, setPriorCa] = useState('');
+  const [quarterlyPaid, setQuarterlyPaid] = useState('');
+
+  // Paystub ingest form
+  const [partnerId, setPartnerId] = useState('');
+  const [employer, setEmployer] = useState('');
+  const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [ytdGross, setYtdGross] = useState('');
+  const [ytdFed, setYtdFed] = useState('');
+  const [ytdCa, setYtdCa] = useState('');
+  const [ytd401k, setYtd401k] = useState('');
+  const [ytdHsa, setYtdHsa] = useState('');
+  const [periodsPerYear, setPeriodsPerYear] = useState('24');
+  const [periodsElapsed, setPeriodsElapsed] = useState('20');
+  const [pdfFile, setPdfFile] = useState<File | null>(null);
+  const [pdfPreview, setPdfPreview] = useState<PaystubPreviewResponse | null>(null);
+  const [scanningPdf, setScanningPdf] = useState(false);
+
+  const householdQuery = useQuery({
+    queryKey: ['household', 'summary'],
+    queryFn: () =>
+      apiRequest('/api/v1/household/summary', { schema: HouseholdSummaryResponseSchema }),
+  });
+
+  const profileQuery = useQuery({
+    queryKey: ['tax', 'profile', taxYear],
+    queryFn: () =>
+      apiRequest(`/api/v1/tax/profile?tax_year=${taxYear}`, { schema: TaxProfileSchema }),
+  });
+
+  const paystubsQuery = useQuery({
+    queryKey: ['tax', 'paystubs'],
+    queryFn: () => apiRequest('/api/v1/tax/paystubs', { schema: PaystubsListResponseSchema }),
+  });
+
+  const estimateQuery = useQuery({
+    queryKey: ['tax', 'estimate', taxYear],
+    queryFn: () =>
+      apiRequest(`/api/v1/tax/estimate?tax_year=${taxYear}`, {
+        schema: TaxEstimateResponseSchema,
+      }),
+  });
+
+  useEffect(() => {
+    const p = profileQuery.data;
+    if (!p) return;
+    setOtherIncome(
+      p.other_income_minor
+        ? formatCurrencyInputDisplay(formatMinorToInputString(p.other_income_minor))
+        : '',
+    );
+    setItemizedDed(
+      p.itemized_deductions_minor
+        ? formatCurrencyInputDisplay(formatMinorToInputString(p.itemized_deductions_minor))
+        : '',
+    );
+    setPriorFed(
+      p.prior_year_fed_tax_minor
+        ? formatCurrencyInputDisplay(formatMinorToInputString(p.prior_year_fed_tax_minor))
+        : '',
+    );
+    setPriorCa(
+      p.prior_year_ca_tax_minor
+        ? formatCurrencyInputDisplay(formatMinorToInputString(p.prior_year_ca_tax_minor))
+        : '',
+    );
+    setQuarterlyPaid(
+      p.quarterly_payments_made_minor
+        ? formatCurrencyInputDisplay(formatMinorToInputString(p.quarterly_payments_made_minor))
+        : '',
+    );
+  }, [profileQuery.data]);
+
+  const invalidateTax = () => {
+    void queryClient.invalidateQueries({ queryKey: ['tax'] });
+  };
+
+  const saveProfile = useMutation({
+    mutationFn: (body: Record<string, unknown>) =>
+      apiRequest('/api/v1/tax/profile', { method: 'PUT', body, schema: TaxProfileSchema }),
+    onSuccess: () => {
+      invalidateTax();
+      setError(null);
+      setStatusMsg('CA MFJ tax profile saved.');
+    },
+    onError: (err) => setError(err instanceof ApiError ? err.message : 'Failed to save tax profile.'),
+  });
+
+  const deletePaystub = useMutation({
+    mutationFn: (id: string) => apiRequest(`/api/v1/tax/paystubs/${id}`, { method: 'DELETE' }),
+    onSuccess: () => invalidateTax(),
+  });
+
+  const handleSaveProfile = (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setStatusMsg(null);
+    const toMinor = (v: string) => parseAmountToMinor(v.trim() === '' ? '0' : v, 'USD') ?? 0;
+    saveProfile.mutate({
+      tax_year: taxYear,
+      filing_status: 'mfj',
+      state: 'CA',
+      dependents_count: profileQuery.data?.dependents_count ?? 0,
+      other_income_minor: toMinor(otherIncome),
+      itemized_deductions_minor: toMinor(itemizedDed),
+      prior_year_fed_tax_minor: toMinor(priorFed),
+      prior_year_ca_tax_minor: toMinor(priorCa),
+      quarterly_payments_made_minor: toMinor(quarterlyPaid),
+    });
+  };
+
+  const handlePreviewPdf = async (file: File | null) => {
+    setPdfFile(file);
+    setPdfPreview(null);
+    setError(null);
+    setStatusMsg(null);
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setError('PDF exceeds 10 MB limit.');
+      return;
+    }
+    const fd = new FormData();
+    fd.append('file', file);
+    setScanningPdf(true);
+    try {
+      const res = await apiRequest('/api/v1/tax/paystubs/preview', {
+        method: 'POST',
+        formData: fd,
+        schema: PaystubPreviewResponseSchema,
+      });
+      setPdfPreview(res);
+      if (res.employer_name) setEmployer(res.employer_name);
+      if (res.pay_date) setPayDate(res.pay_date);
+      if (res.ytd_gross_minor != null) {
+        setYtdGross(formatCurrencyInputDisplay(formatMinorToInputString(res.ytd_gross_minor)));
+      }
+      if (res.ytd_fed_withheld_minor != null) {
+        setYtdFed(formatCurrencyInputDisplay(formatMinorToInputString(res.ytd_fed_withheld_minor)));
+      }
+      if (res.ytd_ca_withheld_minor != null) {
+        setYtdCa(formatCurrencyInputDisplay(formatMinorToInputString(res.ytd_ca_withheld_minor)));
+      }
+      if (res.ytd_pretax_401k_minor != null) {
+        setYtd401k(formatCurrencyInputDisplay(formatMinorToInputString(res.ytd_pretax_401k_minor)));
+      }
+      if (res.ytd_pretax_hsa_minor != null) {
+        setYtdHsa(formatCurrencyInputDisplay(formatMinorToInputString(res.ytd_pretax_hsa_minor)));
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to parse PDF paystub.');
+    } finally {
+      setScanningPdf(false);
+    }
+  };
+
+  const handleIngestPaystub = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setStatusMsg(null);
+    const targetPartner = partnerId || householdQuery.data?.members[0]?.id;
+    if (!targetPartner) {
+      setError('Select a household partner.');
+      return;
+    }
+
+    const toMinor = (v: string) => parseAmountToMinor(v.trim() === '' ? '0' : v, 'USD') ?? 0;
+
+    try {
+      if (pdfFile) {
+        if (pdfFile.size > 10 * 1024 * 1024) {
+          setError('PDF exceeds 10 MB limit.');
+          return;
+        }
+        const fd = new FormData();
+        fd.append('file', pdfFile);
+        fd.append('partner_user_id', targetPartner);
+        fd.append('pay_date', payDate);
+        if (employer.trim()) fd.append('employer_name', employer.trim());
+        if (ytdGross.trim()) fd.append('ytd_gross_minor', String(toMinor(ytdGross)));
+        if (ytdFed.trim()) fd.append('ytd_fed_withheld_minor', String(toMinor(ytdFed)));
+        if (ytdCa.trim()) fd.append('ytd_ca_withheld_minor', String(toMinor(ytdCa)));
+        fd.append('pay_periods_per_year', periodsPerYear || '24');
+        fd.append('periods_elapsed', periodsElapsed || '20');
+
+        const res = await apiRequest('/api/v1/tax/paystubs/ingest', {
+          method: 'POST',
+          formData: fd,
+          schema: PaystubIngestResponseSchema,
+        });
+        setStatusMsg(
+          `Ingested PDF paystub (${res.extracted_fields.length} field(s) extracted).`,
+        );
+      } else {
+        await apiRequest('/api/v1/tax/paystubs/ingest', {
+          method: 'POST',
+          body: {
+            partner_user_id: targetPartner,
+            source_type: 'manual',
+            employer_name: employer.trim() || null,
+            pay_date: payDate,
+            ytd_gross_minor: toMinor(ytdGross),
+            ytd_fed_withheld_minor: toMinor(ytdFed),
+            ytd_ca_withheld_minor: toMinor(ytdCa),
+            ytd_pretax_401k_minor: toMinor(ytd401k),
+            ytd_pretax_hsa_minor: toMinor(ytdHsa),
+            ytd_529_minor: 0,
+            pay_periods_per_year: Number(periodsPerYear) || 24,
+            periods_elapsed: Number(periodsElapsed) || 20,
+          },
+          schema: PaystubIngestResponseSchema,
+        });
+        setStatusMsg('Saved manual YTD paystub snapshot.');
+      }
+      setPdfFile(null);
+      setPdfPreview(null);
+      setYtdGross('');
+      setYtdFed('');
+      setYtdCa('');
+      setYtd401k('');
+      setYtdHsa('');
+      invalidateTax();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to ingest paystub.');
+    }
+  };
+
+  const est = estimateQuery.data;
+  const inputCls =
+    'w-full rounded-lg border px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400';
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <Calculator className="h-5 w-5" style={{ color: 'var(--brand-primary)' }} />
+          <div>
+            <h2 className="text-base font-semibold">
+              Quarterly Tax Liability Estimator (MFJ · California)
+            </h2>
+            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              Local-only paystub/W-2 PDF parsing &amp; exact integer-cent Federal + FTB safe-harbor math
+            </p>
+          </div>
+        </div>
+        <select
+          aria-label="Tax Year"
+          value={taxYear}
+          onChange={(e) => setTaxYear(Number(e.target.value))}
+          className="rounded-lg border px-3 py-1.5 text-sm text-slate-900 dark:text-slate-100"
+          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+        >
+          <option value={2025}>2025</option>
+          <option value={2026}>2026</option>
+        </select>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-lg px-3 py-2 text-xs font-medium"
+          style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
+        >
+          {error}
+        </div>
+      )}
+      {statusMsg && (
+        <div
+          className="rounded-lg px-3 py-2 text-xs font-medium"
+          style={{ backgroundColor: 'var(--status-fresh-bg)', color: 'var(--status-fresh)' }}
+        >
+          {statusMsg}
+        </div>
+      )}
+
+      {est?.filed_return && (() => {
+        const fr = est.filed_return;
+        const a = fr.actuals;
+        const fedRefund = a.fed_refund_minor ?? 0;
+        const fedOwed = a.fed_owed_minor ?? 0;
+        const caRefund = a.ca_refund_minor ?? 0;
+        const caOwed = a.ca_owed_minor ?? 0;
+        const netRefundOrOwed = fedRefund + caRefund - (fedOwed + caOwed);
+        const isRefund = netRefundOrOwed >= 0;
+        const safeHarborTotal =
+          (a.safe_harbor_fed_110_minor ?? 0) + (a.safe_harbor_ca_110_minor ?? 0);
+
+        return (
+          <section
+            data-testid="filed-return-card"
+            className="rounded-[14px] border p-5 space-y-4"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              boxShadow: 'var(--shadow-card)',
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold">
+                  Filed {fr.tax_year ?? taxYear} Tax Return &amp; Supporting Packet
+                </h3>
+                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  {fr.document_title}
+                  {fr.page_count > 0 ? ` · ${fr.page_count} pages` : ''}
+                  {fr.sub_documents.length > 0
+                    ? ` · ${fr.sub_documents.length} sub-document(s)`
+                    : ''}
+                </p>
+              </div>
+              <a
+                href={documentPageHref(fr.document_id, 1)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium hover:opacity-85"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--brand-primary)' }}
+              >
+                <span>Open Packet PDF</span>
+              </a>
+            </div>
+
+            {/* Federal & CA Actuals Summary Strip */}
+            <div
+              className="grid grid-cols-2 md:grid-cols-5 gap-3 rounded-xl border p-3.5"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-surface-subtle)',
+              }}
+            >
+              <div>
+                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  Federal AGI
+                </div>
+                <div className="text-sm font-semibold mt-0.5 tabular-nums" data-testid="filed-fed-agi">
+                  {a.fed_agi_minor != null ? (
+                    <SensitiveValue kind="money" amountMinor={a.fed_agi_minor} showCents={false} />
+                  ) : (
+                    '—'
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  Federal Total Tax
+                </div>
+                <div className="text-sm font-semibold mt-0.5 tabular-nums" data-testid="filed-fed-tax">
+                  {a.fed_total_tax_minor != null ? (
+                    <SensitiveValue kind="money" amountMinor={a.fed_total_tax_minor} showCents={false} />
+                  ) : (
+                    '—'
+                  )}
+                </div>
+                {a.fed_effective_rate_bps != null && (
+                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    Eff. {formatBpsPercent(a.fed_effective_rate_bps, false)}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  CA Total Tax
+                </div>
+                <div className="text-sm font-semibold mt-0.5 tabular-nums" data-testid="filed-ca-tax">
+                  {a.ca_total_tax_minor != null ? (
+                    <SensitiveValue kind="money" amountMinor={a.ca_total_tax_minor} showCents={false} />
+                  ) : (
+                    '—'
+                  )}
+                </div>
+                {a.ca_effective_rate_bps != null && (
+                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    Eff. {formatBpsPercent(a.ca_effective_rate_bps, false)}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {isRefund ? 'Refund' : 'Owed'} (Fed + CA)
+                </div>
+                <div
+                  className="text-sm font-semibold mt-0.5 tabular-nums"
+                  data-testid="filed-refund-owed"
+                  style={{ color: isRefund ? 'var(--fin-gain)' : 'var(--fin-loss)' }}
+                >
+                  <SensitiveValue
+                    kind="money"
+                    amountMinor={Math.abs(netRefundOrOwed)}
+                    showCents={false}
+                  />
+                </div>
+                <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  {isRefund ? 'Net Refund' : 'Net Owed'}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  Next-Year 110% Safe Harbor
+                </div>
+                <div className="text-sm font-semibold mt-0.5 tabular-nums" data-testid="filed-safe-harbor">
+                  <SensitiveValue kind="money" amountMinor={safeHarborTotal} showCents={false} />
+                </div>
+                <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  Fed{' '}
+                  <SensitiveValue
+                    kind="money"
+                    amountMinor={a.safe_harbor_fed_110_minor ?? 0}
+                    showCents={false}
+                  />{' '}
+                  · CA{' '}
+                  <SensitiveValue
+                    kind="money"
+                    amountMinor={a.safe_harbor_ca_110_minor ?? 0}
+                    showCents={false}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <TaxPacketInsightsList documentId={fr.document_id} insights={fr.insights} />
+            <TaxSubDocumentsList documentId={fr.document_id} subDocuments={fr.sub_documents} />
+          </section>
+        );
+      })()}
+
+      {/* Estimate Summary KPIs */}
+      {est && (est.status === 'needs_setup' || (est.annualized_gross_minor === 0 && (paystubsQuery.data?.paystubs.length ?? 0) === 0)) && (
+        <div
+          data-testid="tax-needs-setup-banner"
+          className="rounded-xl border px-4 py-3 text-xs"
+          style={{
+            backgroundColor: 'var(--status-stale-bg)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--status-stale)',
+          }}
+        >
+          <strong>Profile incomplete:</strong> Add a paystub or W-2 (PDF or manual YTD) below to
+          unlock your annualized Federal &amp; California MFJ quarterly tax estimate.
+        </div>
+      )}
+
+      {est && (
+        <>
+          <FederalStateTaxCard estimate={est} />
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div
+              className="rounded-[14px] border p-4"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                Annualized Gross / AGI
+              </div>
+              <div className="text-xl font-semibold mt-1">
+                <SensitiveValue kind="money" amountMinor={est.annualized_gross_minor} showCents={false} />
+              </div>
+              <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                AGI: <SensitiveValue kind="money" amountMinor={est.agi_minor} showCents={false} />
+              </div>
+            </div>
+
+            <div
+              className="rounded-[14px] border p-4"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                Total Liability (Fed + CA)
+              </div>
+              <div className="text-xl font-semibold mt-1" data-testid="tax-total-liability">
+                <SensitiveValue kind="money" amountMinor={est.total_liability_minor} showCents={false} />
+              </div>
+              <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                Fed <SensitiveValue kind="money" amountMinor={est.fed_liability_minor} showCents={false} /> · CA{' '}
+                <SensitiveValue kind="money" amountMinor={est.ca_liability_minor} showCents={false} />
+              </div>
+            </div>
+
+            <div
+              className="rounded-[14px] border p-4"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                Projected Withholding
+              </div>
+              <div className="text-xl font-semibold mt-1" style={{ color: 'var(--fin-gain)' }}>
+                <SensitiveValue
+                  kind="money"
+                  amountMinor={est.projected_total_withheld_minor}
+                  showCents={false}
+                />
+              </div>
+              <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                Safe Harbor: <SensitiveValue kind="money" amountMinor={est.safe_harbor_target_minor} showCents={false} />
+              </div>
+            </div>
+
+            <div
+              className="rounded-[14px] border p-4"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                Net Balance Due
+              </div>
+              <div
+                className="text-xl font-semibold mt-1"
+                data-testid="tax-net-due"
+                style={{
+                  color: est.net_balance_due_minor > 0 ? 'var(--fin-loss)' : 'var(--fin-gain)',
+                }}
+              >
+                <SensitiveValue kind="money" amountMinor={est.net_balance_due_minor} showCents={false} />
+              </div>
+              <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                Safe-harbor gap:{' '}
+                <SensitiveValue kind="money" amountMinor={est.safe_harbor_gap_minor} showCents={false} />
+              </div>
+            </div>
+          </div>
+
+          {/* Q1-Q4 Schedule */}
+          <section
+            className="rounded-[14px] border p-5 space-y-3"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+          >
+            <h3 className="text-sm font-semibold">Quarterly Estimated Payments (IRS &amp; FTB)</h3>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {est.quarterly_schedule.map((q) => (
+                <div
+                  key={q.quarter}
+                  className="rounded-xl border p-3 text-xs"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+                >
+                  <div className="font-semibold">
+                    {q.quarter} · Due {q.due_date}
+                  </div>
+                  <div className="text-base font-semibold mt-1">
+                    <SensitiveValue
+                      kind="money"
+                      amountMinor={q.recommended_payment_minor}
+                      showCents={false}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </>
+      )}
+
+      {/* Paystub / W-2 Ingestion + Tax Profile */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <section
+          className="rounded-[14px] border p-5 space-y-4"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+        >
+          <h3 className="text-sm font-semibold">Ingest Paystub / W-2 (PDF or Manual YTD)</h3>
+          <form onSubmit={handleIngestPaystub} className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Partner</label>
+                <select
+                  value={partnerId || householdQuery.data?.members[0]?.id || ''}
+                  onChange={(e) => setPartnerId(e.target.value)}
+                  className={inputCls}
+                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                >
+                  {(householdQuery.data?.members ?? []).map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.display_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Pay Date</label>
+                <DatePicker
+                  value={payDate}
+                  onChange={setPayDate}
+                  ariaLabel="Pay Date"
+                  required
+                  className="w-full"
+                />
+              </div>
+            </div>
+
+            <FileDropzone
+              accept=".pdf"
+              selectedFile={pdfFile}
+              disabled={scanningPdf}
+              testId="paystub-pdf-dropzone"
+              label={
+                scanningPdf
+                  ? 'Scanning PDF with pdfplumber...'
+                  : 'Drag & drop Paystub / W-2 PDF (Workday / Google UKG / ADP / Gusto), or click to browse'
+              }
+              hint="Max 10 MB · Parsed 100% locally"
+              onFileSelect={(file) => {
+                void handlePreviewPdf(file);
+              }}
+            />
+
+            {pdfPreview && (
+              <div
+                data-testid="paystub-extracted-panel"
+                className="rounded-xl border p-3 space-y-2 text-xs"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-surface-subtle)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--fin-gain)' }}>
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Extracted from PDF ({pdfPreview.extracted_fields.length} field(s) · {pdfPreview.raw_line_count} lines scanned)
+                  </span>
+                </div>
+                {pdfPreview.matched_lines.length > 0 ? (
+                  <div className="space-y-1 max-h-32 overflow-y-auto">
+                    {pdfPreview.matched_lines.map((m, i) => (
+                      <div
+                        key={i}
+                        className="flex items-center justify-between gap-2 rounded px-2 py-1"
+                        style={{ backgroundColor: 'var(--bg-surface)' }}
+                      >
+                        <span className="font-medium truncate">{m.label}</span>
+                        <span className="tabular-nums font-semibold">
+                          <SensitiveValue kind="money" amountMinor={m.value_minor} />
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ color: 'var(--status-stale)' }}>
+                    No standard YTD rows matched automatically — please enter values below.
+                  </div>
+                )}
+                {pdfPreview.warnings.length > 0 && (
+                  <ul className="list-disc pl-4" style={{ color: 'var(--status-stale)' }}>
+                    {pdfPreview.warnings.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                )}
+
+                {pdfPreview.breakdown && (
+                  <div
+                    data-testid="paystub-itemized-breakdown"
+                    className="pt-2 border-t space-y-2"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="flex flex-wrap gap-2 text-[11px]">
+                      {pdfPreview.is_full_year_summary && (
+                        <span
+                          className="rounded-full px-2 py-0.5 font-semibold"
+                          style={{ backgroundColor: 'var(--brand-subtle)', color: 'var(--brand-primary)' }}
+                        >
+                          Full-Year Summary ({pdfPreview.tax_year ?? ''})
+                        </span>
+                      )}
+                      {(pdfPreview.ytd_employer_401k_match_minor ?? 0) > 0 && (
+                        <span className="rounded-full px-2 py-0.5 font-medium" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                          ER 401(k) Match: <SensitiveValue kind="money" amountMinor={pdfPreview.ytd_employer_401k_match_minor ?? 0} showCents={false} />
+                        </span>
+                      )}
+                      {(pdfPreview.ytd_aftertax_401k_minor ?? 0) > 0 && (
+                        <span className="rounded-full px-2 py-0.5 font-medium" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                          Mega Backdoor 401(k): <SensitiveValue kind="money" amountMinor={pdfPreview.ytd_aftertax_401k_minor ?? 0} showCents={false} />
+                        </span>
+                      )}
+                      {(pdfPreview.ytd_pretax_health_fsa_minor ?? 0) > 0 && (
+                        <span className="rounded-full px-2 py-0.5 font-medium" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                          Sec 125 Health/FSA: <SensitiveValue kind="money" amountMinor={pdfPreview.ytd_pretax_health_fsa_minor ?? 0} showCents={false} />
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                      {pdfPreview.breakdown.earnings_items.length > 0 && (
+                        <div className="rounded border p-2 space-y-1" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}>
+                          <div className="font-semibold">Earnings ({pdfPreview.breakdown.earnings_items.length})</div>
+                          {pdfPreview.breakdown.earnings_items.slice(0, 6).map((it, idx) => (
+                            <div key={idx} className="flex justify-between gap-1">
+                              <span className="truncate">{it.label}</span>
+                              <span className="tabular-nums font-medium"><SensitiveValue kind="money" amountMinor={it.amount_minor} showCents={false} /></span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {pdfPreview.breakdown.deduction_items.length > 0 && (
+                        <div className="rounded border p-2 space-y-1" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}>
+                          <div className="font-semibold">Deductions EE/ER ({pdfPreview.breakdown.deduction_items.length})</div>
+                          {pdfPreview.breakdown.deduction_items.slice(0, 6).map((it, idx) => (
+                            <div key={idx} className="flex justify-between gap-1">
+                              <span className="truncate">{it.label}</span>
+                              <span className="tabular-nums font-medium"><SensitiveValue kind="money" amountMinor={it.employee_minor} showCents={false} /></span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {pdfPreview.breakdown.tax_items.length > 0 && (
+                        <div className="rounded border p-2 space-y-1" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}>
+                          <div className="font-semibold">Taxes ({pdfPreview.breakdown.tax_items.length})</div>
+                          {pdfPreview.breakdown.tax_items.slice(0, 6).map((it, idx) => (
+                            <div key={idx} className="flex justify-between gap-1">
+                              <span className="truncate">{it.label}</span>
+                              <span className="tabular-nums font-medium"><SensitiveValue kind="money" amountMinor={it.amount_minor} showCents={false} /></span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <TextInput
+                compact
+                placeholder="Employer"
+                value={employer}
+                onChange={(e) => setEmployer(e.target.value)}
+              />
+              <CurrencyInput
+                compact
+                placeholder="YTD Gross"
+                value={ytdGross}
+                onValueChange={setYtdGross}
+              />
+              <CurrencyInput
+                compact
+                placeholder="YTD Fed Withheld"
+                value={ytdFed}
+                onValueChange={setYtdFed}
+              />
+              <CurrencyInput
+                compact
+                placeholder="YTD CA Withheld"
+                value={ytdCa}
+                onValueChange={setYtdCa}
+              />
+              <CurrencyInput
+                compact
+                placeholder="YTD 401(k)"
+                value={ytd401k}
+                onValueChange={setYtd401k}
+              />
+              <CurrencyInput
+                compact
+                placeholder="YTD HSA"
+                value={ytdHsa}
+                onValueChange={setYtdHsa}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <NumberInput
+                label="Periods / Year"
+                min={1}
+                max={52}
+                value={periodsPerYear}
+                onChange={(e) => setPeriodsPerYear(e.target.value)}
+                onClearZero={setPeriodsPerYear}
+              />
+              <NumberInput
+                label="Periods Elapsed"
+                min={1}
+                max={52}
+                value={periodsElapsed}
+                onChange={(e) => setPeriodsElapsed(e.target.value)}
+                onClearZero={setPeriodsElapsed}
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <Button type="submit" variant="primary" size="sm" data-testid="ingest-paystub-btn">
+                Ingest Paystub
+              </Button>
+            </div>
+          </form>
+
+          {(paystubsQuery.data?.paystubs.length ?? 0) > 0 && (
+            <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="text-xs font-semibold">Ingested Paystubs</div>
+              {paystubsQuery.data?.paystubs.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between text-xs rounded-lg border p-2.5"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div>
+                    <div className="font-medium">
+                      {p.partner_name ?? 'Partner'} · {p.employer_name ?? p.source_type}
+                    </div>
+                    <div style={{ color: 'var(--text-muted)' }}>
+                      {p.pay_date} · Gross{' '}
+                      <SensitiveValue kind="money" amountMinor={p.ytd_gross_minor} showCents={false} />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => deletePaystub.mutate(p.id)}
+                    aria-label="Delete paystub"
+                    className="p-1 cursor-pointer"
+                    style={{ color: 'var(--status-error)' }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section
+          className="rounded-[14px] border p-5 space-y-4"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+        >
+          <h3 className="text-sm font-semibold">CA MFJ Tax Profile &amp; Safe-Harbor Inputs</h3>
+          <form onSubmit={handleSaveProfile} className="space-y-3">
+            <CurrencyInput
+              label="Other Income (1099 / RSU / Interest / Cap Gains)"
+              placeholder="0"
+              value={otherIncome}
+              onValueChange={setOtherIncome}
+            />
+            <CurrencyInput
+              label="Itemized Deductions (0 = Standard Deduction)"
+              placeholder="0"
+              value={itemizedDed}
+              onValueChange={setItemizedDed}
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <CurrencyInput
+                label="Prior-Year Fed Tax"
+                placeholder="0"
+                value={priorFed}
+                onValueChange={setPriorFed}
+              />
+              <CurrencyInput
+                label="Prior-Year CA Tax"
+                placeholder="0"
+                value={priorCa}
+                onValueChange={setPriorCa}
+              />
+            </div>
+            <CurrencyInput
+              label="Quarterly Estimated Payments Already Made"
+              placeholder="0"
+              value={quarterlyPaid}
+              onValueChange={setQuarterlyPaid}
+            />
+            <div className="flex justify-end pt-2">
+              <Button type="submit" variant="primary" size="sm" loading={saveProfile.isPending}>
+                Save Tax Profile
+              </Button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </div>
+  );
+}

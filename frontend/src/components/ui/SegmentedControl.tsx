@@ -1,0 +1,55 @@
+interface SegmentedOption<T extends string> {
+  value: T;
+  label: string;
+}
+
+interface SegmentedControlProps<T extends string> {
+  value: T;
+  onChange: (val: T) => void;
+  options: readonly SegmentedOption<T>[];
+  ariaLabel: string;
+}
+
+export function SegmentedControl<T extends string>({
+  value,
+  onChange,
+  options,
+  ariaLabel,
+}: SegmentedControlProps<T>) {
+  return (
+    <div
+      role="radiogroup"
+      aria-label={ariaLabel}
+      className="inline-flex flex-wrap rounded-[10px] p-1 border gap-0.5"
+      style={{
+        backgroundColor: 'var(--bg-surface-subtle)',
+        borderColor: 'var(--border-subtle)',
+      }}
+    >
+      {options.map((opt) => {
+        const active = value === opt.value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            onClick={() => onChange(opt.value)}
+            className="px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer"
+            style={
+              active
+                ? {
+                    backgroundColor: 'var(--bg-surface-elevated)',
+                    color: 'var(--text-primary)',
+                    boxShadow: 'var(--shadow-card)',
+                  }
+                : { color: 'var(--text-secondary)' }
+            }
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

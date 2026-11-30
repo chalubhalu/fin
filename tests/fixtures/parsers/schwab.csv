@@ -1,0 +1,7 @@
+"Transactions  for account XXXX-0001 as of 01/31/2026 12:00:00 PM ET"
+"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"
+"01/08/2026","Buy","SCHD","SCHWAB US DIVIDEND EQUITY ETF","10.0000","$28.50","","-$285.00"
+"01/15/2026","Reinvest Dividend","SCHD","SCHWAB US DIVIDEND EQUITY ETF","0.3508","$28.50","","-$10.00"
+"01/15/2026","Qualified Dividend","SCHD","SCHWAB US DIVIDEND EQUITY ETF","","","","$10.00"
+"01/22/2026","Journal","SWVXX","Transfer from Schwab Checking","","","","$1,500.00"
+"Transactions Total","","","","","","","$1,215.00"

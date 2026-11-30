@@ -1,0 +1,494 @@
+"""First-Principles Finance System Audit Engine (v2.24.0)."""
+
+from __future__ import annotations
+
+import re
+from datetime import date, datetime, timezone
+from decimal import Decimal, ROUND_HALF_EVEN
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.db.repository import ScopeType, ViewerContext, scoped_accounts_stmt
+from app.errors import ApiError
+from app.services.budget_service import get_flex_budget
+from app.services.cashflow_service import get_cashflow_model, get_recurring_streams
+from app.services.planning_service import _irs_401k_limits_for_age, get_annual_goals
+from app.services.portfolio_math import (
+    _classify_portfolio_account_type,
+    _holdings_sum_by_account,
+    compute_cashflow_summary,
+    compute_net_worth_date_breakdown,
+    compute_net_worth_history,
+    compute_net_worth_summary,
+    compute_net_worth_timeseries,
+    compute_portfolio,
+    compute_realtime_net_worth,
+)
+
+
+def _check_dto(
+    *,
+    check_id: str,
+    pillar: str,
+    title: str,
+    status: str,
+    detail: str,
+    expected_minor: int | None = None,
+    actual_minor: int | None = None,
+    remediation: str = "",
+) -> dict[str, Any]:
+    return {
+        "id": check_id,
+        "pillar": pillar,
+        "title": title,
+        "status": status,
+        "detail": detail,
+        "expected_minor": expected_minor,
+        "actual_minor": actual_minor,
+        "remediation": remediation,
+    }
+
+
+def run_first_principles_audit(
+    db: Session,
+    ctx: ViewerContext,
+    scope: ScopeType = "household",
+    month: str | None = None,
+) -> dict[str, Any]:
+    """Run all 12 deterministic first-principles financial checks across Net Worth, Portfolio, Cashflow, and Goals."""
+    if scope not in ("household", "mine", "partner"):
+        raise ApiError("VALIDATION_ERROR", "Invalid scope, expected household, mine, or partner.", status_code=422)
+
+    today = date.today()
+    target_month = month or today.strftime("%Y-%m")
+    if not re.match(r"^\d{4}-\d{2}$", target_month):
+        raise ApiError("VALIDATION_ERROR", "Invalid month format, expected YYYY-MM.", status_code=422)
+
+    accounts = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
+    acc_ids = [a.id for a in accounts]
+    holdings_sums = _holdings_sum_by_account(db, acc_ids)
+
+    nw_summary = compute_net_worth_summary(db, ctx, scope)
+    nw_realtime = compute_realtime_net_worth(db, ctx, scope)
+    nw_history = compute_net_worth_history(db, ctx, scope, "3M")
+    nw_timeseries = compute_net_worth_timeseries(db, ctx, scope, "3M")
+    nw_breakdown = compute_net_worth_date_breakdown(db, ctx, scope, today)
+
+    checks: list[dict[str, Any]] = []
+
+    # 1. nw_cross_surface_parity
+    sum_nw = int(nw_summary["net_worth_minor"])
+    rt_nw = int(nw_realtime["net_worth_minor"])
+    bd_nw = int(nw_breakdown["net_worth_minor"])
+    hist_pts = nw_history.get("points") or []
+    ts_pts = nw_timeseries.get("points") or []
+    hist_nw = int(hist_pts[-1]["net_worth_minor"]) if hist_pts else sum_nw
+    ts_nw = int(ts_pts[-1]["net_worth_minor"]) if ts_pts else sum_nw
+
+    surfaces = {
+        "summary": sum_nw,
+        "realtime": rt_nw,
+        "history": hist_nw,
+        "timeseries": ts_nw,
+        "breakdown": bd_nw,
+    }
+    mismatches = {k: v for k, v in surfaces.items() if v != sum_nw}
+    checks.append(
+        _check_dto(
+            check_id="nw_cross_surface_parity",
+            pillar="net_worth",
+            title="Net Worth Cross-Surface Parity",
+            status="pass" if not mismatches else "fail",
+            detail=(
+                f"All 5 Net Worth surfaces agree on {sum_nw} minor units."
+                if not mismatches
+                else f"Surface mismatch vs summary ({sum_nw}): {mismatches}"
+            ),
+            expected_minor=sum_nw,
+            actual_minor=next(iter(mismatches.values())) if mismatches else sum_nw,
+            remediation="Verify _guarded_today_account_balances parity across summary, realtime, history, timeseries, and breakdown."
+            if mismatches
+            else "",
+        )
+    )
+
+    # 2. nw_accounting_identity
+    identity_targets: list[tuple[str, int, int, int]] = [
+        ("summary", int(nw_summary["assets_minor"]), int(nw_summary["liabilities_minor"]), sum_nw),
+        ("realtime", int(nw_realtime["assets_minor"]), int(nw_realtime["liabilities_minor"]), rt_nw),
+        ("breakdown", int(nw_breakdown["assets_minor"]), int(nw_breakdown["liabilities_minor"]), bd_nw),
+    ]
+    if hist_pts:
+        hp = hist_pts[-1]
+        identity_targets.append(("history", int(hp["assets_minor"]), int(hp["liabilities_minor"]), int(hp["net_worth_minor"])))
+    if ts_pts:
+        tp = ts_pts[-1]
+        identity_targets.append(("timeseries", int(tp["assets_minor"]), int(tp["liabilities_minor"]), int(tp["net_worth_minor"])))
+
+    id_breaks = [(lbl, a - l, nw) for lbl, a, l, nw in identity_targets if (a - l) != nw]
+    checks.append(
+        _check_dto(
+            check_id="nw_accounting_identity",
+            pillar="net_worth",
+            title="Assets - Liabilities == Net Worth Identity",
+            status="pass" if not id_breaks else "fail",
+            detail=(
+                "Assets - Liabilities == Net Worth holds exactly on all surfaces."
+                if not id_breaks
+                else f"Accounting identity violated on: {id_breaks}"
+            ),
+            expected_minor=id_breaks[0][1] if id_breaks else sum_nw,
+            actual_minor=id_breaks[0][2] if id_breaks else sum_nw,
+            remediation="Check liability sign conventions in Net Worth aggregation." if id_breaks else "",
+        )
+    )
+
+    # 3. nw_cliff_stability
+    crash_anoms = list(nw_summary.get("crash_anomalies") or []) + [
+        a for a in (nw_realtime.get("crash_anomalies") or []) if a not in (nw_summary.get("crash_anomalies") or [])
+    ]
+    checks.append(
+        _check_dto(
+            check_id="nw_cliff_stability",
+            pillar="net_worth",
+            title="Net Worth Cliff & Sync Stability",
+            status="pass" if not crash_anoms else "warn",
+            detail=(
+                "Zero unexplained >=15% (>$10k) asset drops or >=50% liability spikes detected."
+                if not crash_anoms
+                else f"{len(crash_anoms)} account(s) held by crash guardrail: {[a.get('account_name') for a in crash_anoms]}"
+            ),
+            expected_minor=0,
+            actual_minor=len(crash_anoms),
+            remediation="Review flagged accounts in Accounts -> Sync Anomaly Checklist or upload latest statement."
+            if crash_anoms
+            else "",
+        )
+    )
+
+    # 4. nw_no_zeroed_investment_accounts
+    inv_accs = [
+        a
+        for a in accounts
+        if (a.account_class or "").lower() in ("investment", "retirement")
+        or _classify_portfolio_account_type(a) in ("hsa", "education")
+    ]
+    zeroed_inv = [a for a in inv_accs if holdings_sums.get(a.id, 0) > 0 and int(a.current_balance_minor or 0) == 0]
+    checks.append(
+        _check_dto(
+            check_id="nw_no_zeroed_investment_accounts",
+            pillar="net_worth",
+            title="No Zeroed Investment Accounts with Holdings",
+            status="pass" if not zeroed_inv else "fail",
+            detail=(
+                "All investment/retirement/529/HSA accounts with holdings have non-zero balances."
+                if not zeroed_inv
+                else f"{len(zeroed_inv)} account(s) have holdings > $0 but balance == $0: {[a.name for a in zeroed_inv]}"
+            ),
+            expected_minor=sum(holdings_sums.get(a.id, 0) for a in zeroed_inv),
+            actual_minor=0,
+            remediation="Re-sync or refresh quotes / upload statement for zeroed investment account(s)."
+            if zeroed_inv
+            else "",
+        )
+    )
+
+    # 5. portfolio_allocation_conservation
+    port_summary, _port_holdings = compute_portfolio(db, ctx, scope)
+    port_total = int(port_summary["total_value_minor"])
+    asset_bps = sum(int(b["pct_bps"]) for b in port_summary.get("allocation_by_asset_type") or [])
+    acct_bps = sum(int(b["pct_bps"]) for b in port_summary.get("allocation_by_account_type") or [])
+    alloc_ok = port_total == 0 or (abs(asset_bps - 10000) <= 5 and abs(acct_bps - 10000) <= 5)
+    checks.append(
+        _check_dto(
+            check_id="portfolio_allocation_conservation",
+            pillar="portfolio",
+            title="Portfolio Allocation 100% Conservation",
+            status="pass" if alloc_ok else "fail",
+            detail=(
+                f"Asset allocation ({asset_bps} bps) and account-type allocation ({acct_bps} bps) sum to 100.0%."
+                if port_total > 0 and alloc_ok
+                else ("Portfolio total is $0; allocation conservation trivially satisfied." if port_total == 0 else f"Allocation bps drift: asset={asset_bps}, account={acct_bps}")
+            ),
+            expected_minor=10000 if port_total > 0 else 0,
+            actual_minor=asset_bps if port_total > 0 else 0,
+            remediation="Check _to_normalized_allocation rounding in portfolio_math.py." if not alloc_ok else "",
+        )
+    )
+
+    # 6. portfolio_account_coverage
+    rt_accounts = nw_realtime.get("accounts") or []
+    rt_live_ids = {row["account_id"] for row in rt_accounts if row.get("pricing_mode") == "live_holdings"}
+    rt_const_ids = {row["account_id"] for row in rt_accounts if row.get("pricing_mode") == "constant_untracked"}
+    port_acc_ids = {row["account_id"] for row in (port_summary.get("account_summaries") or [])}
+    classified_ids = rt_live_ids | rt_const_ids | port_acc_ids
+    dropped_inv = [a for a in inv_accs if a.id not in classified_ids]
+    checks.append(
+        _check_dto(
+            check_id="portfolio_account_coverage",
+            pillar="portfolio",
+            title="Portfolio Account Coverage (Zero Dropped Accounts)",
+            status="pass" if not dropped_inv else "fail",
+            detail=(
+                f"All {len(inv_accs)} active investment/retirement/529/HSA account(s) explicitly classified."
+                if not dropped_inv
+                else f"Silently dropped investment account(s): {[a.name for a in dropped_inv]}"
+            ),
+            expected_minor=len(inv_accs),
+            actual_minor=len(inv_accs) - len(dropped_inv),
+            remediation="Ensure all investment/529/HSA accounts are classified as live_holdings or constant_untracked."
+            if dropped_inv
+            else "",
+        )
+    )
+
+    # 7. portfolio_holdings_vs_balance_coherence
+    over_holdings = [
+        a
+        for a in inv_accs
+        if holdings_sums.get(a.id, 0) > 100_000
+        and int(a.current_balance_minor or 0) > 0
+        and holdings_sums[a.id] * 100 > int(a.current_balance_minor) * 115
+    ]
+    unquoted_const = [a for a in inv_accs if holdings_sums.get(a.id, 0) == 0 and int(a.current_balance_minor or 0) > 0]
+    if over_holdings:
+        coh_status = "fail"
+        coh_detail = f"Holdings exceed 1.15x balance on {[a.name for a in over_holdings]}."
+        coh_rem = "Remove stale/duplicate holdings or refresh account balance from latest statement."
+    elif unquoted_const:
+        coh_status = "warn"
+        coh_detail = f"{len(unquoted_const)} constant-value account(s) without granular holdings: {[a.name for a in unquoted_const]}."
+        coh_rem = "Upload latest PDF/CSV/XLSX statement for granular holdings tracking."
+    else:
+        coh_status = "pass"
+        coh_detail = "All investment account holdings align coherently with account balances."
+        coh_rem = ""
+    checks.append(
+        _check_dto(
+            check_id="portfolio_holdings_vs_balance_coherence",
+            pillar="portfolio",
+            title="Holdings vs Account Balance Coherence",
+            status=coh_status,
+            detail=coh_detail,
+            expected_minor=sum(int(a.current_balance_minor or 0) for a in over_holdings) if over_holdings else None,
+            actual_minor=sum(holdings_sums.get(a.id, 0) for a in over_holdings) if over_holdings else None,
+            remediation=coh_rem,
+        )
+    )
+
+    # 7b. portfolio_no_misplaced_529_holdings
+    from sqlalchemy import select as sa_select
+    from app.db.models import Holding, Security
+    from app.services.portfolio_math import _is_misplaced_my529_holding
+
+    misplaced_529: list[str] = []
+    if acc_ids:
+        acc_by_id = {a.id: a for a in accounts}
+        for h_row, sec_row in db.execute(
+            sa_select(Holding, Security).join(Security, Holding.security_id == Security.id).where(Holding.account_id.in_(acc_ids))
+        ).all():
+            acc_obj = acc_by_id.get(h_row.account_id)
+            if acc_obj is not None and _is_misplaced_my529_holding(acc_obj, sec_row.symbol, sec_row.name):
+                misplaced_529.append(f"{acc_obj.name}:{sec_row.symbol}")
+    checks.append(
+        _check_dto(
+            check_id="portfolio_no_misplaced_529_holdings",
+            pillar="portfolio",
+            title="No Misplaced 529 Holdings on Non-Education Accounts",
+            status="pass" if not misplaced_529 else "fail",
+            detail=(
+                "Zero MY529-* holdings appear on non-education accounts."
+                if not misplaced_529
+                else f"Misplaced 529 holdings found: {misplaced_529}"
+            ),
+            expected_minor=0,
+            actual_minor=len(misplaced_529),
+            remediation="Re-link my529 statement to the 529 education account to purge stale holdings."
+            if misplaced_529
+            else "",
+        )
+    )
+
+    # 8. cashflow_sankey_conservation
+    cf = compute_cashflow_summary(db, ctx, scope, month=target_month)
+    sankey_links = cf.get("sankey_links") or []
+    sankey_nodes = {n["id"]: n for n in (cf.get("sankey_nodes") or [])}
+    if "hub-cash-pool" in sankey_nodes:
+        hub_id = "hub-cash-pool"
+    else:
+        hub_id = "hub-income"
+    hub_in = sum(int(l["amount_minor"]) for l in sankey_links if l["target"] == hub_id)
+    hub_out = sum(int(l["amount_minor"]) for l in sankey_links if l["source"] == hub_id)
+    sankey_ok = (not sankey_links) or (hub_in == hub_out)
+    checks.append(
+        _check_dto(
+            check_id="cashflow_sankey_conservation",
+            pillar="cashflow",
+            title="Cashflow Sankey Hub Conservation",
+            status="pass" if sankey_ok else "fail",
+            detail=(
+                f"Sankey hub '{hub_id}' inflows ({hub_in}) == outflows ({hub_out})."
+                if sankey_ok
+                else f"Sankey hub '{hub_id}' conservation broken: inflows={hub_in} != outflows={hub_out}."
+            ),
+            expected_minor=hub_in,
+            actual_minor=hub_out,
+            remediation="Inspect cashflow Sankey hub link balancing in portfolio_math.py." if not sankey_ok else "",
+        )
+    )
+
+    # 9. cashflow_cross_surface_expense_parity
+    flex = get_flex_budget(db, ctx, scope, target_month, period="monthly")
+    cf_exp = int(cf["expense_minor"])
+    flex_exp = int(flex["total_spent_minor"])
+    exp_ok = cf_exp == flex_exp
+    checks.append(
+        _check_dto(
+            check_id="cashflow_cross_surface_expense_parity",
+            pillar="cashflow",
+            title="Cashflow vs Flex Budget Expense Parity",
+            status="pass" if exp_ok else "fail",
+            detail=(
+                f"Cashflow Sankey expenses ({cf_exp}) == Flex Budget expenses ({flex_exp}) for {target_month}."
+                if exp_ok
+                else f"Expense mismatch for {target_month}: Cashflow={cf_exp}, FlexBudget={flex_exp}."
+            ),
+            expected_minor=cf_exp,
+            actual_minor=flex_exp,
+            remediation="Ensure Cashflow and Flex Budget apply identical transfer/exclusion filters." if not exp_ok else "",
+        )
+    )
+
+    # 10. cashflow_model_identity
+    model = get_cashflow_model(db, ctx, scope)
+    msum = model["summary"]
+    m_inc = int(msum["monthly_income_minor"])
+    m_exp = (
+        int(msum["monthly_fixed_minor"])
+        + int(msum["monthly_everyday_typical_minor"])
+        + int(msum["monthly_sporadic_minor"])
+    )
+    m_unalloc = int(msum["monthly_unallocated_cash_minor"])
+    total_pretax_ded = sum(int(i["pretax_deductions_monthly_minor"]) for i in model.get("income_streams") or [])
+    allocs = model.get("investment_allocations") or []
+    payroll_pretax = sum(int(a["monthly_amount_minor"]) for a in allocs if a.get("source") == "payroll_pretax")
+    unsub_pretax = max(0, payroll_pretax - total_pretax_ded)
+    non_pretax_emp = sum(
+        int(a["monthly_amount_minor"]) for a in allocs if a.get("source") not in ("employer_match", "payroll_pretax")
+    )
+    surplus_invested = non_pretax_emp + unsub_pretax
+    model_rhs = m_exp + surplus_invested + m_unalloc
+    model_ok = m_inc == model_rhs
+    checks.append(
+        _check_dto(
+            check_id="cashflow_model_identity",
+            pillar="cashflow",
+            title="Cashflow Model Conservation Identity",
+            status="pass" if model_ok else "fail",
+            detail=(
+                f"Net Take-Home ({m_inc}) == Expenses ({m_exp}) + Employee Invested ({surplus_invested}) + Unallocated ({m_unalloc})."
+                if model_ok
+                else f"Cashflow model identity mismatch: take_home={m_inc} != rhs={model_rhs}."
+            ),
+            expected_minor=m_inc,
+            actual_minor=model_rhs,
+            remediation="Verify _compute_response math in cashflow_service.py." if not model_ok else "",
+        )
+    )
+
+    # 11. cashflow_529_not_expense
+    streams = get_recurring_streams(db, ctx, scope=scope)
+    outflows = streams.get("outflows") or []
+
+    def _is_529_outflow_dto(o: dict[str, Any]) -> bool:
+        text = (
+            f"{o.get('merchant_name') or ''} {o.get('merchant') or ''} "
+            f"{o.get('name') or ''} {o.get('description') or ''}"
+        ).lower()
+        if any(t in text for t in ("tuition", "preschool", "daycare", "school", "childcare")):
+            return False
+        return any(tok in text for tok in ("my529", "utah ed", "utah educ", "uesp")) or bool(
+            re.search(r"\b529\b", text)
+        )
+
+    leaked_529 = [o for o in outflows if _is_529_outflow_dto(o)]
+    checks.append(
+        _check_dto(
+            check_id="cashflow_529_not_expense",
+            pillar="cashflow",
+            title="529 Contributions Excluded from Recurring Expenses",
+            status="pass" if not leaked_529 else "fail",
+            detail=(
+                "Zero my529 / 529 contributions appear in Recurring Expenses."
+                if not leaked_529
+                else f"529 transfer(s) leaked into Recurring Expenses: {[o.get('merchant_name') or o.get('merchant') or o.get('name') for o in leaked_529]}"
+            ),
+            expected_minor=0,
+            actual_minor=len(leaked_529),
+            remediation="Mark 529 funding outflows as internal transfers / Investment Contribution."
+            if leaked_529
+            else "",
+        )
+    )
+
+    # 12. goals_irs_per_participant_bounds
+    goals_res = get_annual_goals(db, ctx, today.year, scope=scope)
+    violations: list[str] = []
+    for g in goals_res.get("goals") or []:
+        if g.get("key") not in ("401k_pretax", "mega_backdoor"):
+            continue
+        for mb in g.get("member_breakdown") or []:
+            age = int(mb.get("age") or 35)
+            lim_402g, lim_415c, _lim_ira = _irs_401k_limits_for_age(age)
+            cap = lim_402g if g.get("key") == "401k_pretax" else lim_415c
+            if int(mb.get("limit_minor") or 0) > cap:
+                violations.append(f"{mb.get('display_name')}:{g.get('key')}={mb.get('limit_minor')}>{cap}")
+    checks.append(
+        _check_dto(
+            check_id="goals_irs_per_participant_bounds",
+            pillar="goals",
+            title="Per-Participant IRS 402(g)/415(c) Statutory Bounds",
+            status="pass" if not violations else "fail",
+            detail=(
+                "All participants' 401(k) & Mega Backdoor targets are within age-adjusted IRS statutory caps."
+                if not violations
+                else f"IRS cap violations: {violations}"
+            ),
+            expected_minor=0,
+            actual_minor=len(violations),
+            remediation="Enforce per-participant _irs_401k_limits_for_age bounds in planning_service.py."
+            if violations
+            else "",
+        )
+    )
+
+    passed_count = sum(1 for c in checks if c["status"] == "pass")
+    warn_count = sum(1 for c in checks if c["status"] == "warn")
+    fail_count = sum(1 for c in checks if c["status"] == "fail")
+
+    if fail_count > 0:
+        overall_status = "fail"
+    elif warn_count > 0:
+        overall_status = "warn"
+    else:
+        overall_status = "pass"
+
+    total_checks = len(checks)
+    score_pct = float(
+        (Decimal(passed_count) * Decimal("100") / Decimal(max(1, total_checks))).quantize(
+            Decimal("0.1"), rounding=ROUND_HALF_EVEN
+        )
+    )
+
+    return {
+        "scope": scope,
+        "month": target_month,
+        "overall_status": overall_status,
+        "score_pct": score_pct,
+        "passed_count": passed_count,
+        "warn_count": warn_count,
+        "fail_count": fail_count,
+        "checks": checks,
+        "run_at": datetime.now(timezone.utc).isoformat(),
+    }

@@ -1,0 +1,8 @@
+Account Number,Investment Name,Symbol,Shares,Share Price,Total Value
+00000001,Vanguard Federal Money Market Fund,VMFXX,1250.50,1.00,1250.50
+00000001,Vanguard 500 Index Fund Admiral,VFIAX,42.1250,512.40,21584.85
+
+Account Number,Trade Date,Settlement Date,Transaction Type,Transaction Description,Investment Name,Symbol,Shares,Share Price,Principal Amount,Commissions and Fees,Net Amount,Accrued Interest,Account Type
+00000001,2026-01-10,2026-01-11,Buy,Buy VFIAX,Vanguard 500 Index Fund Admiral,VFIAX,2.0000,510.00,-1020.00,0.00,-1020.00,0.00,INDIVIDUAL
+00000001,2026-01-15,2026-01-15,Dividend,Dividend Payment,Vanguard 500 Index Fund Admiral,VFIAX,0.0000,0.00,45.12,0.00,45.12,0.00,INDIVIDUAL
+00000001,2026-01-15,2026-01-15,Sweep In,VMFXX Sweep,Vanguard Federal Money Market Fund,VMFXX,45.1200,1.00,-45.12,0.00,-45.12,0.00,INDIVIDUAL

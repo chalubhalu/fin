@@ -1,0 +1,5 @@
+Date,Type,Description,Status,Amount,Balance
+2026-01-10,Transfer,Transfer from Robinhood Brokerage,Posted,500.00,3500.00
+2026-01-14,Debit,EXAMPLE COFFEE ROASTERS,Posted,-6.75,3493.25
+2026-01-16,Interest,Monthly APY Interest,Posted,11.20,3504.45
+2026-01-31,Debit,CORNER MARKET,Pending,-24.10,3504.45

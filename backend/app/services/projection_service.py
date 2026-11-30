@@ -1,0 +1,512 @@
+"""Exact Decimal Net Worth projection, Cashflow->Forecast pipeline, Fed SCF benchmarks & milestone simulator (v0.12.0)."""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal, ROUND_HALF_EVEN
+from typing import Any
+
+from sqlalchemy import and_, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session
+
+from app.db.models import (
+    AccountProjectionAssumption,
+    HouseholdDependent,
+    ProjectionMilestone,
+    ProjectionSettings,
+    User,
+    new_uuid,
+)
+from app.db.repository import ScopeType, ViewerContext, get_account_split_bps, scoped_accounts_stmt
+from app.services.cashflow_service import get_cashflow_model
+from app.services.portfolio_math import attribute_minor
+
+DEFAULT_RETURN_BPS_BY_CLASS: dict[str, int] = {
+    "retirement": 700,
+    "investment": 700,
+    "529": 700,
+    "hsa": 600,
+    "crypto": 800,
+    "depository": 250,
+    "real_asset": 250,
+    "credit": 0,
+    "loan": 0,
+}
+
+# Federal Reserve Survey of Consumer Finances (SCF) US Household Net Worth Percentiles (in minor cents)
+_FED_SCF_BRACKETS: list[tuple[str, int, int, int, int, int, int, int, int, int, int]] = [
+    # (label, min_age, max_age, p50, p75, p90, p95, p99, p99_5, p99_9, p99_99)
+    ("<35", 0, 34, 3_900_000, 13_500_000, 38_000_000, 72_000_000, 240_000_000, 420_000_000, 1_100_000_000, 4_500_000_000),
+    ("35-44", 35, 44, 13_560_000, 43_800_000, 122_000_000, 215_000_000, 680_000_000, 1_250_000_000, 3_200_000_000, 12_000_000_000),
+    ("45-54", 45, 54, 24_720_000, 75_000_000, 198_000_000, 360_000_000, 1_150_000_000, 2_100_000_000, 5_800_000_000, 22_000_000_000),
+    ("55-64", 55, 64, 36_450_000, 108_000_000, 285_000_000, 520_000_000, 1_650_000_000, 3_000_000_000, 8_200_000_000, 32_000_000_000),
+    ("65-74", 65, 74, 40_990_000, 115_000_000, 310_000_000, 560_000_000, 1_800_000_000, 3_200_000_000, 9_000_000_000, 35_000_000_000),
+    ("75+", 75, 200, 33_560_000, 92_000_000, 245_000_000, 450_000_000, 1_400_000_000, 2_500_000_000, 7_000_000_000, 28_000_000_000),
+]
+
+
+def _top_pct_label(nw_minor: int, curr_pct: int, p99: int, p99_5: int, p99_9: int, p99_99: int) -> str:
+    if nw_minor >= p99_99:
+        return "Top 0.01%"
+    if nw_minor >= p99_9:
+        return "Top 0.1%"
+    if nw_minor >= p99_5:
+        return "Top 0.5%"
+    if nw_minor >= p99:
+        return "Top 1%"
+    if curr_pct >= 50:
+        return f"Top {max(1, 100 - curr_pct)}%"
+    return f"{curr_pct}th percentile"
+
+
+def _hnw_tier_and_next(nw_minor: int) -> tuple[str, str | None, int | None, int]:
+    if nw_minor >= 3_000_000_000:
+        return ("UHNW ($30M+)", None, None, 0)
+    if nw_minor >= 500_000_000:
+        return ("VHNW ($5M+)", "UHNW ($30M+)", 3_000_000_000, 3_000_000_000 - nw_minor)
+    if nw_minor >= 100_000_000:
+        return ("HNW ($1M+)", "VHNW ($5M+)", 500_000_000, 500_000_000 - nw_minor)
+    return ("Mass Affluent", "HNW ($1M+)", 100_000_000, max(0, 100_000_000 - nw_minor))
+
+
+def _interpolate_percentile(nw_minor: int, p50: int, p75: int, p90: int, p95: int, p99: int) -> int:
+    if nw_minor <= 0:
+        return 1
+    anchors = [(0, 0), (p50, 50), (p75, 75), (p90, 90), (p95, 95), (p99, 99)]
+    if nw_minor >= p99:
+        return 99
+    for i in range(len(anchors) - 1):
+        lo_val, lo_pct = anchors[i]
+        hi_val, hi_pct = anchors[i + 1]
+        if nw_minor <= hi_val and hi_val > lo_val:
+            frac = Decimal(nw_minor - lo_val) / Decimal(hi_val - lo_val)
+            pct = Decimal(lo_pct) + frac * Decimal(hi_pct - lo_pct)
+            return max(1, min(99, int(pct.quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))))
+    return 99
+
+
+def compute_us_benchmark(members: list[User], current_nw_minor: int, projected_nw_minor: int) -> dict[str, Any]:
+    current_year = date.today().year
+    ages = [max(18, current_year - u.birth_year) for u in members if u.birth_year is not None]
+    avg_age = int((Decimal(sum(ages)) / Decimal(len(ages))).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)) if ages else 38
+
+    chosen = _FED_SCF_BRACKETS[1]  # default 35-44
+    for row in _FED_SCF_BRACKETS:
+        if row[1] <= avg_age <= row[2]:
+            chosen = row
+            break
+
+    bracket, _min_a, _max_a, p50, p75, p90, p95, p99, p99_5, p99_9, p99_99 = chosen
+    curr_pct = _interpolate_percentile(current_nw_minor, p50, p75, p90, p95, p99)
+    proj_pct = _interpolate_percentile(projected_nw_minor, p50, p75, p90, p95, p99)
+    top_label = _top_pct_label(current_nw_minor, curr_pct, p99, p99_5, p99_9, p99_99)
+    hnw_tier, next_tier_label, next_tier_threshold, gap_to_next = _hnw_tier_and_next(current_nw_minor)
+    summary_label = f"{top_label} for ages {bracket}"
+
+    return {
+        "age_bracket": bracket,
+        "p50_minor": p50,
+        "p75_minor": p75,
+        "p90_minor": p90,
+        "p95_minor": p95,
+        "p99_minor": p99,
+        "p99_5_minor": p99_5,
+        "p99_9_minor": p99_9,
+        "p99_99_minor": p99_99,
+        "current_percentile": curr_pct,
+        "projected_percentile": proj_pct,
+        "top_pct_label": top_label,
+        "hnw_tier": hnw_tier,
+        "next_tier_label": next_tier_label,
+        "next_tier_threshold_minor": next_tier_threshold,
+        "gap_to_next_tier_minor": gap_to_next,
+        "summary_label": summary_label,
+        "source": "Federal Reserve SCF",
+    }
+
+
+def get_or_create_projection_settings(db: Session, household_id: str) -> ProjectionSettings:
+    ps = db.scalar(select(ProjectionSettings).where(ProjectionSettings.household_id == household_id))
+    if ps is None:
+        stmt = (
+            sqlite_insert(ProjectionSettings)
+            .values(
+                id=new_uuid(),
+                household_id=household_id,
+                inflation_bps=250,
+                horizon_years=30,
+                use_cashflow_savings=True,
+                cashflow_scenario="typical",
+                use_unified_return=True,
+                unified_return_bps=700,
+            )
+            .on_conflict_do_nothing(index_elements=["household_id"])
+        )
+        db.execute(stmt)
+        db.commit()
+        ps = db.scalar(select(ProjectionSettings).where(ProjectionSettings.household_id == household_id))
+        assert ps is not None
+    return ps
+
+
+def get_assumptions_payload(db: Session, ctx: ViewerContext, scope: ScopeType = "household") -> dict[str, Any]:
+    ps = get_or_create_projection_settings(db, ctx.household_id)
+    accounts = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
+    saved = {
+        row.account_id: row
+        for row in db.scalars(
+            select(AccountProjectionAssumption).where(AccountProjectionAssumption.household_id == ctx.household_id)
+        )
+    }
+
+    acct_assumptions = []
+    for a in accounts:
+        row = saved.get(a.id)
+        acct_assumptions.append(
+            {
+                "account_id": a.id,
+                "account_name": a.name,
+                "account_class": a.account_class,
+                "expected_annual_return_bps": (
+                    row.expected_annual_return_bps if row else DEFAULT_RETURN_BPS_BY_CLASS.get(a.account_class, 500)
+                ),
+                "monthly_contribution_minor": row.monthly_contribution_minor if row else 0,
+            }
+        )
+
+    return {
+        "use_cashflow_savings": bool(ps.use_cashflow_savings),
+        "cashflow_scenario": ps.cashflow_scenario or "typical",
+        "use_unified_return": bool(ps.use_unified_return),
+        "unified_return_bps": ps.unified_return_bps,
+        "inflation_bps": ps.inflation_bps,
+        "horizon_years": ps.horizon_years,
+        "account_assumptions": acct_assumptions,
+    }
+
+
+def upsert_assumptions(
+    db: Session,
+    ctx: ViewerContext,
+    *,
+    inflation_bps: int,
+    horizon_years: int,
+    account_assumptions: list[dict[str, Any]],
+    use_cashflow_savings: bool = True,
+    cashflow_scenario: str = "typical",
+    use_unified_return: bool = True,
+    unified_return_bps: int = 700,
+) -> dict[str, Any]:
+    ps = get_or_create_projection_settings(db, ctx.household_id)
+    ps.inflation_bps = inflation_bps
+    ps.horizon_years = horizon_years
+    ps.use_cashflow_savings = use_cashflow_savings
+    ps.cashflow_scenario = cashflow_scenario
+    ps.use_unified_return = use_unified_return
+    ps.unified_return_bps = unified_return_bps
+
+    visible_ids = {a.id for a in db.scalars(scoped_accounts_stmt(ctx, "household"))}
+    for item in account_assumptions:
+        acc_id = str(item["account_id"])
+        if acc_id not in visible_ids:
+            continue
+        row = db.scalar(
+            select(AccountProjectionAssumption).where(AccountProjectionAssumption.account_id == acc_id)
+        )
+        if row is None:
+            db.add(
+                AccountProjectionAssumption(
+                    household_id=ctx.household_id,
+                    account_id=acc_id,
+                    expected_annual_return_bps=int(item["expected_annual_return_bps"]),
+                    monthly_contribution_minor=int(item["monthly_contribution_minor"]),
+                )
+            )
+        else:
+            row.expected_annual_return_bps = int(item["expected_annual_return_bps"])
+            row.monthly_contribution_minor = int(item["monthly_contribution_minor"])
+
+    db.commit()
+    return get_assumptions_payload(db, ctx)
+
+
+def simulate_forecast(
+    db: Session,
+    ctx: ViewerContext,
+    scope: ScopeType,
+    *,
+    override_inflation_bps: int | None = None,
+    override_horizon_years: int | None = None,
+    override_accounts: list[dict[str, Any]] | None = None,
+    override_use_cashflow_savings: bool | None = None,
+    override_cashflow_scenario: str | None = None,
+    override_use_unified_return: bool | None = None,
+    override_unified_return_bps: int | None = None,
+    override_monthly_savings_minor: int | None = None,
+) -> dict[str, Any]:
+    ps = get_or_create_projection_settings(db, ctx.household_id)
+    inflation_bps = override_inflation_bps if override_inflation_bps is not None else ps.inflation_bps
+    horizon_years = override_horizon_years if override_horizon_years is not None else ps.horizon_years
+    use_cashflow_savings = (
+        override_use_cashflow_savings
+        if override_use_cashflow_savings is not None
+        else (False if override_accounts is not None else bool(ps.use_cashflow_savings))
+    )
+    cashflow_scenario = override_cashflow_scenario or ps.cashflow_scenario or "typical"
+    use_unified_return = (
+        override_use_unified_return
+        if override_use_unified_return is not None
+        else (False if override_accounts is not None else bool(ps.use_unified_return))
+    )
+    unified_return_bps = override_unified_return_bps if override_unified_return_bps is not None else ps.unified_return_bps
+
+    cf_model = get_cashflow_model(db, ctx, scope=scope)
+    cf_summary = cf_model["summary"]
+    cf_low = int(cf_summary["projected_monthly_savings_low_minor"])
+    cf_typical = int(cf_summary["projected_monthly_savings_typical_minor"])
+    cf_high = int(cf_summary["projected_monthly_savings_high_minor"])
+
+    accounts = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
+    saved = {
+        row.account_id: row
+        for row in db.scalars(
+            select(AccountProjectionAssumption).where(AccountProjectionAssumption.household_id == ctx.household_id)
+        )
+    }
+    overrides_map = {str(o["account_id"]): o for o in (override_accounts or [])}
+
+    alloc_by_account: dict[str, int] = {}
+    post_tax_linked_sum = 0
+    if use_cashflow_savings and override_monthly_savings_minor is None:
+        for al in cf_model.get("investment_allocations", []):
+            tgt = al.get("target_account_id")
+            amt = int(al.get("monthly_amount_minor", 0))
+            if tgt and amt > 0:
+                alloc_by_account[tgt] = alloc_by_account.get(tgt, 0) + amt
+                if al.get("source") == "post_tax_surplus":
+                    post_tax_linked_sum += amt
+
+    account_states: list[dict[str, Any]] = []
+    starting_nw = 0
+    per_account_contrib_sum = 0
+
+    for a in accounts:
+        if (a.currency or "USD").upper() != "USD":
+            continue
+        split_bps = get_account_split_bps(db, a, ctx.user_id, scope)
+        bal_minor = attribute_minor(a.current_balance_minor or 0, split_bps)
+        signed_bal = -abs(bal_minor) if a.is_liability else bal_minor
+        starting_nw += signed_bal
+
+        ov = overrides_map.get(a.id)
+        s_row = saved.get(a.id)
+        if use_unified_return and not a.is_liability:
+            ret_bps = unified_return_bps
+        else:
+            ret_bps = (
+                int(ov["expected_annual_return_bps"])
+                if ov and "expected_annual_return_bps" in ov
+                else (s_row.expected_annual_return_bps if s_row else DEFAULT_RETURN_BPS_BY_CLASS.get(a.account_class, 500))
+            )
+
+        contrib_minor = (
+            int(ov["monthly_contribution_minor"])
+            if ov and "monthly_contribution_minor" in ov
+            else (s_row.monthly_contribution_minor if s_row else 0)
+        )
+        per_account_contrib_sum += contrib_minor
+
+        linked_inflow = alloc_by_account.get(a.id, 0) if (use_cashflow_savings and override_monthly_savings_minor is None) else 0
+        account_states.append(
+            {
+                "balance": Decimal(signed_bal),
+                "monthly_rate": Decimal(ret_bps) / Decimal("10000") / Decimal("12"),
+                "monthly_contrib": Decimal(linked_inflow) if (use_cashflow_savings or override_monthly_savings_minor is not None) else Decimal(contrib_minor),
+                "is_liability": a.is_liability,
+            }
+        )
+
+    if override_monthly_savings_minor is not None:
+        effective_monthly_savings_minor = int(override_monthly_savings_minor)
+    elif use_cashflow_savings:
+        if cashflow_scenario == "low":
+            effective_monthly_savings_minor = cf_low
+        elif cashflow_scenario == "high":
+            effective_monthly_savings_minor = cf_high
+        else:
+            effective_monthly_savings_minor = cf_typical
+    else:
+        effective_monthly_savings_minor = per_account_contrib_sum
+
+    # Savings pool compounds at unified_return_bps for unallocated cashflow surplus
+    savings_pool = Decimal("0")
+    unallocated_pool_contrib = max(0, effective_monthly_savings_minor - post_tax_linked_sum)
+    savings_pool_monthly_contrib = (
+        Decimal(unallocated_pool_contrib)
+        if (use_cashflow_savings or override_monthly_savings_minor is not None)
+        else Decimal("0")
+    )
+    savings_pool_monthly_rate = Decimal(unified_return_bps) / Decimal("10000") / Decimal("12")
+
+    milestones = list(
+        db.scalars(
+            select(ProjectionMilestone)
+            .where(ProjectionMilestone.household_id == ctx.household_id)
+            .order_by(ProjectionMilestone.target_year.asc())
+        )
+    )
+    members = list(
+        db.scalars(
+            select(User).where(and_(User.household_id == ctx.household_id, User.disabled_at.is_(None))).order_by(User.created_at.asc())
+        )
+    )
+    dependents = list(
+        db.scalars(
+            select(HouseholdDependent)
+            .where(HouseholdDependent.household_id == ctx.household_id)
+            .order_by(HouseholdDependent.birth_year.asc())
+        )
+    )
+
+    base_year = date.today().year
+    inflation_rate = Decimal(inflation_bps) / Decimal("10000")
+    milestone_cash_offset = Decimal("0")
+    points: list[dict[str, Any]] = []
+
+    for offset in range(horizon_years + 1):
+        year = base_year + offset
+        if offset > 0:
+            for st in account_states:
+                for _m in range(12):
+                    st["balance"] = st["balance"] * (Decimal("1") + st["monthly_rate"]) + st["monthly_contrib"]
+                    if st["is_liability"] and st["balance"] > 0:
+                        st["balance"] = Decimal("0")
+            if savings_pool_monthly_contrib != 0:
+                for _m in range(12):
+                    savings_pool = savings_pool * (Decimal("1") + savings_pool_monthly_rate) + savings_pool_monthly_contrib
+
+        year_milestones = [m for m in milestones if m.target_year == year]
+        for m in year_milestones:
+            milestone_cash_offset += Decimal(m.impact_minor)
+
+        nominal_dec = sum((st["balance"] for st in account_states), Decimal("0")) + savings_pool + milestone_cash_offset
+        nominal_minor = int(nominal_dec.quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+
+        discount = (Decimal("1") + inflation_rate) ** offset
+        real_minor = int((nominal_dec / discount).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+
+        m_hits = []
+        for m in year_milestones:
+            funded = nominal_minor >= m.target_amount_minor
+            gap_minor = max(0, m.target_amount_minor - nominal_minor)
+            m_hits.append(
+                {
+                    "id": m.id,
+                    "title": m.title,
+                    "category": m.category,
+                    "target_amount_minor": m.target_amount_minor,
+                    "impact_minor": m.impact_minor,
+                    "linked_person_name": m.linked_person_name,
+                    "funded": funded,
+                    "gap_minor": gap_minor,
+                }
+            )
+
+        points.append(
+            {
+                "year": year,
+                "partner_ages": [
+                    {"name": u.display_name, "age": max(0, year - u.birth_year)}
+                    for u in members
+                    if u.birth_year is not None
+                ],
+                "dependent_ages": [
+                    {"name": d.name, "age": max(0, year - d.birth_year)}
+                    for d in dependents
+                ],
+                "nominal_net_worth_minor": nominal_minor,
+                "real_net_worth_minor": real_minor,
+                "milestones_hit": m_hits,
+            }
+        )
+
+    ending_nominal = points[-1]["nominal_net_worth_minor"] if points else starting_nw
+    ending_real = points[-1]["real_net_worth_minor"] if points else starting_nw
+
+    # Enriched milestone pacing summary
+    point_by_year = {pt["year"]: pt["nominal_net_worth_minor"] for pt in points}
+    milestones_summary: list[dict[str, Any]] = []
+    for m in milestones:
+        target = m.target_amount_minor
+        if target > 0:
+            progress_bps = min(
+                10000,
+                max(0, int((Decimal(starting_nw) / Decimal(target) * Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))),
+            )
+        else:
+            progress_bps = 10000
+
+        years_remaining = max(0, m.target_year - base_year)
+        projected_hit_year = next((pt["year"] for pt in points if pt["nominal_net_worth_minor"] >= target), None)
+        years_ahead_or_behind = (m.target_year - projected_hit_year) if projected_hit_year is not None else None
+        nominal_at_target = point_by_year.get(m.target_year, ending_nominal)
+        funded = nominal_at_target >= target
+        gap_minor = max(0, target - nominal_at_target)
+        extra_monthly = (
+            int((Decimal(gap_minor) / Decimal(years_remaining * 12)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+            if (gap_minor > 0 and years_remaining > 0)
+            else 0
+        )
+
+        milestones_summary.append(
+            {
+                "id": m.id,
+                "title": m.title,
+                "category": m.category,
+                "target_year": m.target_year,
+                "target_amount_minor": target,
+                "impact_minor": m.impact_minor,
+                "linked_person_name": m.linked_person_name,
+                "progress_bps": progress_bps,
+                "years_remaining": years_remaining,
+                "projected_hit_year": projected_hit_year,
+                "years_ahead_or_behind": years_ahead_or_behind,
+                "extra_monthly_needed_minor": extra_monthly,
+                "funded": funded,
+                "gap_minor": gap_minor,
+            }
+        )
+
+    us_benchmark = compute_us_benchmark(members, starting_nw, ending_nominal)
+
+    missing: list[str] = []
+    if not accounts:
+        missing.append("accounts")
+
+    return {
+        "status": "needs_setup" if missing else "ready",
+        "missing": missing,
+        "scope": scope,
+        "base_year": base_year,
+        "horizon_years": horizon_years,
+        "inflation_bps": inflation_bps,
+        "starting_net_worth_minor": starting_nw,
+        "ending_nominal_net_worth_minor": ending_nominal,
+        "ending_real_net_worth_minor": ending_real,
+        "assumptions_summary": {
+            "use_cashflow_savings": use_cashflow_savings,
+            "cashflow_scenario": cashflow_scenario,
+            "effective_monthly_savings_minor": effective_monthly_savings_minor,
+            "cashflow_monthly_savings_low_minor": cf_low,
+            "cashflow_monthly_savings_typical_minor": cf_typical,
+            "cashflow_monthly_savings_high_minor": cf_high,
+            "use_unified_return": use_unified_return,
+            "unified_return_bps": unified_return_bps,
+            "inflation_bps": inflation_bps,
+            "horizon_years": horizon_years,
+        },
+        "us_benchmark": us_benchmark,
+        "milestones_summary": milestones_summary,
+        "points": points,
+    }

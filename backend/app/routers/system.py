@@ -1,0 +1,80 @@
+"""System deployment status and encrypted backup/verify router (v0.5)."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
+from sqlalchemy.orm import Session
+
+from app.config import Settings, get_app_settings
+from app.db.repository import ScopeType, ViewerContext
+from app.errors import ApiError
+from app.security.auth import get_db, get_viewer_context
+from app.services.backup_service import create_encrypted_backup, verify_encrypted_backup
+from app.services.finance_audit_service import run_first_principles_audit
+
+router = APIRouter(prefix="/api/v1", tags=["system"])
+
+
+@router.get("/system/deployment-status")
+def get_deployment_status(
+    request: Request,
+    _ctx: ViewerContext = Depends(get_viewer_context),
+    settings: Settings = Depends(get_app_settings),
+) -> dict:
+    trusted_proto = getattr(request.state, "trusted_proto", "http")
+    return {
+        "version": settings.app_version,
+        "deployment_mode": settings.deployment_mode,
+        "remote_proxy": settings.remote_proxy if settings.deployment_mode == "remote" else "none",
+        "public_origin": settings.public_origin if settings.deployment_mode == "remote" else None,
+        "tls_active": settings.deployment_mode == "remote" or trusted_proto == "https",
+        "idle_timeout_seconds": settings.idle_timeout_seconds,
+    }
+
+
+@router.post("/vault/backup")
+def post_vault_backup(
+    request: Request,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> Response:
+    runtime = request.app.state.vault_runtime
+    if not runtime.is_unlocked or runtime.dek is None:
+        raise ApiError("VAULT_LOCKED", "Vault is locked.", status_code=401)
+    bundle, filename = create_encrypted_backup(db, ctx, settings, bytes(runtime.dek))
+    return Response(
+        content=bundle,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/vault/backup/verify")
+async def post_vault_backup_verify(
+    request: Request,
+    file: UploadFile = File(...),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> dict:
+    runtime = request.app.state.vault_runtime
+    if not runtime.is_unlocked or runtime.dek is None:
+        raise ApiError("VAULT_LOCKED", "Vault is locked.", status_code=401)
+    content = await file.read(settings.max_backup_bytes + 1)
+    if len(content) > settings.max_backup_bytes:
+        raise ApiError("PAYLOAD_TOO_LARGE", "Backup file exceeds 50 MB limit.", status_code=413)
+    return verify_encrypted_backup(db, ctx, bytes(runtime.dek), content)
+
+
+@router.get("/system/finance-audit")
+def get_system_finance_audit(
+    scope: ScopeType = Query("household"),
+    month: str | None = Query(None),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict:
+    return run_first_principles_audit(db, ctx, scope=scope, month=month)

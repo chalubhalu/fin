@@ -1,0 +1,135 @@
+"""Strictly local-only, read-only 4-pillar financial advisor router (v0.8.0)."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, select
+from sqlalchemy.orm import Session
+
+from app.db.models import AdvisorDismissal, AuditLog
+from app.db.repository import ViewerContext, validate_scope
+from app.security.auth import get_db, get_viewer_context
+from app.services.advisor_service import generate_recommendations
+from app.services.pending_actions_service import (
+    create_custom_checklist_task,
+    dismiss_pending_action,
+    get_member_checklist,
+    get_pending_actions,
+    update_checklist_task_status,
+)
+
+router = APIRouter(prefix="/api/v1", tags=["advisor"])
+
+
+@router.get("/advisor/recommendations")
+def get_advisor_recommendations(
+    scope: str = Query(default="household"),
+    include_dismissed: bool = Query(default=False),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    valid_scope = validate_scope(scope)
+    return generate_recommendations(db, ctx, valid_scope, include_dismissed=include_dismissed)
+
+
+@router.post("/advisor/recommendations/{rec_id}/dismiss")
+def post_dismiss_recommendation(
+    rec_id: str,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    existing = db.scalar(
+        select(AdvisorDismissal).where(
+            and_(
+                AdvisorDismissal.household_id == ctx.household_id,
+                AdvisorDismissal.user_id == ctx.user_id,
+                AdvisorDismissal.rec_id == rec_id,
+            )
+        )
+    )
+    if existing is None:
+        db.add(AdvisorDismissal(household_id=ctx.household_id, user_id=ctx.user_id, rec_id=rec_id))
+        db.add(
+            AuditLog(
+                household_id=ctx.household_id,
+                actor_user_id=ctx.user_id,
+                action="advisor.dismiss",
+                target_type="advisor_recommendation",
+                target_id=rec_id[:64],
+                metadata_json="{}",
+            )
+        )
+        db.commit()
+    return {"id": rec_id, "dismissed": True}
+
+
+@router.get("/actions/pending")
+def get_actions_pending(
+    scope: str = Query(default="household"),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return get_pending_actions(db, ctx, scope=validate_scope(scope))
+
+
+@router.post("/actions/pending/{action_id}/dismiss")
+def post_dismiss_pending_action(
+    action_id: str,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return dismiss_pending_action(db, ctx, action_id)
+
+
+class ChecklistStatusUpdateRequest(BaseModel):
+    status: Literal["pending", "completed", "snoozed", "dismissed"]
+    decision_value: str | None = Field(default=None, max_length=160)
+    user_note: str | None = Field(default=None, max_length=1000)
+
+
+class CustomChecklistCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=1000)
+    category: str = Field(default="general", max_length=40)
+    task_type: Literal["verify", "input", "decision"] = "verify"
+    owner_user_id: str | None = None
+    due_date: str | None = Field(default=None, max_length=24)
+    action_route: str | None = Field(default=None, max_length=120)
+
+
+@router.get("/checklist")
+def get_checklist_endpoint(
+    member_id: str | None = Query(default=None),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return get_member_checklist(db, ctx, member_id=member_id)
+
+
+@router.post("/checklist/{task_key}/status")
+def post_checklist_status_endpoint(
+    task_key: str,
+    payload: ChecklistStatusUpdateRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return update_checklist_task_status(
+        db,
+        ctx,
+        task_key,
+        status=payload.status,
+        decision_value=payload.decision_value,
+        user_note=payload.user_note,
+    )
+
+
+@router.post("/checklist/custom", status_code=201)
+def post_checklist_custom_endpoint(
+    payload: CustomChecklistCreateRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return create_custom_checklist_task(db, ctx, **payload.model_dump())

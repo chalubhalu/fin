@@ -1,0 +1,1085 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { ChevronDown, Flag, Pencil, Sliders, Table, Trash2, TrendingUp, Users } from 'lucide-react';
+import { apiRequest } from '../../lib/api-client';
+import {
+  ForecastResponseSchema,
+  MilestonesListResponseSchema,
+  ProjectionAssumptionsResponseSchema,
+  type ForecastPoint,
+  type ForecastResponse,
+} from '../../types/api';
+import { useUiStore } from '../../stores/ui-store';
+import { SensitiveValue } from '../../components/ui/SensitiveValue';
+import { Button } from '../../components/ui/Button';
+import { CurrencyInput, formatCurrencyInputDisplay } from '../../components/ui/CurrencyInput';
+import { NumberInput } from '../../components/ui/NumberInput';
+import { TextInput } from '../../components/ui/TextInput';
+import { Select } from '../../components/ui/Select';
+import { SegmentedControl } from '../../components/ui/SegmentedControl';
+import {
+  formatBpsPercent,
+  formatMinorCompact,
+  formatMinorMoney,
+  formatMinorToInputString,
+  parseAmountToMinor,
+} from '../../lib/money';
+import { AnnualGoalsTab } from './AnnualGoalsTab';
+import { InsuranceEstateTab } from './InsuranceEstateTab';
+
+export function ForecastPage() {
+  const scope = useUiStore((s) => s.scope);
+  const privacyMode = useUiStore((s) => s.privacyMode);
+  const queryClient = useQueryClient();
+
+  const [subTab, setSubTab] = useState<'forecast' | 'goals' | 'estate'>('forecast');
+  const [realMode, setRealMode] = useState(true);
+  const [tableView, setTableView] = useState(false);
+
+  // Simplified Slider Assumptions state (v0.12.0)
+  const [useCashflowSavings, setUseCashflowSavings] = useState(true);
+  const [cashflowScenario, setCashflowScenario] = useState<'low' | 'typical' | 'high'>('typical');
+  const [useUnifiedReturn, setUseUnifiedReturn] = useState(true);
+  const [unifiedReturnPct, setUnifiedReturnPct] = useState(7.0);
+  const [inflationPct, setInflationPct] = useState('2.5');
+  const [horizonYears, setHorizonYears] = useState('30');
+  const [detailedOpen, setDetailedOpen] = useState(false);
+  const [simulatedForecast, setSimulatedForecast] = useState<ForecastResponse | null>(null);
+  const simTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [accountEdits, setAccountEdits] = useState<
+    Record<string, { returnPct: string; monthlyContrib: string }>
+  >({});
+
+  // Milestone form state
+  const [mTitle, setMTitle] = useState('');
+  const [mYear, setMYear] = useState('2035');
+  const [mCategory, setMCategory] = useState('retirement');
+  const [mTarget, setMTarget] = useState('');
+  const [mImpact, setMImpact] = useState('');
+  const [mPerson, setMPerson] = useState('');
+
+  // Milestone inline edit state (v0.13.0)
+  const [editingMilestoneId, setEditingMilestoneId] = useState<string | null>(null);
+  const [editMTitle, setEditMTitle] = useState('');
+  const [editMYear, setEditMYear] = useState('');
+  const [editMCategory, setEditMCategory] = useState('retirement');
+  const [editMTarget, setEditMTarget] = useState('');
+  const [editMPerson, setEditMPerson] = useState('');
+
+  const forecastQuery = useQuery({
+    queryKey: ['projections', 'forecast', scope],
+    queryFn: () =>
+      apiRequest(`/api/v1/projections/forecast?scope=${scope}`, {
+        schema: ForecastResponseSchema,
+      }),
+  });
+
+  const assumptionsQuery = useQuery({
+    queryKey: ['projections', 'assumptions'],
+    queryFn: () =>
+      apiRequest('/api/v1/projections/assumptions', {
+        schema: ProjectionAssumptionsResponseSchema,
+      }),
+  });
+
+  const milestonesQuery = useQuery({
+    queryKey: ['projections', 'milestones'],
+    queryFn: () =>
+      apiRequest('/api/v1/projections/milestones', {
+        schema: MilestonesListResponseSchema,
+      }),
+  });
+
+  useEffect(() => {
+    const a = assumptionsQuery.data;
+    if (!a) return;
+    setUseCashflowSavings(a.use_cashflow_savings);
+    setCashflowScenario(a.cashflow_scenario);
+    setUseUnifiedReturn(a.use_unified_return);
+    setUnifiedReturnPct(Number((a.unified_return_bps / 100).toFixed(2)));
+    setInflationPct((a.inflation_bps / 100).toFixed(2));
+    setHorizonYears(String(a.horizon_years));
+    const map: Record<string, { returnPct: string; monthlyContrib: string }> = {};
+    for (const acc of a.account_assumptions) {
+      map[acc.account_id] = {
+        returnPct: (acc.expected_annual_return_bps / 100).toFixed(2),
+        monthlyContrib: String(Math.round(acc.monthly_contribution_minor / 100)),
+      };
+    }
+    setAccountEdits(map);
+  }, [assumptionsQuery.data]);
+
+  const invalidateProj = () => {
+    setSimulatedForecast(null);
+    void queryClient.invalidateQueries({ queryKey: ['projections'] });
+    void queryClient.invalidateQueries({ queryKey: ['advisor'] });
+  };
+
+  const simulateForecast = useMutation({
+    mutationFn: (body: unknown) =>
+      apiRequest(`/api/v1/projections/simulate?scope=${scope}`, {
+        method: 'POST',
+        body,
+        schema: ForecastResponseSchema,
+      }),
+    onSuccess: (res) => setSimulatedForecast(res),
+  });
+
+  const triggerSimulate = (overrides?: Partial<{
+    useCashflowSavings: boolean;
+    cashflowScenario: 'low' | 'typical' | 'high';
+    useUnifiedReturn: boolean;
+    unifiedReturnPct: number;
+    inflationPct: string;
+    horizonYears: string;
+  }>) => {
+    if (simTimerRef.current) clearTimeout(simTimerRef.current);
+    simTimerRef.current = setTimeout(() => {
+      const nextUseCf = overrides?.useCashflowSavings ?? useCashflowSavings;
+      const nextScen = overrides?.cashflowScenario ?? cashflowScenario;
+      const nextUseUni = overrides?.useUnifiedReturn ?? useUnifiedReturn;
+      const nextRet = overrides?.unifiedReturnPct ?? unifiedReturnPct;
+      const nextInf = overrides?.inflationPct ?? inflationPct;
+      const nextHor = overrides?.horizonYears ?? horizonYears;
+      simulateForecast.mutate({
+        use_cashflow_savings: nextUseCf,
+        cashflow_scenario: nextScen,
+        use_unified_return: nextUseUni,
+        unified_return_bps: Math.round(nextRet * 100),
+        inflation_bps: Math.round(Number(nextInf || 2.5) * 100),
+        horizon_years: Number(nextHor || 30),
+      });
+    }, 150);
+  };
+
+  const saveAssumptions = useMutation({
+    mutationFn: (body: unknown) =>
+      apiRequest('/api/v1/projections/assumptions', {
+        method: 'PUT',
+        body,
+        schema: ProjectionAssumptionsResponseSchema,
+      }),
+    onSuccess: () => invalidateProj(),
+  });
+
+  const addMilestone = useMutation({
+    mutationFn: (body: unknown) =>
+      apiRequest('/api/v1/projections/milestones', {
+        method: 'POST',
+        body,
+      }),
+    onSuccess: () => {
+      setMTitle('');
+      setMTarget('');
+      setMImpact('');
+      setMPerson('');
+      invalidateProj();
+    },
+  });
+
+  const deleteMilestone = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest(`/api/v1/projections/milestones/${id}`, { method: 'DELETE' }),
+    onSuccess: () => invalidateProj(),
+  });
+
+  const updateMilestone = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: unknown }) =>
+      apiRequest(`/api/v1/projections/milestones/${id}`, {
+        method: 'PATCH',
+        body,
+      }),
+    onSuccess: () => {
+      setEditingMilestoneId(null);
+      invalidateProj();
+    },
+  });
+
+  const forecast = simulatedForecast ?? forecastQuery.data;
+  const points = forecast?.points ?? [];
+  const dataKey = realMode ? 'real_net_worth_minor' : 'nominal_net_worth_minor';
+
+  const milestoneYears = new Map<number, string[]>();
+  for (const pt of points) {
+    if (pt.milestones_hit.length > 0) {
+      milestoneYears.set(
+        pt.year,
+        pt.milestones_hit.map((m) => m.title),
+      );
+    }
+  }
+
+  const handleSaveAssumptions = (e: FormEvent) => {
+    e.preventDefault();
+    const list = (assumptionsQuery.data?.account_assumptions ?? []).map((acc) => {
+      const ed = accountEdits[acc.account_id];
+      return {
+        account_id: acc.account_id,
+        expected_annual_return_bps: Math.round(
+          Number(ed?.returnPct ?? acc.expected_annual_return_bps / 100) * 100,
+        ),
+        monthly_contribution_minor:
+          parseAmountToMinor(ed?.monthlyContrib ?? '0', 'USD') ?? 0,
+      };
+    });
+    saveAssumptions.mutate({
+      use_cashflow_savings: useCashflowSavings,
+      cashflow_scenario: cashflowScenario,
+      use_unified_return: useUnifiedReturn,
+      unified_return_bps: Math.round(unifiedReturnPct * 100),
+      inflation_bps: Math.round(Number(inflationPct || 2.5) * 100),
+      horizon_years: Number(horizonYears || 30),
+      account_assumptions: list,
+    });
+  };
+
+  const handleAddMilestone = (e: FormEvent) => {
+    e.preventDefault();
+    addMilestone.mutate({
+      title: mTitle.trim(),
+      target_year: Number(mYear),
+      category: mCategory,
+      target_amount_minor: parseAmountToMinor(mTarget || '0', 'USD') ?? 0,
+      impact_minor: parseAmountToMinor(mImpact || '0', 'USD') ?? 0,
+      linked_person_name: mPerson.trim() || null,
+    });
+  };
+
+  const inputCls =
+    'w-full rounded-lg border px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400';
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl
+          ariaLabel="Forecast and Goals section"
+          value={subTab}
+          onChange={setSubTab}
+          options={[
+            { value: 'forecast', label: 'Net Worth Forecast' },
+            { value: 'goals', label: 'Annual Goals' },
+            { value: 'estate', label: 'Insurance & Estate' },
+          ]}
+        />
+      </div>
+
+      {subTab === 'goals' && <AnnualGoalsTab scope={scope} />}
+      {subTab === 'estate' && <InsuranceEstateTab scope={scope} />}
+
+      {subTab === 'forecast' && (
+        <>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <TrendingUp className="h-5 w-5" style={{ color: 'var(--brand-primary)' }} />
+          <div>
+            <h2 className="text-base font-semibold">
+              Future Net Worth Forecast &amp; Life Milestones
+            </h2>
+            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              Compound growth across your accounts with inflation adjustment and partner/dependent age tracking
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div
+            className="inline-flex rounded-lg p-0.5 border text-xs"
+            style={{
+              backgroundColor: 'var(--bg-surface-subtle)',
+              borderColor: 'var(--border-subtle)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setRealMode(true)}
+              className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
+              style={
+                realMode
+                  ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
+                  : { color: 'var(--text-secondary)' }
+              }
+            >
+              Real (Today&apos;s $)
+            </button>
+            <button
+              type="button"
+              onClick={() => setRealMode(false)}
+              className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
+              style={
+                !realMode
+                  ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
+                  : { color: 'var(--text-secondary)' }
+              }
+            >
+              Nominal
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTableView((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg border cursor-pointer"
+            style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+          >
+            <Table className="h-3.5 w-3.5" />
+            <span>{tableView ? 'Chart' : 'Table'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* KPIs */}
+      {forecast && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div
+            className="rounded-[14px] border p-4"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              Starting Net Worth ({forecast.base_year})
+            </div>
+            <div className="text-2xl font-semibold mt-1">
+              <SensitiveValue
+                kind="money"
+                amountMinor={forecast.starting_net_worth_minor}
+                showCents={false}
+              />
+            </div>
+          </div>
+          <div
+            className="rounded-[14px] border p-4"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              Projected Real ({forecast.base_year + forecast.horizon_years})
+            </div>
+            <div
+              className="text-2xl font-semibold mt-1"
+              data-testid="forecast-ending-real"
+              style={{ color: 'var(--fin-gain)' }}
+            >
+              <SensitiveValue
+                kind="money"
+                amountMinor={forecast.ending_real_net_worth_minor}
+                showCents={false}
+              />
+            </div>
+          </div>
+          <div
+            className="rounded-[14px] border p-4"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              Projected Nominal ({forecast.base_year + forecast.horizon_years})
+            </div>
+            <div className="text-2xl font-semibold mt-1" data-testid="forecast-ending-nominal">
+              <SensitiveValue
+                kind="money"
+                amountMinor={forecast.ending_nominal_net_worth_minor}
+                showCents={false}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Simplified Interactive Sliders (v0.12.0) */}
+      <section
+        data-testid="forecast-sliders-card"
+        className="rounded-[14px] border p-5 space-y-4"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sliders className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
+            <h3 className="text-sm font-semibold">Forecast Controls</h3>
+            {forecast?.assumptions_summary && (
+              <span
+                className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                style={{ backgroundColor: 'var(--brand-subtle)', color: 'var(--brand-primary)' }}
+              >
+                Cashflow Savings:{' '}
+                <SensitiveValue
+                  kind="money"
+                  amountMinor={forecast.assumptions_summary.effective_monthly_savings_minor}
+                  showCents={false}
+                />
+                /mo
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <SegmentedControl
+              ariaLabel="Cashflow savings scenario"
+              value={cashflowScenario}
+              onChange={(val) => {
+                setCashflowScenario(val);
+                setUseCashflowSavings(true);
+                triggerSimulate({ cashflowScenario: val, useCashflowSavings: true });
+              }}
+              options={[
+                { value: 'low', label: 'Low' },
+                { value: 'typical', label: 'Typical' },
+                { value: 'high', label: 'High' },
+              ]}
+            />
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={saveAssumptions.isPending}
+              onClick={() =>
+                saveAssumptions.mutate({
+                  use_cashflow_savings: useCashflowSavings,
+                  cashflow_scenario: cashflowScenario,
+                  use_unified_return: useUnifiedReturn,
+                  unified_return_bps: Math.round(unifiedReturnPct * 100),
+                  inflation_bps: Math.round(Number(inflationPct || 2.5) * 100),
+                  horizon_years: Number(horizonYears || 30),
+                  account_assumptions: (assumptionsQuery.data?.account_assumptions ?? []).map((acc) => {
+                    const ed = accountEdits[acc.account_id];
+                    return {
+                      account_id: acc.account_id,
+                      expected_annual_return_bps: Math.round(
+                        Number(ed?.returnPct ?? acc.expected_annual_return_bps / 100) * 100,
+                      ),
+                      monthly_contribution_minor:
+                        parseAmountToMinor(ed?.monthlyContrib ?? '0', 'USD') ?? 0,
+                    };
+                  }),
+                })
+              }
+              data-testid="save-forecast-sliders-btn"
+            >
+              Save
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+          <label className="space-y-1.5">
+            <div className="flex justify-between font-medium">
+              <span>Annual Growth Rate</span>
+              <span className="tabular-nums font-semibold">{unifiedReturnPct.toFixed(2)}%</span>
+            </div>
+            <input
+              type="range"
+              min={3}
+              max={12}
+              step={0.25}
+              value={unifiedReturnPct}
+              aria-label="Annual Growth Rate"
+              data-testid="growth-rate-slider"
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setUnifiedReturnPct(v);
+                setUseUnifiedReturn(true);
+                triggerSimulate({ unifiedReturnPct: v, useUnifiedReturn: true });
+              }}
+              className="w-full accent-[var(--brand-primary)] cursor-pointer"
+            />
+          </label>
+
+          <label className="space-y-1.5">
+            <div className="flex justify-between font-medium">
+              <span>Inflation</span>
+              <span className="tabular-nums font-semibold">{Number(inflationPct).toFixed(2)}%</span>
+            </div>
+            <input
+              type="range"
+              min={1}
+              max={5}
+              step={0.25}
+              value={Number(inflationPct) || 2.5}
+              aria-label="Inflation Rate"
+              onChange={(e) => {
+                const v = e.target.value;
+                setInflationPct(v);
+                triggerSimulate({ inflationPct: v });
+              }}
+              className="w-full accent-[var(--brand-primary)] cursor-pointer"
+            />
+          </label>
+
+          <label className="space-y-1.5">
+            <div className="flex justify-between font-medium">
+              <span>Horizon</span>
+              <span className="tabular-nums font-semibold">{horizonYears} yrs</span>
+            </div>
+            <input
+              type="range"
+              min={5}
+              max={40}
+              step={1}
+              value={Number(horizonYears) || 30}
+              aria-label="Forecast Horizon"
+              onChange={(e) => {
+                const v = e.target.value;
+                setHorizonYears(v);
+                triggerSimulate({ horizonYears: v });
+              }}
+              className="w-full accent-[var(--brand-primary)] cursor-pointer"
+            />
+          </label>
+        </div>
+      </section>
+
+      {/* US Population Benchmark Card (v0.12.0) */}
+      {forecast?.us_benchmark && (
+        <section
+          data-testid="us-benchmark-card"
+          className="rounded-[14px] border p-5 space-y-3"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
+              <h3 className="text-sm font-semibold">
+                US Household Net Worth Benchmark (Ages {forecast.us_benchmark.age_bracket})
+              </h3>
+            </div>
+            <span
+              className="rounded-full px-3 py-0.5 text-xs font-semibold"
+              style={{ backgroundColor: 'var(--status-fresh-bg)', color: 'var(--status-fresh)' }}
+            >
+              {forecast.us_benchmark.summary_label}
+            </span>
+          </div>
+
+          <div className="space-y-1.5">
+            <div
+              className="h-2.5 w-full rounded-full overflow-hidden relative"
+              style={{ backgroundColor: 'var(--bg-surface-subtle)' }}
+            >
+              <div
+                className="h-full rounded-full"
+                style={{
+                  width: `${Math.min(100, Math.max(2, forecast.us_benchmark.current_percentile))}%`,
+                  backgroundColor: 'var(--fin-gain)',
+                }}
+              />
+            </div>
+            <div className="flex flex-wrap justify-between gap-2 text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+              <span>Now: {forecast.us_benchmark.current_percentile}th %ile</span>
+              <span>
+                Projected ({forecast.base_year + forecast.horizon_years}):{' '}
+                <strong>{forecast.us_benchmark.projected_percentile}th %ile</strong>
+              </span>
+              <span>
+                P50: <SensitiveValue kind="money" amountMinor={forecast.us_benchmark.p50_minor} showCents={false} /> ·
+                P90: <SensitiveValue kind="money" amountMinor={forecast.us_benchmark.p90_minor} showCents={false} /> ·
+                Source: {forecast.us_benchmark.source}
+              </span>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Forecast Chart / Table */}
+      <section
+        className="rounded-[14px] border p-5"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        {points.length === 0 ? (
+          <div
+            data-testid="forecast-empty-state"
+            className="h-[240px] flex items-center justify-center rounded-xl border border-dashed text-sm"
+            style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+          >
+            Add an account or savings contribution below to model your future net worth.
+          </div>
+        ) : tableView ? (
+          <div className="max-h-[300px] overflow-auto">
+            <table className="w-full text-xs tabular-nums">
+              <thead style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}>
+                <tr>
+                  <th className="text-left px-3 py-2">Year</th>
+                  <th className="text-left px-3 py-2">Ages</th>
+                  <th className="text-right px-3 py-2">Real Net Worth</th>
+                  <th className="text-right px-3 py-2">Nominal Net Worth</th>
+                  <th className="text-left px-3 py-2">Milestones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {points.map((pt) => (
+                  <tr key={pt.year} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <td className="px-3 py-1.5 font-medium">{pt.year}</td>
+                    <td className="px-3 py-1.5" style={{ color: 'var(--text-muted)' }}>
+                      {[...pt.partner_ages, ...pt.dependent_ages]
+                        .map((p) => `${p.name} (${p.age ?? '—'})`)
+                        .join(', ')}
+                    </td>
+                    <td className="px-3 py-1.5 text-right">
+                      {privacyMode ? '$•••,•••' : formatMinorMoney(pt.real_net_worth_minor, 'USD', { showCents: false })}
+                    </td>
+                    <td className="px-3 py-1.5 text-right">
+                      {privacyMode ? '$•••,•••' : formatMinorMoney(pt.nominal_net_worth_minor, 'USD', { showCents: false })}
+                    </td>
+                    <td className="px-3 py-1.5">
+                      {pt.milestones_hit.map((m) => m.title).join(', ')}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div
+            role="img"
+            aria-label={privacyMode ? 'Net worth projection chart (hidden)' : 'Net worth projection chart'}
+            className="h-[280px] w-full"
+          >
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={points} margin={{ top: 16, right: 16, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="projGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="var(--fin-gain)" stopOpacity={0.18} />
+                    <stop offset="100%" stopColor="var(--fin-gain)" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
+                <XAxis dataKey="year" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
+                <YAxis
+                  orientation="right"
+                  width={60}
+                  tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                  tickFormatter={(v: number) => (privacyMode ? '$•••' : formatMinorCompact(v))}
+                />
+                <Tooltip
+                  content={({ active, payload }) => {
+                    if (!active || !payload?.length) return null;
+                    const pt = payload[0]?.payload as ForecastPoint | undefined;
+                    if (!pt) return null;
+                    return (
+                      <div
+                        className="rounded-xl border p-3 text-xs space-y-1"
+                        style={{
+                          backgroundColor: 'var(--bg-surface-elevated)',
+                          borderColor: 'var(--border-strong)',
+                          boxShadow: 'var(--shadow-popover)',
+                        }}
+                      >
+                        <div className="font-semibold">{pt.year}</div>
+                        <div className="tabular-nums">
+                          {realMode ? 'Real: ' : 'Nominal: '}
+                          {privacyMode
+                            ? '$•••,•••'
+                            : formatMinorMoney(pt[dataKey], 'USD', { showCents: false })}
+                        </div>
+                        {pt.partner_ages.length > 0 && (
+                          <div style={{ color: 'var(--text-muted)' }}>
+                            {[...pt.partner_ages, ...pt.dependent_ages]
+                              .map((p) => `${p.name}: ${p.age ?? '—'}`)
+                              .join(' · ')}
+                          </div>
+                        )}
+                        {pt.milestones_hit.map((m) => (
+                          <div key={m.id} style={{ color: m.funded ? 'var(--fin-gain)' : 'var(--status-stale)' }}>
+                            ★ {m.title} ({m.funded ? 'Funded' : 'Gap'})
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  }}
+                />
+                {[...milestoneYears.entries()].map(([yr, titles]) => (
+                  <ReferenceLine
+                    key={yr}
+                    x={yr}
+                    stroke="var(--scope-household)"
+                    strokeDasharray="3 3"
+                    label={{
+                      value: titles[0] ?? String(yr),
+                      position: 'top',
+                      fill: 'var(--scope-household)',
+                      fontSize: 10,
+                    }}
+                  />
+                ))}
+                <Area
+                  type="monotone"
+                  dataKey={dataKey}
+                  stroke="var(--fin-gain)"
+                  strokeWidth={2}
+                  fill="url(#projGrad)"
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </section>
+
+      {/* Milestones & Assumptions */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <section
+          className="rounded-[14px] border p-5 space-y-4"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex items-center gap-2">
+            <Flag className="h-4 w-4" style={{ color: 'var(--scope-household)' }} />
+            <h3 className="text-sm font-semibold">Life Milestones</h3>
+          </div>
+
+          <form onSubmit={handleAddMilestone} className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-2">
+              <TextInput
+                compact
+                required
+                placeholder="Title (e.g. Retirement)"
+                value={mTitle}
+                onChange={(e) => setMTitle(e.target.value)}
+              />
+              <NumberInput
+                compact
+                required
+                placeholder="Year (2045)"
+                value={mYear}
+                onChange={(e) => setMYear(e.target.value)}
+              />
+              <Select
+                compact
+                value={mCategory}
+                onChange={(e) => setMCategory(e.target.value)}
+              >
+                <option value="retirement">Retirement</option>
+                <option value="college_529">College 529</option>
+                <option value="home">Home Purchase</option>
+                <option value="sabbatical">Sabbatical</option>
+                <option value="custom">Custom</option>
+              </Select>
+              <TextInput
+                compact
+                placeholder="Person (e.g. Maya)"
+                value={mPerson}
+                onChange={(e) => setMPerson(e.target.value)}
+              />
+              <CurrencyInput
+                compact
+                placeholder="Target Net Worth"
+                value={mTarget}
+                onValueChange={setMTarget}
+              />
+              <CurrencyInput
+                compact
+                placeholder="One-Time Impact"
+                value={mImpact}
+                onValueChange={setMImpact}
+              />
+            </div>
+            <div className="flex justify-end">
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                loading={addMilestone.isPending}
+                data-testid="add-milestone-btn"
+              >
+                Add Milestone
+              </Button>
+            </div>
+          </form>
+
+          <div className="space-y-2">
+            {(forecast?.milestones_summary && forecast.milestones_summary.length > 0
+              ? forecast.milestones_summary
+              : (milestonesQuery.data?.milestones ?? []).map((m) => ({
+                  ...m,
+                  progress_bps: 0,
+                  years_remaining: Math.max(0, m.target_year - (forecast?.base_year ?? 2026)),
+                  projected_hit_year: null as number | null,
+                  years_ahead_or_behind: null as number | null,
+                  extra_monthly_needed_minor: 0,
+                  funded: false,
+                  gap_minor: 0,
+                }))
+            ).map((m) => {
+              const catIcon =
+                m.category === 'retirement'
+                  ? '🏖️'
+                  : m.category === 'college_529'
+                    ? '🎓'
+                    : m.category === 'home'
+                      ? '🏡'
+                      : m.category === 'sabbatical'
+                        ? '✈️'
+                        : '🎯';
+              const pct = Math.min(100, Math.round(m.progress_bps / 100));
+              return (
+                <div
+                  key={m.id}
+                  data-testid={`milestone-card-${m.id}`}
+                  className="rounded-xl border p-3 space-y-2 text-xs"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <span>{catIcon}</span>
+                      <span>
+                        {m.target_year} · {m.title}
+                        {m.linked_person_name ? ` (${m.linked_person_name})` : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {m.years_ahead_or_behind !== null && (
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                          style={{
+                            backgroundColor:
+                              m.years_ahead_or_behind >= 0
+                                ? 'var(--status-fresh-bg)'
+                                : 'var(--status-stale-bg)',
+                            color:
+                              m.years_ahead_or_behind >= 0
+                                ? 'var(--status-fresh)'
+                                : 'var(--status-stale)',
+                          }}
+                        >
+                          {m.years_ahead_or_behind >= 0
+                            ? `${m.years_ahead_or_behind} yr(s) ahead`
+                            : `${Math.abs(m.years_ahead_or_behind)} yr(s) behind`}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingMilestoneId(m.id);
+                          setEditMTitle(m.title);
+                          setEditMYear(String(m.target_year));
+                          setEditMCategory(m.category);
+                          setEditMTarget(
+                            formatCurrencyInputDisplay(formatMinorToInputString(m.target_amount_minor)),
+                          );
+                          setEditMPerson(m.linked_person_name ?? '');
+                        }}
+                        aria-label={`Edit ${m.title}`}
+                        data-testid={`edit-milestone-${m.id}`}
+                        className="p-1 cursor-pointer"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteMilestone.mutate(m.id)}
+                        aria-label={`Delete ${m.title}`}
+                        className="p-1 cursor-pointer"
+                        style={{ color: 'var(--status-error)' }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  {editingMilestoneId === m.id && (
+                    <div
+                      className="rounded-lg border p-2.5 space-y-2"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-surface-subtle)',
+                      }}
+                    >
+                      <div className="grid grid-cols-2 gap-2">
+                        <TextInput
+                          compact
+                          value={editMTitle}
+                          onChange={(e) => setEditMTitle(e.target.value)}
+                          placeholder="Title"
+                        />
+                        <NumberInput
+                          compact
+                          value={editMYear}
+                          onChange={(e) => setEditMYear(e.target.value)}
+                          placeholder="Year"
+                        />
+                        <Select
+                          compact
+                          value={editMCategory}
+                          onChange={(e) => setEditMCategory(e.target.value)}
+                        >
+                          <option value="retirement">Retirement</option>
+                          <option value="college_529">College 529</option>
+                          <option value="home">Home Purchase</option>
+                          <option value="sabbatical">Sabbatical</option>
+                          <option value="custom">Custom</option>
+                        </Select>
+                        <CurrencyInput
+                          compact
+                          value={editMTarget}
+                          onValueChange={setEditMTarget}
+                          placeholder="Target Amount"
+                        />
+                        <TextInput
+                          compact
+                          value={editMPerson}
+                          onChange={(e) => setEditMPerson(e.target.value)}
+                          placeholder="Person (optional)"
+                        />
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setEditingMilestoneId(null)}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          loading={updateMilestone.isPending}
+                          data-testid="save-edit-milestone-btn"
+                          onClick={() =>
+                            updateMilestone.mutate({
+                              id: m.id,
+                              body: {
+                                title: editMTitle.trim(),
+                                target_year: Number(editMYear),
+                                category: editMCategory,
+                                target_amount_minor:
+                                  parseAmountToMinor(editMTarget || '0', 'USD') ?? 0,
+                                linked_person_name: editMPerson.trim() || null,
+                              },
+                            })
+                          }
+                        >
+                          Save
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                  <div
+                    className="h-1.5 w-full rounded-full overflow-hidden"
+                    style={{ backgroundColor: 'var(--bg-surface-subtle)' }}
+                  >
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${pct}%`,
+                        backgroundColor: m.funded ? 'var(--fin-gain)' : 'var(--brand-primary)',
+                      }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-2" style={{ color: 'var(--text-muted)' }}>
+                    <span>
+                      Target:{' '}
+                      <SensitiveValue kind="money" amountMinor={m.target_amount_minor} showCents={false} />{' '}
+                      ({formatBpsPercent(m.progress_bps)} funded)
+                    </span>
+                    {m.projected_hit_year && <span>Projected hit: {m.projected_hit_year}</span>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section
+          className="rounded-[14px] border p-5 space-y-4"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+        >
+          <button
+            type="button"
+            onClick={() => setDetailedOpen((v) => !v)}
+            className="w-full flex items-center justify-between text-sm font-semibold cursor-pointer"
+          >
+            <span>Detailed Per-Account Tweaking (Optional Override)</span>
+            <ChevronDown
+              className={`h-4 w-4 transition-transform ${detailedOpen ? 'rotate-180' : ''}`}
+            />
+          </button>
+          {detailedOpen && (
+          <form onSubmit={handleSaveAssumptions} className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Horizon (Years)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={horizonYears}
+                  onChange={(e) => setHorizonYears(e.target.value)}
+                  className={inputCls}
+                  style={{ borderColor: 'var(--border-strong)' }}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Inflation (%/yr)</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={inflationPct}
+                  onChange={(e) => setInflationPct(e.target.value)}
+                  className={inputCls}
+                  style={{ borderColor: 'var(--border-strong)' }}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2 max-h-48 overflow-auto">
+              {(assumptionsQuery.data?.account_assumptions ?? []).map((acc) => {
+                const ed = accountEdits[acc.account_id] ?? {
+                  returnPct: (acc.expected_annual_return_bps / 100).toFixed(2),
+                  monthlyContrib: String(Math.round(acc.monthly_contribution_minor / 100)),
+                };
+                return (
+                  <div key={acc.account_id} className="grid grid-cols-12 gap-2 items-center text-xs">
+                    <span className="col-span-6 truncate font-medium">{acc.account_name}</span>
+                    <input
+                      type="text"
+                      aria-label={`${acc.account_name} return %`}
+                      value={ed.returnPct}
+                      onChange={(e) =>
+                        setAccountEdits((prev) => ({
+                          ...prev,
+                          [acc.account_id]: { ...ed, returnPct: e.target.value },
+                        }))
+                      }
+                      className="col-span-3 rounded border px-2 py-1 text-right tabular-nums text-slate-900 dark:text-slate-100"
+                      style={{ borderColor: 'var(--border-strong)' }}
+                    />
+                    <input
+                      type="text"
+                      aria-label={`${acc.account_name} monthly contribution`}
+                      value={ed.monthlyContrib}
+                      onChange={(e) =>
+                        setAccountEdits((prev) => ({
+                          ...prev,
+                          [acc.account_id]: { ...ed, monthlyContrib: e.target.value },
+                        }))
+                      }
+                      className="col-span-3 rounded border px-2 py-1 text-right tabular-nums text-slate-900 dark:text-slate-100"
+                      style={{ borderColor: 'var(--border-strong)' }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                className="rounded-lg px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                style={{ backgroundColor: 'var(--brand-primary)' }}
+              >
+                Update Forecast
+              </button>
+            </div>
+          </form>
+          )}
+        </section>
+      </div>
+        </>
+      )}
+    </div>
+  );
+}
