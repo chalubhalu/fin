@@ -2,6 +2,15 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.2.1] - 2026-11-29
+
+### Fixed
+- **Mobile Web Top-Bar Cut-Off Fix, Mobile "More" Sheet & Clean Default Overview Hero (`frontend/src/components/layout/AppShell.tsx`, `frontend/src/features/overview/OverviewPage.tsx`)**:
+  - Updated mobile sticky header to icon-only `<FinBrandMark size="sm" showWordmark={false} />`, concise `< sm` route title, and compact icon-only action cluster (`Search`, `Privacy`, `+`, `Lock`) eliminating 360px–430px clipping.
+  - Updated mobile bottom nav to `Overview | Accounts | Portfolio | Cashflow | More` (`mobile-more-btn`) opening `mobile-more-sheet` with 1-tap Taxes, Plan, Vault, Checklist (badge), Household, Settings, and Light/Dark Theme toggle.
+  - Reordered Overview Net Worth Hero card with `NET WORTH [scope]` header + mobile `Options` toggle (`nw-mobile-controls-toggle` / `nw-chart-controls-drawer`), Hero `$` figure + badges immediately below header, `NetWorthChart` front and center, full-width `Today..ALL` bar below chart, and `Assets / Liabilities` + untracked strip.
+- **Tests (`frontend/src/components/layout/__tests__/AppShell.test.tsx`, `frontend/src/features/overview/__tests__/OverviewCustomize.test.tsx`)**: Extended Vitest coverage for mobile top-bar, More sheet, and Overview hero/controls drawer.
+
 ## [3.2.0] - 2026-11-29
 
 ### Added

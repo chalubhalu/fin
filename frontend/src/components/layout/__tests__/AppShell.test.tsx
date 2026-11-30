@@ -89,8 +89,8 @@ describe('v2.25.1 Fin - Personal Wealth Brand Lockup & AppShell', () => {
     expect(desktopLockup).toHaveTextContent('Personal Wealth');
 
     const mobileLockup = screen.getByTestId('fin-brand-lockup-mobile');
-    expect(mobileLockup).toHaveTextContent('Fin');
-    expect(mobileLockup).toHaveTextContent('Personal Wealth');
+    expect(mobileLockup.querySelector('img')).not.toBeNull();
+    expect(mobileLockup).not.toHaveTextContent('Personal Wealth');
 
     // Collapsing the sidebar keeps the icon while hiding the sidebar wordmark
     fireEvent.click(screen.getByLabelText('Collapse sidebar'));
@@ -169,6 +169,23 @@ describe('v2.25.1 Fin - Personal Wealth Brand Lockup & AppShell', () => {
 
       // Checklist badge reflects pending count
       expect(await screen.findByTestId('sidebar-checklist-badge')).toHaveTextContent('3');
+      expect(screen.getByTestId('mobile-more-badge')).toHaveTextContent('3');
+
+      // Mobile More sheet opens and provides Taxes, Plan, Vault, Checklist, Household, Settings & theme toggle
+      fireEvent.click(screen.getByTestId('mobile-more-btn'));
+      const moreSheet = await screen.findByTestId('mobile-more-sheet');
+      for (const id of ['tax', 'forecast', 'documents', 'checklist', 'household', 'settings']) {
+        expect(screen.getByTestId(`mobile-more-nav-${id}`)).toBeInTheDocument();
+      }
+      expect(moreSheet).toHaveTextContent('Household (Alex Chen)');
+
+      const prevTheme = useUiStore.getState().theme;
+      fireEvent.click(screen.getByTestId('mobile-more-theme-toggle'));
+      expect(useUiStore.getState().theme).toBe(prevTheme === 'light' ? 'dark' : 'light');
+
+      fireEvent.click(screen.getByTestId('mobile-more-nav-tax'));
+      expect(onNavigate).toHaveBeenCalledWith('tax');
+      expect(screen.queryByTestId('mobile-more-sheet')).toBeNull();
 
       // Command palette trigger opens palette
       fireEvent.click(screen.getByTestId('command-palette-trigger'));

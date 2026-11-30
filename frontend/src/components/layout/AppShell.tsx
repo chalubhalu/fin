@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   Lock,
   Moon,
+  MoreHorizontal,
   PieChart,
   Plus,
   Search,
@@ -19,6 +20,7 @@ import {
   TrendingUp,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { apiRequest } from '../../lib/api-client';
@@ -119,6 +121,7 @@ export function AppShell({
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -131,11 +134,13 @@ export function AppShell({
       if (!inInput && (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
+      } else if (e.key === 'Escape' && moreOpen) {
+        setMoreOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [moreOpen]);
 
   const meQuery = useQuery({
     queryKey: ['auth', 'me'],
@@ -159,18 +164,28 @@ export function AppShell({
     0;
 
   const activeWorkspace = resolveWorkspaceRoute(activeRoute);
+  const mobileTitle =
+    activeRoute === 'overview' ? 'Overview' : (ROUTE_TITLES[activeRoute] ?? 'Overview');
   const pageTitle =
     activeRoute === 'overview'
       ? `Welcome ${activeUser.display_name}`
       : ROUTE_TITLES[activeRoute] ?? 'Overview';
 
   const mobileTabs = [
-    PRIMARY_WORKSPACES[0]!,
-    PRIMARY_WORKSPACES[1]!,
-    PRIMARY_WORKSPACES[3]!,
-    PRIMARY_WORKSPACES[5]!,
-    PRIMARY_WORKSPACES[7]!,
+    PRIMARY_WORKSPACES[0]!, // Overview
+    PRIMARY_WORKSPACES[1]!, // Accounts
+    PRIMARY_WORKSPACES[2]!, // Portfolio
+    PRIMARY_WORKSPACES[3]!, // Cashflow
   ];
+  const mobileMoreItems: { id: NavRoute; label: string; sublabel?: string; icon: typeof Users }[] = [
+    PRIMARY_WORKSPACES[4]!, // Taxes
+    PRIMARY_WORKSPACES[5]!, // Plan
+    PRIMARY_WORKSPACES[6]!, // Vault
+    PRIMARY_WORKSPACES[7]!, // Checklist
+    { id: 'household', label: 'Household', sublabel: activeUser.display_name, icon: Users },
+    FOOTER_NAV[1]!, // Settings
+  ];
+  const isMoreRouteActive = mobileMoreItems.some((item) => item.id === activeWorkspace);
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row">
@@ -304,13 +319,13 @@ export function AppShell({
       <div className="flex-1 flex flex-col min-w-0 pb-16 md:pb-0">
         {/* Sticky 56px Top Command Bar */}
         <header
-          className="sticky top-0 z-20 h-14 border-b px-4 md:px-6 flex items-center justify-between gap-3"
+          className="sticky top-0 z-20 h-14 border-b px-3 sm:px-4 md:px-6 flex items-center justify-between gap-2 sm:gap-3"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
           }}
         >
-          <div className="flex items-center gap-2.5 md:gap-3 min-w-0">
+          <div className="flex items-center gap-2 md:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => onNavigate('overview')}
@@ -318,22 +333,25 @@ export function AppShell({
               data-testid="mobile-brand-home-btn"
               className="md:hidden shrink-0 cursor-pointer hover:opacity-85"
             >
-              <FinBrandMark size="sm" compact testId="fin-brand-lockup-mobile" />
+              <FinBrandMark size="sm" showWordmark={false} testId="fin-brand-lockup-mobile" />
             </button>
-            <h1 className="text-lg font-semibold tracking-tight truncate">{pageTitle}</h1>
+            <h1 className="text-base sm:text-lg font-semibold tracking-tight truncate">
+              <span className="sm:hidden">{mobileTitle}</span>
+              <span className="hidden sm:inline">{pageTitle}</span>
+            </h1>
             <div className="hidden sm:block">
               <ScopeSwitcher />
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               data-testid="command-palette-trigger"
               onClick={() => setPaletteOpen(true)}
               title="Search & Quick Jump (⌘K)"
               aria-label="Open command palette"
-              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-lg border p-1.5 sm:px-2.5 sm:py-1 text-xs font-medium cursor-pointer transition-colors"
               style={{
                 borderColor: 'var(--border-subtle)',
                 backgroundColor: 'var(--bg-surface-subtle)',
@@ -341,8 +359,8 @@ export function AppShell({
               }}
             >
               <Search className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Jump</span>
-              <kbd className="text-[10px] font-mono-ticker opacity-80">⌘K</kbd>
+              <span className="hidden sm:inline">Jump</span>
+              <kbd className="hidden sm:inline text-[10px] font-mono-ticker opacity-80">⌘K</kbd>
             </button>
 
             <button
@@ -350,7 +368,7 @@ export function AppShell({
               data-testid="topbar-checklist-badge"
               onClick={() => onNavigate('checklist')}
               title="Open Per-Profile Financial Checklist"
-              className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors"
               style={
                 pendingTodoCount > 0
                   ? {
@@ -387,7 +405,7 @@ export function AppShell({
               onClick={togglePrivacyMode}
               title="Toggle Privacy Mode (Shift+P)"
               aria-label={privacyMode ? 'Disable privacy mode' : 'Enable privacy mode'}
-              className="p-2 rounded-lg border cursor-pointer transition-colors"
+              className="p-1.5 sm:p-2 rounded-lg border cursor-pointer transition-colors"
               style={{
                 borderColor: 'var(--border-subtle)',
                 backgroundColor: privacyMode ? 'var(--brand-subtle)' : 'transparent',
@@ -403,7 +421,7 @@ export function AppShell({
               onClick={toggleTheme}
               title="Toggle Light/Dark theme"
               aria-label="Toggle theme"
-              className="p-2 rounded-lg border cursor-pointer transition-colors"
+              className="hidden sm:inline-flex p-2 rounded-lg border cursor-pointer transition-colors"
               style={{
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-secondary)',
@@ -416,7 +434,8 @@ export function AppShell({
               type="button"
               data-testid="quick-add-btn"
               onClick={onOpenQuickAdd}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white cursor-pointer transition-colors"
+              aria-label="Add Account"
+              className="inline-flex items-center gap-1.5 rounded-lg p-1.5 sm:px-3 sm:py-1.5 text-xs font-medium text-white cursor-pointer transition-colors"
               style={{ backgroundColor: 'var(--brand-primary)' }}
             >
               <span className="hidden sm:inline">Account</span>
@@ -428,7 +447,7 @@ export function AppShell({
               onClick={() => onNavigate('household')}
               title={`${activeUser.display_name} — Household Profile`}
               aria-label="Open Household Profile"
-              className="rounded-full cursor-pointer"
+              className="hidden sm:inline-flex rounded-full cursor-pointer"
             >
               <MemberAvatar
                 displayName={activeUser.display_name}
@@ -444,7 +463,7 @@ export function AppShell({
               onClick={onLockVault}
               title="Lock Vault (Cmd/Ctrl+Shift+L)"
               aria-label="Lock Vault"
-              className="p-2 rounded-lg border cursor-pointer transition-colors"
+              className="p-1.5 sm:p-2 rounded-lg border cursor-pointer transition-colors"
               style={{
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-secondary)',
@@ -488,7 +507,10 @@ export function AppShell({
             <button
               key={item.id}
               type="button"
-              onClick={() => onNavigate(item.id)}
+              onClick={() => {
+                setMoreOpen(false);
+                onNavigate(item.id);
+              }}
               className="flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer"
               style={{ color: active ? 'var(--brand-primary)' : 'var(--text-muted)' }}
             >
@@ -497,7 +519,125 @@ export function AppShell({
             </button>
           );
         })}
+        <button
+          type="button"
+          data-testid="mobile-more-btn"
+          aria-expanded={moreOpen}
+          onClick={() => setMoreOpen((v) => !v)}
+          className="relative flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer"
+          style={{ color: moreOpen || isMoreRouteActive ? 'var(--brand-primary)' : 'var(--text-muted)' }}
+        >
+          <span className="relative inline-flex">
+            <MoreHorizontal className="h-5 w-5" />
+            {pendingTodoCount > 0 && (
+              <span
+                data-testid="mobile-more-badge"
+                className="absolute -top-1 -right-2.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold text-white flex items-center justify-center tabular-nums"
+                style={{ backgroundColor: 'var(--brand-primary)' }}
+              >
+                {pendingTodoCount}
+              </span>
+            )}
+          </span>
+          <span>More</span>
+        </button>
       </nav>
+
+      {/* Mobile "More" Bottom Sheet Drawer */}
+      {moreOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-40 flex items-end bg-black/45"
+          onClick={() => setMoreOpen(false)}
+        >
+          <div
+            data-testid="mobile-more-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="More workspaces"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full rounded-t-2xl border-t p-4 pb-6 space-y-4"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              boxShadow: 'var(--shadow-popover)',
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold">Workspaces &amp; Utilities</span>
+              <button
+                type="button"
+                aria-label="Close more menu"
+                onClick={() => setMoreOpen(false)}
+                className="p-1.5 rounded-lg cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {mobileMoreItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeWorkspace === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`mobile-more-nav-${item.id}`}
+                    onClick={() => {
+                      onNavigate(item.id);
+                      setMoreOpen(false);
+                    }}
+                    className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-medium cursor-pointer"
+                    style={{
+                      borderColor: active ? 'var(--brand-primary)' : 'var(--border-subtle)',
+                      backgroundColor: active ? 'var(--brand-subtle)' : 'var(--bg-surface-subtle)',
+                      color: active ? 'var(--brand-primary)' : 'var(--text-primary)',
+                    }}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span className="truncate">
+                        {item.label}
+                        {item.sublabel ? ` (${item.sublabel})` : ''}
+                      </span>
+                    </span>
+                    {item.id === 'checklist' && pendingTodoCount > 0 && (
+                      <span
+                        className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums"
+                        style={{
+                          backgroundColor: 'var(--brand-primary)',
+                          color: '#ffffff',
+                        }}
+                      >
+                        {pendingTodoCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              data-testid="mobile-more-theme-toggle"
+              onClick={toggleTheme}
+              className="w-full flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-medium cursor-pointer"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-surface-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <span className="flex items-center gap-2">
+                {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+                <span>Appearance: {theme === 'light' ? 'Light Mode' : 'Dark Mode'}</span>
+              </span>
+              <span style={{ color: 'var(--brand-primary)' }}>Switch</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       <CommandPalette
         open={paletteOpen}

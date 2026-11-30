@@ -192,6 +192,23 @@ describe('v3.1.0 Overview Dashboard Customize Mode', () => {
       const rawPrefs = localStorage.getItem('fin-ui-prefs') ?? '';
       expect(rawPrefs).toContain('dashboardOrder');
       expect(rawPrefs).not.toContain('40000000');
+
+      // v3.2.1 Clean Hero + Range bar below chart + collapsible mobile chart options drawer
+      expect(await screen.findByTestId('hero-net-worth')).toBeInTheDocument();
+      const rangeBar = screen.getByTestId('net-worth-range-selector');
+      for (const lbl of ['Today', '1W', '1M', '3M', '1Y', '5Y', 'ALL']) {
+        expect(rangeBar).toHaveTextContent(lbl);
+      }
+      const toggleBtn = screen.getByTestId('nw-mobile-controls-toggle');
+      const drawer = screen.getByTestId('nw-chart-controls-drawer');
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+      expect(drawer.className).toContain('hidden md:flex');
+
+      fireEvent.click(toggleBtn);
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+      expect(drawer.className).toContain('flex');
+      fireEvent.click(toggleBtn);
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
     } finally {
       qc.clear();
     }

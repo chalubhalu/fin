@@ -82,6 +82,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
   const resetDashboardLayout = useUiStore((s) => s.resetDashboardLayout);
   const queryClient = useQueryClient();
   const [customizeMode, setCustomizeMode] = useState(false);
+  const [mobileChartControlsOpen, setMobileChartControlsOpen] = useState(false);
   const [draggingWidget, setDraggingWidget] = useState<DashboardWidgetId | null>(null);
   const [dragOverWidget, setDragOverWidget] = useState<DashboardWidgetId | null>(null);
   const [range, setRange] = useState<(typeof RANGES)[number]>('1Y');
@@ -583,8 +584,8 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
         </div>
       )}
 
-      {/* Dashboard Customization Header Bar (v3.1.0) */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Dashboard Customization Header Bar (v3.1.0 / v3.2.1 compact mobile) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 -mb-2">
         <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
           {customizeMode
             ? `Customizing layout · ${visibleWidgets.length} visible, ${hiddenWidgets.length} hidden`
@@ -596,7 +597,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
               type="button"
               data-testid="reset-dashboard-layout-btn"
               onClick={resetDashboardLayout}
-              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer"
               style={{
                 borderColor: 'var(--border-subtle)',
                 backgroundColor: 'var(--bg-surface)',
@@ -612,7 +613,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
             data-testid="customize-dashboard-btn"
             aria-pressed={customizeMode}
             onClick={() => setCustomizeMode((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer"
             style={{
               borderColor: customizeMode ? 'var(--brand-primary)' : 'var(--border-subtle)',
               backgroundColor: customizeMode ? 'var(--brand-subtle)' : 'var(--bg-surface)',
@@ -634,25 +635,25 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
           if (widgetId === 'net_worth') {
             content = (
               <section
-                className="rounded-[14px] border p-5 space-y-4"
+                className="rounded-[14px] border p-4 sm:p-5 space-y-3 sm:space-y-4"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--border-subtle)',
                   boxShadow: 'var(--shadow-card)',
                 }}
               >
-            <div className="space-y-2">
-              {/* Row 1: Top bar */}
+            <div className="space-y-2.5">
+              {/* Row 1: Compact Header Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-h-[28px]">
+                <div className="flex items-center gap-2 min-w-0 min-h-[28px]">
                   <span
-                    className="text-[11px] font-semibold uppercase tracking-wider"
+                    className="text-[11px] font-semibold uppercase tracking-wider shrink-0"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     Net Worth
                   </span>
                   <span
-                    className="rounded-full px-2 py-0.5 text-[11px] font-medium capitalize"
+                    className="rounded-full px-2 py-0.5 text-[11px] font-medium capitalize shrink-0"
                     style={{
                       backgroundColor: 'var(--scope-household-bg)',
                       color: 'var(--scope-household)',
@@ -661,7 +662,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                     {scope}
                   </span>
                   <span
-                    className={`text-xs tabular-nums ${hoveredPoint ? '' : 'opacity-0 invisible pointer-events-none'}`}
+                    className={`text-xs tabular-nums truncate ${hoveredPoint ? '' : 'opacity-0 invisible pointer-events-none'}`}
                     style={{ color: 'var(--text-muted)' }}
                     aria-hidden={!hoveredPoint}
                   >
@@ -669,7 +670,28 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="nw-mobile-controls-toggle"
+                  aria-expanded={mobileChartControlsOpen}
+                  onClick={() => setMobileChartControlsOpen((v) => !v)}
+                  className="md:hidden inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer shrink-0"
+                  style={{
+                    borderColor: mobileChartControlsOpen ? 'var(--brand-primary)' : 'var(--border-subtle)',
+                    backgroundColor: mobileChartControlsOpen ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+                    color: mobileChartControlsOpen ? 'var(--brand-primary)' : 'var(--text-secondary)',
+                  }}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span>Options</span>
+                </button>
+
+                <div
+                  data-testid="nw-chart-controls-drawer"
+                  className={`w-full md:w-auto flex-wrap items-center gap-2 ${
+                    mobileChartControlsOpen ? 'flex pt-1' : 'hidden md:flex'
+                  }`}
+                >
                   <button
                     type="button"
                     data-testid="toggle-live-autorefresh"
@@ -781,36 +803,6 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                   >
                     Assets &amp; Debt
                   </button>
-                  <div
-                    data-testid="net-worth-range-selector"
-                    className="inline-flex rounded-lg p-0.5 border"
-                    style={{
-                      backgroundColor: 'var(--bg-surface-subtle)',
-                      borderColor: 'var(--border-subtle)',
-                    }}
-                  >
-                    {RANGES.map((r) => (
-                      <button
-                        key={r}
-                        type="button"
-                        onClick={() => {
-                          setRange(r);
-                          setHoveredPoint(null);
-                        }}
-                        className="px-2 py-1 text-xs font-medium rounded-md cursor-pointer"
-                        style={
-                          range === r
-                            ? {
-                                backgroundColor: 'var(--bg-surface)',
-                                color: 'var(--text-primary)',
-                              }
-                            : { color: 'var(--text-secondary)' }
-                        }
-                      >
-                        {r === '1D' ? 'Today' : r}
-                      </button>
-                    ))}
-                  </div>
                   <button
                     type="button"
                     onClick={() => onNavigate('forecast')}
@@ -824,8 +816,8 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                 </div>
               </div>
 
-              {/* Row 2: Hero figure + always-mounted badges (zero vertical layout shift) */}
-              <div className="flex items-center flex-wrap gap-3 min-h-[44px]">
+              {/* Row 2: Hero figure + always-mounted badges immediately below Header */}
+              <div className="flex items-center flex-wrap gap-2.5 sm:gap-3 min-h-[44px]">
                 <span className="text-3xl md:text-4xl font-semibold tracking-tight tabular-nums">
                   <SensitiveValue
                     kind="money"
@@ -909,9 +901,54 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                     </span>
                   )}
               </div>
+            </div>
 
-              {/* Row 3: Assets & Liabilities Sub-Row */}
-              <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
+            {/* Row 3: Net Worth Chart front & center */}
+            <NetWorthChart
+              points={nwSeries.data?.points ?? []}
+              projectedPoints={includeProjection ? (nwSeries.data?.projected_points ?? []) : []}
+              range={nwSeries.data?.range ?? range}
+              displayMode={displayMode}
+              showAssetsDebt={showAssetsDebt}
+              onHoverPoint={setHoveredPoint}
+              onSelectPoint={handleSelectNetWorthPoint}
+            />
+
+            {/* Row 4: Full-Width Crisp Timeframe Bar Below Chart */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div
+                data-testid="net-worth-range-selector"
+                className="flex w-full md:w-auto md:inline-flex rounded-lg p-0.5 border"
+                style={{
+                  backgroundColor: 'var(--bg-surface-subtle)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                {RANGES.map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => {
+                      setRange(r);
+                      setHoveredPoint(null);
+                    }}
+                    className="flex-1 md:flex-initial text-center px-2 py-1 text-xs font-medium rounded-md cursor-pointer"
+                    style={
+                      range === r
+                        ? {
+                            backgroundColor: 'var(--bg-surface)',
+                            color: 'var(--text-primary)',
+                          }
+                        : { color: 'var(--text-secondary)' }
+                    }
+                  >
+                    {r === '1D' ? 'Today' : r}
+                  </button>
+                ))}
+              </div>
+
+              {/* Row 5: Compact Assets / Liabilities + Untracked pill */}
+              <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs tabular-nums">
                 <span style={{ color: 'var(--text-secondary)' }}>
                   Assets{' '}
                   <span className="font-semibold tabular-nums" style={{ color: 'var(--fin-gain)' }}>
@@ -966,56 +1003,46 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                   </button>
                 )}
               </div>
-
-              {untrackedExpanded && untrackedAccounts.length > 0 && (
-                <div
-                  data-testid="untracked-portfolios-list"
-                  className="rounded-xl border px-3 py-2 text-xs space-y-1.5"
-                  style={{
-                    borderColor: 'var(--border-subtle)',
-                    backgroundColor: 'var(--bg-surface-subtle)',
-                  }}
-                >
-                  <div className="font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    Constant-Value / Unknown Portfolios (held at last verified balance)
-                  </div>
-                  <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                    {untrackedAccounts.map((acct) => (
-                      <div
-                        key={acct.account_id}
-                        className="py-1 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <span className="font-medium">
-                            {acct.account_name ?? acct.name ?? acct.account_id}
-                          </span>
-                          <span className="ml-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                            {acct.pricing_note ?? acct.reason ?? 'Holdings unknown — assumed constant'}
-                          </span>
-                        </div>
-                        <span className="font-semibold tabular-nums shrink-0">
-                          <SensitiveValue
-                            kind="money"
-                            amountMinor={acct.value_minor ?? acct.current_balance_minor ?? 0}
-                            showCents={false}
-                          />
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
 
-            <NetWorthChart
-              points={nwSeries.data?.points ?? []}
-              projectedPoints={includeProjection ? (nwSeries.data?.projected_points ?? []) : []}
-              range={nwSeries.data?.range ?? range}
-              displayMode={displayMode}
-              showAssetsDebt={showAssetsDebt}
-              onHoverPoint={setHoveredPoint}
-              onSelectPoint={handleSelectNetWorthPoint}
-            />
+            {untrackedExpanded && untrackedAccounts.length > 0 && (
+              <div
+                data-testid="untracked-portfolios-list"
+                className="rounded-xl border px-3 py-2 text-xs space-y-1.5"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-surface-subtle)',
+                }}
+              >
+                <div className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Constant-Value / Unknown Portfolios (held at last verified balance)
+                </div>
+                <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                  {untrackedAccounts.map((acct) => (
+                    <div
+                      key={acct.account_id}
+                      className="py-1 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-medium">
+                          {acct.account_name ?? acct.name ?? acct.account_id}
+                        </span>
+                        <span className="ml-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          {acct.pricing_note ?? acct.reason ?? 'Holdings unknown — assumed constant'}
+                        </span>
+                      </div>
+                      <span className="font-semibold tabular-nums shrink-0">
+                        <SensitiveValue
+                          kind="money"
+                          amountMinor={acct.value_minor ?? acct.current_balance_minor ?? 0}
+                          showCents={false}
+                        />
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {inspectedDate && (
               <div
