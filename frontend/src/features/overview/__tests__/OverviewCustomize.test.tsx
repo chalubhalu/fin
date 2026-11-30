@@ -1,0 +1,178 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { OverviewPage } from '../OverviewPage';
+import { DEFAULT_DASHBOARD_ORDER, useUiStore } from '../../../stores/ui-store';
+
+function mockOverviewApi() {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('/api/v1/net-worth/summary')) {
+      return new Response(
+        JSON.stringify({
+          scope: 'household',
+          currency: 'USD',
+          assets_minor: 50_000_000,
+          liabilities_minor: 10_000_000,
+          net_worth_minor: 40_000_000,
+          delta_30d_minor: 500_000,
+          as_of: '2026-11-29T00:00:00Z',
+          account_count: 3,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/net-worth/realtime')) {
+      return new Response(
+        JSON.stringify({
+          scope: 'household',
+          currency: 'USD',
+          net_worth_minor: 40_000_000,
+          assets_minor: 50_000_000,
+          liabilities_minor: 10_000_000,
+          day_change_minor: 0,
+          live_priced_count: 0,
+          untracked_accounts: [],
+          crash_anomalies: [],
+          accounts: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/net-worth/history')) {
+      return new Response(
+        JSON.stringify({ scope: 'household', range: '1Y', points: [], projected_points: [] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/accounts')) {
+      return new Response(JSON.stringify({ scope: 'household', accounts: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/api/v1/portfolio/summary')) {
+      return new Response(
+        JSON.stringify({
+          scope: 'household',
+          total_value_minor: 0,
+          total_cost_basis_minor: null,
+          unrealized_gain_minor: null,
+          by_asset_class: [],
+          by_account_class: [],
+          allocation_by_asset_type: [],
+          allocation_by_account_type: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/cashflow/summary')) {
+      return new Response(
+        JSON.stringify({
+          month: '2026-11',
+          income_minor: 1_000_000,
+          expense_minor: 600_000,
+          net_cashflow_minor: 400_000,
+          savings_rate_bps: 4000,
+          by_category: [],
+          sankey_nodes: [],
+          sankey_links: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/transactions')) {
+      return new Response(JSON.stringify({ items: [], total: 0 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/api/v1/advisor/recommendations')) {
+      return new Response(
+        JSON.stringify({
+          scope: 'household',
+          generated_at: '2026-11-29T00:00:00Z',
+          disclaimer: 'Test',
+          health_score: 90,
+          health_grade: 'A',
+          recommendations: [],
+          goals: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/api/v1/events/upcoming')) {
+      return new Response(JSON.stringify({ scope: 'household', events: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/api/v1/actions/pending')) {
+      return new Response(JSON.stringify({ scope: 'household', actions: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
+  });
+}
+
+describe('v3.1.0 Overview Dashboard Customize Mode', () => {
+  beforeEach(() => {
+    useUiStore.getState().resetDashboardLayout();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useUiStore.getState().resetDashboardLayout();
+  });
+
+  it('reorders, hides, restores widgets and resets layout with SEC-08 widget IDs only', async () => {
+    mockOverviewApi();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const { container } = render(
+        <QueryClientProvider client={qc}>
+          <OverviewPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      const getRenderedOrder = () =>
+        Array.from(container.querySelectorAll('[data-widget-id]')).map((el) =>
+          el.getAttribute('data-widget-id'),
+        );
+
+      expect(getRenderedOrder()).toEqual([...DEFAULT_DASHBOARD_ORDER]);
+
+      fireEvent.click(screen.getByTestId('customize-dashboard-btn'));
+      expect(screen.getByTestId('hidden-widgets-tray')).toBeInTheDocument();
+
+      // Move cashflow_snapshot up to position 0
+      fireEvent.click(screen.getByTestId('widget-move-up-cashflow_snapshot'));
+      expect(getRenderedOrder()[0]).toBe('cashflow_snapshot');
+      expect(getRenderedOrder()[1]).toBe('net_worth');
+      expect(useUiStore.getState().dashboardOrder[0]).toBe('cashflow_snapshot');
+
+      // Hide portfolio_summary and verify it moves into Hidden Widgets tray
+      fireEvent.click(screen.getByTestId('widget-hide-portfolio_summary'));
+      expect(screen.queryByTestId('dashboard-widget-portfolio_summary')).toBeNull();
+      expect(useUiStore.getState().hiddenDashboardWidgets).toContain('portfolio_summary');
+
+      // Restore portfolio_summary in 1 click
+      fireEvent.click(screen.getByTestId('widget-restore-portfolio_summary'));
+      expect(screen.getByTestId('dashboard-widget-portfolio_summary')).toBeInTheDocument();
+      expect(useUiStore.getState().hiddenDashboardWidgets).not.toContain('portfolio_summary');
+
+      // Reset layout restores default order
+      fireEvent.click(screen.getByTestId('reset-dashboard-layout-btn'));
+      expect(getRenderedOrder()).toEqual([...DEFAULT_DASHBOARD_ORDER]);
+
+      // SEC-08 check: fin-ui-prefs persists only widget IDs, no financial values
+      const rawPrefs = localStorage.getItem('fin-ui-prefs') ?? '';
+      expect(rawPrefs).toContain('dashboardOrder');
+      expect(rawPrefs).not.toContain('40000000');
+    } finally {
+      qc.clear();
+    }
+  });
+});

@@ -6,6 +6,31 @@ import type { ViewScope } from '../types/api';
  * SEC-08: Strictly non-sensitive UI preferences ONLY.
  * Zero tokens, credentials, account numbers, balances, or PII may be stored here.
  */
+export const DEFAULT_DASHBOARD_ORDER = [
+  'net_worth',
+  'cashflow_snapshot',
+  'portfolio_summary',
+  'pending_actions',
+  'tax_readiness',
+  'accounts_overview',
+] as const;
+
+export type DashboardWidgetId = (typeof DEFAULT_DASHBOARD_ORDER)[number];
+
+const KNOWN_DASHBOARD_WIDGETS = new Set<string>(DEFAULT_DASHBOARD_ORDER);
+
+function sanitizeWidgetIds(ids: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of ids) {
+    if (KNOWN_DASHBOARD_WIDGETS.has(id) && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
 interface UiPreferencesState {
   theme: 'light' | 'dark';
   privacyMode: boolean;
@@ -16,6 +41,8 @@ interface UiPreferencesState {
   cashflowFocusSection: 'income' | 'fixed' | 'everyday' | 'sporadic' | null;
   cashflowFocusTab: 'model' | 'flex' | 'bars' | 'sankey' | null;
   focusDocumentId: string | null;
+  dashboardOrder: string[];
+  hiddenDashboardWidgets: string[];
   setTheme: (theme: 'light' | 'dark') => void;
   toggleTheme: () => void;
   setPrivacyMode: (enabled: boolean) => void;
@@ -27,6 +54,9 @@ interface UiPreferencesState {
   setCashflowFocusSection: (section: 'income' | 'fixed' | 'everyday' | 'sporadic' | null) => void;
   setCashflowFocusTab: (tab: 'model' | 'flex' | 'bars' | 'sankey' | null) => void;
   setFocusDocumentId: (docId: string | null) => void;
+  setDashboardOrder: (order: string[]) => void;
+  toggleDashboardWidget: (widgetId: string) => void;
+  resetDashboardLayout: () => void;
 }
 
 export const useUiStore = create<UiPreferencesState>()(
@@ -41,6 +71,8 @@ export const useUiStore = create<UiPreferencesState>()(
       cashflowFocusSection: null,
       cashflowFocusTab: null,
       focusDocumentId: null,
+      dashboardOrder: [...DEFAULT_DASHBOARD_ORDER],
+      hiddenDashboardWidgets: [],
       setTheme: (theme) => set({ theme }),
       toggleTheme: () => set((s) => ({ theme: s.theme === 'light' ? 'dark' : 'light' })),
       setPrivacyMode: (privacyMode) => set({ privacyMode }),
@@ -52,6 +84,28 @@ export const useUiStore = create<UiPreferencesState>()(
       setCashflowFocusSection: (cashflowFocusSection) => set({ cashflowFocusSection }),
       setCashflowFocusTab: (cashflowFocusTab) => set({ cashflowFocusTab }),
       setFocusDocumentId: (focusDocumentId) => set({ focusDocumentId }),
+      setDashboardOrder: (order) => {
+        const sanitized = sanitizeWidgetIds(order);
+        for (const id of DEFAULT_DASHBOARD_ORDER) {
+          if (!sanitized.includes(id)) sanitized.push(id);
+        }
+        set({ dashboardOrder: sanitized });
+      },
+      toggleDashboardWidget: (widgetId) =>
+        set((s) => {
+          if (!KNOWN_DASHBOARD_WIDGETS.has(widgetId)) return s;
+          const isHidden = s.hiddenDashboardWidgets.includes(widgetId);
+          return {
+            hiddenDashboardWidgets: isHidden
+              ? s.hiddenDashboardWidgets.filter((id) => id !== widgetId)
+              : [...s.hiddenDashboardWidgets, widgetId],
+          };
+        }),
+      resetDashboardLayout: () =>
+        set({
+          dashboardOrder: [...DEFAULT_DASHBOARD_ORDER],
+          hiddenDashboardWidgets: [],
+        }),
     }),
     {
       name: 'fin-ui-prefs',
@@ -61,6 +115,8 @@ export const useUiStore = create<UiPreferencesState>()(
         strictPrivacyCharts: state.strictPrivacyCharts,
         sidebarCollapsed: state.sidebarCollapsed,
         idleTimeoutMinutes: state.idleTimeoutMinutes,
+        dashboardOrder: sanitizeWidgetIds(state.dashboardOrder),
+        hiddenDashboardWidgets: sanitizeWidgetIds(state.hiddenDashboardWidgets),
       }),
     },
   ),

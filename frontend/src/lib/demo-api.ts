@@ -8,6 +8,8 @@ import type {
   CashflowAuditResponse,
   CashflowModelResponse,
   CashflowSummary,
+  CategorizationRuleDTO,
+  CategoryDTO,
   ChecklistItem,
   ChecklistResponse,
   ConnectionDTO,
@@ -30,6 +32,8 @@ import type {
   PortfolioQuantAnalytics,
   PortfolioSummary,
   PrivacyEgressResponse,
+  RulePreviewResponse,
+  RulePreviewSample,
   MonteCarloResponse,
   SchedulerStatusResponse,
   TaxEstimateResponse,
@@ -1160,6 +1164,57 @@ const DEMO_DOCUMENTS: VaultDocumentDTO[] = [
   },
 ];
 
+let demoCategories: CategoryDTO[] = [
+  { id: 'cat-salary', name: 'Salary & Payroll', group_type: 'income', color: '#10B981' },
+  { id: 'cat-dividends', name: 'Dividends & Interest', group_type: 'income', color: '#3B82F6' },
+  { id: 'cat-housing', name: 'Housing & Mortgage', group_type: 'expense', color: '#F59E0B' },
+  { id: 'cat-childcare', name: 'Childcare & Education', group_type: 'expense', color: '#F97316' },
+  { id: 'cat-groceries', name: 'Groceries & Dining', group_type: 'expense', color: '#EF4444' },
+  { id: 'cat-utilities', name: 'Utilities & Auto', group_type: 'expense', color: '#64748B' },
+  { id: 'cat-invest', name: 'Investment Transfer', group_type: 'transfer', color: '#6366F1' },
+];
+
+let demoRules: CategorizationRuleDTO[] = [
+  {
+    id: 'demo-rule-1',
+    name: "Trader Joe's -> Groceries",
+    priority: 10,
+    match_field: 'merchant',
+    match_operator: 'contains',
+    match_value: 'TRADER JOE',
+    account_id: null,
+    match_field_2: null,
+    match_operator_2: null,
+    match_value_2: null,
+    match_combinator: 'AND',
+    amount_direction: 'outflow',
+    assign_category_id: 'cat-groceries',
+    assign_merchant_name: "Trader Joe's",
+    mark_as_transfer: false,
+    is_active: true,
+    stop_processing: true,
+  },
+  {
+    id: 'demo-rule-2',
+    name: 'PG&E -> Utilities',
+    priority: 20,
+    match_field: 'any',
+    match_operator: 'contains',
+    match_value: 'PG&E',
+    account_id: null,
+    match_field_2: null,
+    match_operator_2: null,
+    match_value_2: null,
+    match_combinator: 'AND',
+    amount_direction: 'outflow',
+    assign_category_id: 'cat-utilities',
+    assign_merchant_name: 'PG&E Utilities',
+    mark_as_transfer: false,
+    is_active: true,
+    stop_processing: true,
+  },
+];
+
 let demoTransactions: TransactionDTO[] = [
   {
     id: 'demo-tx-1',
@@ -1180,6 +1235,8 @@ let demoTransactions: TransactionDTO[] = [
     is_excluded_from_cashflow: false,
     is_reviewed: true,
     notes: null,
+    parent_transaction_id: null,
+    tags: ['payroll'],
   },
   {
     id: 'demo-tx-2',
@@ -1200,6 +1257,8 @@ let demoTransactions: TransactionDTO[] = [
     is_excluded_from_cashflow: false,
     is_reviewed: true,
     notes: null,
+    parent_transaction_id: null,
+    tags: ['payroll'],
   },
   {
     id: 'demo-tx-3',
@@ -1220,6 +1279,8 @@ let demoTransactions: TransactionDTO[] = [
     is_excluded_from_cashflow: false,
     is_reviewed: true,
     notes: null,
+    parent_transaction_id: null,
+    tags: ['recurring'],
   },
   {
     id: 'demo-tx-4',
@@ -1240,6 +1301,8 @@ let demoTransactions: TransactionDTO[] = [
     is_excluded_from_cashflow: true,
     is_reviewed: true,
     notes: null,
+    parent_transaction_id: null,
+    tags: [],
   },
   {
     id: 'demo-tx-5',
@@ -1260,6 +1323,8 @@ let demoTransactions: TransactionDTO[] = [
     is_excluded_from_cashflow: false,
     is_reviewed: true,
     notes: null,
+    parent_transaction_id: null,
+    tags: ['groceries'],
   },
   {
     id: 'demo-tx-6',
@@ -1280,6 +1345,8 @@ let demoTransactions: TransactionDTO[] = [
     is_excluded_from_cashflow: false,
     is_reviewed: true,
     notes: null,
+    parent_transaction_id: null,
+    tags: ['recurring'],
   },
   {
     id: 'demo-tx-7',
@@ -1300,6 +1367,8 @@ let demoTransactions: TransactionDTO[] = [
     is_excluded_from_cashflow: false,
     is_reviewed: true,
     notes: null,
+    parent_transaction_id: null,
+    tags: ['utility'],
   },
   {
     id: 'demo-tx-8',
@@ -1320,8 +1389,60 @@ let demoTransactions: TransactionDTO[] = [
     is_excluded_from_cashflow: false,
     is_reviewed: true,
     notes: null,
+    parent_transaction_id: null,
+    tags: ['dividend'],
   },
 ];
+
+function demoClauseMatches(
+  tx: TransactionDTO,
+  field: string,
+  operator: string,
+  value: string,
+): boolean {
+  const v = value.trim();
+  if (!v) return false;
+  const targets =
+    field === 'merchant'
+      ? [tx.merchant_normalized ?? tx.merchant_raw]
+      : field === 'description'
+        ? [tx.description_raw]
+        : [tx.merchant_normalized ?? tx.merchant_raw, tx.description_raw];
+  return targets.some((t) => {
+    const lowT = t.toLowerCase();
+    const lowV = v.toLowerCase();
+    if (operator === 'equals') return lowT === lowV;
+    if (operator === 'prefix') return lowT.startsWith(lowV);
+    if (operator === 'regex') {
+      try {
+        return new RegExp(v, 'i').test(t);
+      } catch {
+        return false;
+      }
+    }
+    return lowT.includes(lowV);
+  });
+}
+
+function demoRuleMatchesTx(
+  tx: TransactionDTO,
+  rule: Partial<CategorizationRuleDTO>,
+): boolean {
+  if (rule.account_id && tx.account_id !== rule.account_id) return false;
+  if (rule.amount_direction === 'inflow' && tx.amount_minor <= 0) return false;
+  if (rule.amount_direction === 'outflow' && tx.amount_minor >= 0) return false;
+  const first = demoClauseMatches(
+    tx,
+    rule.match_field ?? 'merchant',
+    rule.match_operator ?? 'contains',
+    rule.match_value ?? '',
+  );
+  if (rule.match_value_2 && rule.match_field_2 && rule.match_operator_2) {
+    const second = demoClauseMatches(tx, rule.match_field_2, rule.match_operator_2, rule.match_value_2);
+    return (rule.match_combinator ?? 'AND') === 'OR' ? first || second : first && second;
+  }
+  return first;
+}
 
 function getScopeAccounts(scope: 'household' | 'mine' | 'partner'): AccountDTO[] {
   if (scope === 'mine') {
@@ -2555,35 +2676,341 @@ export async function handleDemoApiRequest(
   if (pathname === '/api/v1/transactions') {
     const limit = Number(params.get('limit') ?? '50') || 50;
     const offset = Number(params.get('offset') ?? '0') || 0;
+    const search = (params.get('search') ?? '').trim().toLowerCase();
+    const accountId = params.get('account_id') ?? '';
+    const categoryId = params.get('category_id') ?? '';
+    const categoryIds = params.get('category_ids') ?? '';
+    const tagFilter = (params.get('tag') ?? '').trim().toLowerCase();
+
+    const visibleAccountIds = new Set(getScopeAccounts(scope).map((a) => a.id));
+    let list = demoTransactions.filter(
+      (t) =>
+        t.status !== 'removed' &&
+        t.status !== 'split_parent' &&
+        visibleAccountIds.has(t.account_id),
+    );
+    if (accountId) list = list.filter((t) => t.account_id === accountId);
+    if (categoryId) list = list.filter((t) => t.category_id === categoryId);
+    if (categoryIds) {
+      const cids = categoryIds.split(',').map((s) => s.trim()).filter(Boolean);
+      const wantUncat = cids.includes('__uncategorized__');
+      list = list.filter(
+        (t) => (wantUncat && !t.category_id) || (t.category_id != null && cids.includes(t.category_id)),
+      );
+    }
+    if (tagFilter) {
+      list = list.filter((t) => (t.tags ?? []).some((tg) => tg.toLowerCase() === tagFilter));
+    }
+    if (search) {
+      list = list.filter(
+        (t) =>
+          (t.merchant_normalized ?? '').toLowerCase().includes(search) ||
+          t.merchant_raw.toLowerCase().includes(search) ||
+          t.description_raw.toLowerCase().includes(search),
+      );
+    }
     return {
-      items: demoTransactions.slice(offset, offset + limit),
-      total: demoTransactions.length,
+      items: list.slice(offset, offset + limit),
+      total: list.length,
     };
+  }
+
+  if (pathname === '/api/v1/transactions/bulk' && method === 'POST') {
+    const body = (options?.body ?? {}) as {
+      tx_ids?: string[];
+      category_id?: string | null;
+      add_tags?: string[];
+      remove_tags?: string[];
+      is_excluded_from_cashflow?: boolean;
+      is_reviewed?: boolean;
+    };
+    const idSet = new Set(body.tx_ids ?? []);
+    const addTags = (body.add_tags ?? []).map((s) => s.trim()).filter(Boolean);
+    const removeTags = new Set((body.remove_tags ?? []).map((s) => s.trim().toLowerCase()));
+    let updatedCount = 0;
+
+    demoTransactions = demoTransactions.map((tx) => {
+      if (!idSet.has(tx.id) || tx.status === 'removed' || tx.status === 'split_parent') {
+        return tx;
+      }
+      updatedCount += 1;
+      const nextCatId = body.category_id !== undefined ? body.category_id : tx.category_id;
+      const nextCatName =
+        nextCatId == null
+          ? null
+          : demoCategories.find((c) => c.id === nextCatId)?.name ?? tx.category_name ?? null;
+      const existingTags = tx.tags ?? [];
+      const mergedTags = [
+        ...existingTags.filter((tg) => !removeTags.has(tg.toLowerCase())),
+        ...addTags.filter((tg) => !existingTags.some((e) => e.toLowerCase() === tg.toLowerCase())),
+      ];
+      return {
+        ...tx,
+        category_id: nextCatId,
+        category_name: nextCatName,
+        tags: mergedTags,
+        is_excluded_from_cashflow:
+          body.is_excluded_from_cashflow !== undefined
+            ? body.is_excluded_from_cashflow
+            : tx.is_excluded_from_cashflow,
+        is_reviewed: body.is_reviewed !== undefined ? body.is_reviewed : tx.is_reviewed,
+      };
+    });
+
+    return { updated_count: updatedCount, tx_ids: [...idSet] };
+  }
+
+  if (pathname === '/api/v1/transactions/match-transfers' && method === 'POST') {
+    return { matched_pairs: 0 };
+  }
+
+  if (pathname.startsWith('/api/v1/transactions/') && pathname.endsWith('/split')) {
+    const txId = decodeURIComponent(pathname.split('/')[4] ?? '');
+    if (method === 'POST') {
+      const parent = demoTransactions.find((t) => t.id === txId);
+      if (!parent || parent.status === 'split_parent' || parent.parent_transaction_id) {
+        throw new Error('Transaction cannot be split');
+      }
+      const body = (options?.body ?? {}) as {
+        splits?: Array<{ amount_minor: number; category_id?: string | null; notes?: string | null; tags?: string[] }>;
+      };
+      const splits = body.splits ?? [];
+      if (splits.length < 2) {
+        throw new Error('At least 2 split parts are required');
+      }
+      const sum = splits.reduce((acc, s) => acc + Math.trunc(s.amount_minor), 0);
+      if (sum !== parent.amount_minor) {
+        throw new Error('Split amounts must sum to exact transaction total');
+      }
+      const sameSign = splits.every((s) =>
+        parent.amount_minor < 0 ? s.amount_minor < 0 : s.amount_minor > 0,
+      );
+      if (!sameSign) {
+        throw new Error('Split parts must be non-zero with the same sign as parent');
+      }
+      const children: TransactionDTO[] = splits.map((s, idx) => {
+        const catId = s.category_id !== undefined ? s.category_id : parent.category_id;
+        const catName =
+          catId == null ? null : demoCategories.find((c) => c.id === catId)?.name ?? null;
+        return {
+          ...parent,
+          id: `${parent.id}-split-${Date.now()}-${idx + 1}`,
+          status: 'posted',
+          parent_transaction_id: parent.id,
+          amount_minor: Math.trunc(s.amount_minor),
+          category_id: catId,
+          category_name: catName,
+          notes: s.notes ?? parent.notes,
+          tags: s.tags ?? [...(parent.tags ?? [])],
+          is_excluded_from_cashflow: false,
+        };
+      });
+      demoTransactions = [
+        ...demoTransactions.map((t) =>
+          t.id === parent.id
+            ? { ...t, status: 'split_parent' as const, is_excluded_from_cashflow: true }
+            : t,
+        ),
+        ...children,
+      ];
+      return { parent_id: parent.id, splits: children };
+    }
+    if (method === 'DELETE') {
+      const target = demoTransactions.find((t) => t.id === txId);
+      const parentId = target?.parent_transaction_id ?? target?.id ?? txId;
+      demoTransactions = demoTransactions
+        .filter((t) => t.parent_transaction_id !== parentId)
+        .map((t) =>
+          t.id === parentId
+            ? { ...t, status: 'posted' as const, is_excluded_from_cashflow: false }
+            : t,
+        );
+      return { ok: true, parent_id: parentId };
+    }
   }
 
   if (pathname.startsWith('/api/v1/transactions/') && method === 'PATCH') {
     const txId = pathname.split('/')[4];
     const body = (options?.body ?? {}) as Partial<TransactionDTO>;
-    demoTransactions = demoTransactions.map((t) => (t.id === txId ? { ...t, ...body } : t));
+    demoTransactions = demoTransactions.map((t) => {
+      if (t.id !== txId) return t;
+      const nextCatId = body.category_id !== undefined ? body.category_id : t.category_id;
+      const nextCatName =
+        nextCatId == null
+          ? null
+          : demoCategories.find((c) => c.id === nextCatId)?.name ?? t.category_name ?? null;
+      return { ...t, ...body, category_id: nextCatId, category_name: nextCatName };
+    });
     return demoTransactions.find((t) => t.id === txId) ?? demoTransactions[0];
   }
 
   if (pathname === '/api/v1/categories') {
-    return {
-      categories: [
-        { id: 'cat-salary', name: 'Salary & Payroll', group_type: 'income', color: '#10B981' },
-        { id: 'cat-dividends', name: 'Dividends & Interest', group_type: 'income', color: '#3B82F6' },
-        { id: 'cat-housing', name: 'Housing & Mortgage', group_type: 'expense', color: '#F59E0B' },
-        { id: 'cat-childcare', name: 'Childcare & Education', group_type: 'expense', color: '#F97316' },
-        { id: 'cat-groceries', name: 'Groceries & Dining', group_type: 'expense', color: '#EF4444' },
-        { id: 'cat-utilities', name: 'Utilities & Auto', group_type: 'expense', color: '#64748B' },
-        { id: 'cat-invest', name: 'Investment Transfer', group_type: 'transfer', color: '#6366F1' },
-      ],
-    };
+    if (method === 'POST') {
+      const body = (options?.body ?? {}) as Partial<CategoryDTO>;
+      const created: CategoryDTO = {
+        id: `cat-demo-${Date.now()}`,
+        name: (body.name ?? 'Custom Category').trim() || 'Custom Category',
+        group_type: body.group_type ?? 'expense',
+        color: body.color ?? '#6366F1',
+      };
+      demoCategories = [...demoCategories, created];
+      return created;
+    }
+    return { categories: demoCategories };
+  }
+
+  if (pathname.startsWith('/api/v1/categories/')) {
+    const catId = decodeURIComponent(pathname.split('/')[4] ?? '');
+    if (method === 'PATCH') {
+      const body = (options?.body ?? {}) as Partial<CategoryDTO>;
+      demoCategories = demoCategories.map((c) => (c.id === catId ? { ...c, ...body } : c));
+      const updated = demoCategories.find((c) => c.id === catId);
+      if (updated) {
+        demoTransactions = demoTransactions.map((t) =>
+          t.category_id === catId ? { ...t, category_name: updated.name } : t,
+        );
+      }
+      return updated ?? { ok: true };
+    }
+    if (method === 'DELETE') {
+      demoCategories = demoCategories.filter((c) => c.id !== catId);
+      demoTransactions = demoTransactions.map((t) =>
+        t.category_id === catId ? { ...t, category_id: null, category_name: null } : t,
+      );
+      return { deleted: true, id: catId };
+    }
   }
 
   if (pathname === '/api/v1/rules') {
-    return { rules: [] };
+    if (method === 'POST') {
+      const body = (options?.body ?? {}) as Partial<CategorizationRuleDTO>;
+      const nextPriority =
+        body.priority ??
+        (demoRules.length > 0 ? Math.max(...demoRules.map((r) => r.priority)) + 10 : 10);
+      const created: CategorizationRuleDTO = {
+        id: `demo-rule-${Date.now()}`,
+        name: (body.name ?? 'New Rule').trim() || 'New Rule',
+        priority: nextPriority,
+        match_field: body.match_field ?? 'merchant',
+        match_operator: body.match_operator ?? 'contains',
+        match_value: body.match_value ?? '',
+        account_id: body.account_id ?? null,
+        match_field_2: body.match_field_2 ?? null,
+        match_operator_2: body.match_operator_2 ?? null,
+        match_value_2: body.match_value_2 ?? null,
+        match_combinator: body.match_combinator ?? 'AND',
+        amount_direction: body.amount_direction ?? null,
+        assign_category_id: body.assign_category_id ?? null,
+        assign_merchant_name: body.assign_merchant_name ?? null,
+        mark_as_transfer: Boolean(body.mark_as_transfer),
+        is_active: body.is_active ?? true,
+        stop_processing: body.stop_processing ?? true,
+      };
+      demoRules = [...demoRules, created].sort((a, b) => a.priority - b.priority);
+      return created;
+    }
+    return { rules: [...demoRules].sort((a, b) => a.priority - b.priority) };
+  }
+
+  if (pathname === '/api/v1/rules/reorder' && method === 'PUT') {
+    const body = (options?.body ?? {}) as { rule_ids?: string[] };
+    const order = body.rule_ids ?? [];
+    const rank = new Map(order.map((id, i) => [id, (i + 1) * 10]));
+    demoRules = demoRules
+      .map((r) => ({ ...r, priority: rank.get(r.id) ?? r.priority }))
+      .sort((a, b) => a.priority - b.priority);
+    return { rules: demoRules };
+  }
+
+  if (pathname === '/api/v1/rules/preview' && method === 'POST') {
+    const body = (options?.body ?? {}) as Partial<CategorizationRuleDTO>;
+    const targetCatName =
+      body.assign_category_id != null
+        ? demoCategories.find((c) => c.id === body.assign_category_id)?.name ?? 'Selected'
+        : body.mark_as_transfer
+          ? 'Transfer'
+          : 'Unchanged';
+    const matched = demoTransactions.filter(
+      (tx) => tx.status !== 'removed' && tx.status !== 'split_parent' && demoRuleMatchesTx(tx, body),
+    );
+    const sample_matches: RulePreviewSample[] = matched.slice(0, 10).map((tx) => {
+      const willChange =
+        (body.assign_category_id != null && tx.category_id !== body.assign_category_id) ||
+        (Boolean(body.mark_as_transfer) && !tx.is_internal_transfer);
+      return {
+        id: tx.id,
+        posted_date: tx.posted_date,
+        merchant: tx.merchant_normalized ?? tx.merchant_raw,
+        description: tx.description_raw,
+        amount_minor: tx.amount_minor,
+        current_category_name: tx.category_name ?? 'Uncategorized',
+        new_category_name: targetCatName,
+        will_change: willChange,
+      };
+    });
+    const wouldUpdate = sample_matches.filter((s) => s.will_change).length;
+    const res: RulePreviewResponse = {
+      matched_count: matched.length,
+      would_update_count: wouldUpdate,
+      already_matching_count: matched.length - wouldUpdate,
+      sample_matches,
+    };
+    return res;
+  }
+
+  if (pathname === '/api/v1/rules/apply' && method === 'POST') {
+    const body = (options?.body ?? {}) as { dry_run?: boolean; rule_id?: string | null };
+    const orderedRules = [...demoRules]
+      .filter((r) => r.is_active && (!body.rule_id || r.id === body.rule_id))
+      .sort((a, b) => a.priority - b.priority);
+    let matchedCount = 0;
+    let updatedCount = 0;
+    const nextTransactions = demoTransactions.map((tx) => {
+      if (tx.status === 'removed' || tx.status === 'split_parent') return tx;
+      let curr = { ...tx };
+      let txMatched = false;
+      let txChanged = false;
+      for (const rule of orderedRules) {
+        if (!demoRuleMatchesTx(curr, rule)) continue;
+        txMatched = true;
+        if (rule.assign_category_id && curr.category_id !== rule.assign_category_id) {
+          curr.category_id = rule.assign_category_id;
+          curr.category_name =
+            demoCategories.find((c) => c.id === rule.assign_category_id)?.name ?? curr.category_name;
+          txChanged = true;
+        }
+        if (rule.assign_merchant_name && curr.merchant_normalized !== rule.assign_merchant_name) {
+          curr.merchant_normalized = rule.assign_merchant_name;
+          txChanged = true;
+        }
+        if (rule.mark_as_transfer && !curr.is_internal_transfer) {
+          curr.is_internal_transfer = true;
+          curr.is_excluded_from_cashflow = true;
+          txChanged = true;
+        }
+        if (rule.stop_processing ?? true) break;
+      }
+      if (txMatched) matchedCount += 1;
+      if (txChanged) updatedCount += 1;
+      return curr;
+    });
+    if (!body.dry_run) {
+      demoTransactions = nextTransactions;
+    }
+    return { matched_count: matchedCount, updated_count: updatedCount, dry_run: Boolean(body.dry_run) };
+  }
+
+  if (pathname.startsWith('/api/v1/rules/')) {
+    const ruleId = decodeURIComponent(pathname.split('/')[4] ?? '');
+    if (method === 'PATCH') {
+      const body = (options?.body ?? {}) as Partial<CategorizationRuleDTO>;
+      demoRules = demoRules.map((r) => (r.id === ruleId ? { ...r, ...body } : r));
+      return demoRules.find((r) => r.id === ruleId) ?? { ok: true };
+    }
+    if (method === 'DELETE') {
+      demoRules = demoRules.filter((r) => r.id !== ruleId);
+      return { deleted: true, id: ruleId };
+    }
   }
 
   if (pathname === '/api/v1/tax/profile') {

@@ -2,6 +2,14 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.1.0] - 2026-11-29
+
+### Added
+- **Sure-Grade UX, Dashboard Customization, Split Transactions, Bulk Edit + Tags + Category Manager, Visual `IF/THEN` Rules & Offline Merchant Badges (`backend/app/routers/transactions.py`, `backend/app/routers/rules.py`, `backend/app/services/rules_service.py`, `frontend/src/features/overview/OverviewPage.tsx`, `frontend/src/features/transactions/TransactionsPage.tsx`, `frontend/src/components/ui/MerchantBadge.tsx`)**:
+  - Added `POST/DELETE /api/v1/transactions/{tx_id}/split` with exact-penny conservation, `status="split_parent"` double-count exclusion across all 33 queries, `tags_json`, `POST /api/v1/transactions/bulk` (SEC-03 scoped), custom category CRUD (`POST/PATCH/DELETE /api/v1/categories`), and ordered `IF / THEN` rules (`stop_processing`, `PATCH /api/v1/rules/{rule_id}`, `PUT /api/v1/rules/reorder`).
+  - Added Overview **Customize** mode (`dashboardOrder`, `hiddenDashboardWidgets` in `ui-store.ts`), Split Transaction modal (`SplitTransactionModal.tsx`), Bulk Action bar (`tx-bulk-bar`), inline tag chips & Category Manager modal (`CategoryManagerModal.tsx`), Visual `IF / THEN` Rules Builder, and zero-egress offline `MerchantBadge.tsx` (39 curated merchants + deterministic hash fallback).
+- **Tests (`backend/tests/test_v310_sure_power_tools.py`, `frontend/src/features/transactions/__tests__/TransactionsPowerTools.test.tsx`, `frontend/src/features/overview/__tests__/OverviewCustomize.test.tsx`, `frontend/src/lib/__tests__/demo-api.test.ts`)**: Added backend and Vitest coverage.
+
 ## [3.0.1] - 2026-11-29
 
 ### Fixed

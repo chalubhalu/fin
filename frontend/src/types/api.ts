@@ -298,7 +298,7 @@ export const TransactionDTOSchema = z.object({
   posted_date: z.string(),
   amount_minor: z.number().int(),
   currency: z.string().default('USD'),
-  status: z.enum(['pending', 'posted', 'removed']),
+  status: z.enum(['pending', 'posted', 'removed', 'split_parent']),
   merchant_raw: z.string(),
   merchant_normalized: z.string().nullable(),
   description_raw: z.string(),
@@ -310,6 +310,8 @@ export const TransactionDTOSchema = z.object({
   is_reviewed: z.boolean().optional(),
   notes: z.string().nullable(),
   import_batch_id: z.string().nullable().optional(),
+  parent_transaction_id: z.string().nullable().optional(),
+  tags: z.array(z.string()).optional(),
 });
 export type TransactionDTO = z.infer<typeof TransactionDTOSchema>;
 
@@ -317,6 +319,20 @@ export const TransactionsListSchema = z.object({
   items: z.array(TransactionDTOSchema),
   total: z.number().int(),
 });
+
+export const TransactionSplitResponseSchema = z.object({
+  parent_id: z.string(),
+  splits: z.array(TransactionDTOSchema),
+});
+export type TransactionSplitResponse = z.infer<typeof TransactionSplitResponseSchema>;
+
+export const TransactionBulkResponseSchema = z
+  .object({
+    updated_count: z.number().int(),
+    tx_ids: z.array(z.string()).optional(),
+  })
+  .passthrough();
+export type TransactionBulkResponse = z.infer<typeof TransactionBulkResponseSchema>;
 
 export const CategoryDTOSchema = z.object({
   id: z.string(),
@@ -588,6 +604,7 @@ export const CategorizationRuleDTOSchema = z.object({
   assign_merchant_name: z.string().nullable(),
   mark_as_transfer: z.boolean(),
   is_active: z.boolean(),
+  stop_processing: z.boolean().optional(),
 });
 export type CategorizationRuleDTO = z.infer<typeof CategorizationRuleDTOSchema>;
 

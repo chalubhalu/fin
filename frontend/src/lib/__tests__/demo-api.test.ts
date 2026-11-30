@@ -12,6 +12,9 @@ import {
   AuthMeResponseSchema,
   CashflowModelResponseSchema,
   CashflowSummarySchema,
+  CategorizationRuleDTOSchema,
+  CategoriesListSchema,
+  CategoryDTOSchema,
   ChecklistResponseSchema,
   CreditSummaryResponseSchema,
   DocumentsListResponseSchema,
@@ -30,9 +33,12 @@ import {
   PortfolioSummarySchema,
   PrivacyEgressResponseSchema,
   RealtimeNetWorthSchema,
+  RulesListResponseSchema,
   SchedulerStatusResponseSchema,
   TaxEstimateResponseSchema,
   TaxProfileSchema,
+  TransactionBulkResponseSchema,
+  TransactionSplitResponseSchema,
   TransactionsListSchema,
   VaultBackupCreateResponseSchema,
   VaultBackupVerifyResponseSchema,
@@ -219,5 +225,86 @@ describe('demo-api browser demo mode', () => {
     );
     expect(backupVerified.valid).toBe(true);
     expect(backupVerified.encrypted_db).toBe(true);
+
+    // v3.1.0 Split, Bulk Edit, Custom Categories, Ordered Rules in Demo Mode
+    const splitRes = TransactionSplitResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/transactions/demo-tx-5/split', {
+        method: 'POST',
+        body: {
+          splits: [
+            { amount_minor: -14_850, category_id: 'cat-groceries' },
+            { amount_minor: -10_000, category_id: 'cat-utilities' },
+          ],
+        },
+      }),
+    );
+    expect(splitRes.parent_id).toBe('demo-tx-5');
+    expect(splitRes.splits.length).toBe(2);
+
+    await expect(
+      handleDemoApiRequest('/api/v1/transactions/demo-tx-6/split', {
+        method: 'POST',
+        body: {
+          splits: [
+            { amount_minor: -100_000, category_id: 'cat-childcare' },
+            { amount_minor: -100_000, category_id: 'cat-childcare' },
+          ],
+        },
+      }),
+    ).rejects.toThrow(/exact transaction total/i);
+
+    const txAfterSplit = TransactionsListSchema.parse(
+      await handleDemoApiRequest('/api/v1/transactions?scope=household'),
+    );
+    expect(txAfterSplit.items.some((t) => t.id === 'demo-tx-5')).toBe(false);
+    expect(txAfterSplit.items.filter((t) => t.parent_transaction_id === 'demo-tx-5').length).toBe(2);
+
+    await handleDemoApiRequest('/api/v1/transactions/demo-tx-5/split', { method: 'DELETE' });
+    const txAfterUnsplit = TransactionsListSchema.parse(
+      await handleDemoApiRequest('/api/v1/transactions?scope=household'),
+    );
+    expect(txAfterUnsplit.items.some((t) => t.id === 'demo-tx-5')).toBe(true);
+    expect(txAfterUnsplit.items.some((t) => t.parent_transaction_id === 'demo-tx-5')).toBe(false);
+
+    const bulkRes = TransactionBulkResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/transactions/bulk', {
+        method: 'POST',
+        body: { tx_ids: ['demo-tx-5'], add_tags: ['weekend'], is_reviewed: true },
+      }),
+    );
+    expect(bulkRes.updated_count).toBe(1);
+    const taggedList = TransactionsListSchema.parse(
+      await handleDemoApiRequest('/api/v1/transactions?scope=household&tag=weekend'),
+    );
+    expect(taggedList.items.map((t) => t.id)).toContain('demo-tx-5');
+
+    const createdCat = CategoryDTOSchema.parse(
+      await handleDemoApiRequest('/api/v1/categories', {
+        method: 'POST',
+        body: { name: 'Demo Hobbies', group_type: 'expense', color: '#8B5CF6' },
+      }),
+    );
+    expect(createdCat.name).toBe('Demo Hobbies');
+    await handleDemoApiRequest(`/api/v1/categories/${createdCat.id}`, { method: 'DELETE' });
+    const catsAfterDel = CategoriesListSchema.parse(await handleDemoApiRequest('/api/v1/categories'));
+    expect(catsAfterDel.categories.some((c) => c.id === createdCat.id)).toBe(false);
+
+    const initialRules = RulesListResponseSchema.parse(await handleDemoApiRequest('/api/v1/rules'));
+    expect(initialRules.rules.length).toBeGreaterThanOrEqual(2);
+    const reversedIds = [...initialRules.rules].reverse().map((r) => r.id);
+    const reordered = RulesListResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/rules/reorder', {
+        method: 'PUT',
+        body: { rule_ids: reversedIds },
+      }),
+    );
+    expect(reordered.rules[0]!.id).toBe(reversedIds[0]);
+    const patchedRule = CategorizationRuleDTOSchema.parse(
+      await handleDemoApiRequest(`/api/v1/rules/${reordered.rules[0]!.id}`, {
+        method: 'PATCH',
+        body: { stop_processing: false },
+      }),
+    );
+    expect(patchedRule.stop_processing).toBe(false);
   });
 });

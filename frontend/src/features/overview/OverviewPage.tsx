@@ -1,13 +1,19 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   ArrowUpRight,
   Bell,
   ChevronDown,
+  Eye,
+  EyeOff,
   Plus,
   RefreshCw,
+  RotateCcw,
+  SlidersHorizontal,
   Trash2,
   TrendingDown,
   TrendingUp,
@@ -29,7 +35,12 @@ import {
   UpcomingEventsResponseSchema,
   type NetWorthPoint,
 } from '../../types/api';
-import { useUiStore } from '../../stores/ui-store';
+import {
+  DEFAULT_DASHBOARD_ORDER,
+  type DashboardWidgetId,
+  useUiStore,
+} from '../../stores/ui-store';
+import { InstitutionBadge } from '../../components/ui/InstitutionBadge';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
 import {
   NetWorthChart,
@@ -51,10 +62,25 @@ import type { NavRoute } from '../../components/layout/AppShell';
 
 const RANGES = ['1D', '1W', '1M', '3M', '1Y', '5Y', 'ALL'] as const;
 
+const WIDGET_META: Record<DashboardWidgetId, { title: string; fullWidth: boolean }> = {
+  net_worth: { title: 'Net Worth', fullWidth: true },
+  cashflow_snapshot: { title: 'Cash Flow Snapshot', fullWidth: true },
+  portfolio_summary: { title: 'Portfolio Allocation', fullWidth: false },
+  pending_actions: { title: 'Pending Actions & Insights', fullWidth: false },
+  tax_readiness: { title: 'Tax Readiness', fullWidth: false },
+  accounts_overview: { title: 'Accounts & Recent Activity', fullWidth: false },
+};
+
 export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void }) {
   const scope = useUiStore((s) => s.scope);
   const setCashflowFocusTab = useUiStore((s) => s.setCashflowFocusTab);
+  const dashboardOrder = useUiStore((s) => s.dashboardOrder);
+  const hiddenDashboardWidgets = useUiStore((s) => s.hiddenDashboardWidgets);
+  const setDashboardOrder = useUiStore((s) => s.setDashboardOrder);
+  const toggleDashboardWidget = useUiStore((s) => s.toggleDashboardWidget);
+  const resetDashboardLayout = useUiStore((s) => s.resetDashboardLayout);
   const queryClient = useQueryClient();
+  const [customizeMode, setCustomizeMode] = useState(false);
   const [range, setRange] = useState<(typeof RANGES)[number]>('1Y');
   const [showAssetsDebt, setShowAssetsDebt] = useState(false);
   const [includeProjection, setIncludeProjection] = useState(false);
@@ -345,6 +371,38 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
   );
   const cf = cashflowQuery.data;
 
+  const normalizedOrder = useMemo<DashboardWidgetId[]>(() => {
+    const valid = dashboardOrder.filter((id): id is DashboardWidgetId => id in WIDGET_META);
+    for (const id of DEFAULT_DASHBOARD_ORDER) {
+      if (!valid.includes(id)) valid.push(id);
+    }
+    return valid;
+  }, [dashboardOrder]);
+
+  const hiddenSet = useMemo(() => new Set(hiddenDashboardWidgets), [hiddenDashboardWidgets]);
+  const visibleWidgets = useMemo(
+    () => normalizedOrder.filter((id) => !hiddenSet.has(id)),
+    [normalizedOrder, hiddenSet],
+  );
+  const hiddenWidgets = useMemo(
+    () => normalizedOrder.filter((id) => hiddenSet.has(id)),
+    [normalizedOrder, hiddenSet],
+  );
+
+  const moveWidget = (widgetId: DashboardWidgetId, direction: -1 | 1) => {
+    const visIdx = visibleWidgets.indexOf(widgetId);
+    const swapIdx = visIdx + direction;
+    if (visIdx < 0 || swapIdx < 0 || swapIdx >= visibleWidgets.length) return;
+    const targetId = visibleWidgets[swapIdx]!;
+    const nextOrder = [...normalizedOrder];
+    const a = nextOrder.indexOf(widgetId);
+    const b = nextOrder.indexOf(targetId);
+    if (a >= 0 && b >= 0) {
+      [nextOrder[a], nextOrder[b]] = [nextOrder[b]!, nextOrder[a]!];
+      setDashboardOrder(nextOrder);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Net Worth Stability Alarm Bell Banner (v2.22.1) */}
@@ -513,19 +571,64 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
         </div>
       )}
 
-      {/* Flagship Executive 2-Column Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* LEFT MAIN COLUMN (8 cols) */}
-        <div className="lg:col-span-8 space-y-5">
-          {/* 1. Net Worth Hero Card */}
-          <section
-            className="rounded-[14px] border p-5 space-y-4"
+      {/* Dashboard Customization Header Bar (v3.1.0) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+          {customizeMode
+            ? `Customizing layout · ${visibleWidgets.length} visible, ${hiddenWidgets.length} hidden`
+            : ''}
+        </div>
+        <div className="flex items-center gap-2">
+          {customizeMode && (
+            <button
+              type="button"
+              data-testid="reset-dashboard-layout-btn"
+              onClick={resetDashboardLayout}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-surface)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Reset Layout</span>
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="customize-dashboard-btn"
+            aria-pressed={customizeMode}
+            onClick={() => setCustomizeMode((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer"
             style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              boxShadow: 'var(--shadow-card)',
+              borderColor: customizeMode ? 'var(--brand-primary)' : 'var(--border-subtle)',
+              backgroundColor: customizeMode ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+              color: customizeMode ? 'var(--brand-primary)' : 'var(--text-secondary)',
             }}
           >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>{customizeMode ? 'Done Customizing' : 'Customize'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Customizable Widget Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+        {visibleWidgets.map((widgetId, visIdx) => {
+          const meta = WIDGET_META[widgetId];
+          let content: ReactNode = null;
+
+          if (widgetId === 'net_worth') {
+            content = (
+              <section
+                className="rounded-[14px] border p-5 space-y-4"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  boxShadow: 'var(--shadow-card)',
+                }}
+              >
             <div className="space-y-2">
               {/* Row 1: Top bar */}
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1179,229 +1282,453 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                 ))}
               </div>
             )}
-          </section>
-
-          {/* 2. Twin 180° Semi-Circle Arc Allocation Gauges */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <SemiCircleGauge
-              title="Allocation by Asset type"
-              buckets={portfolioQuery.data?.allocation_by_asset_type ?? []}
-              totalMinor={portfolioQuery.data?.total_value_minor ?? 0}
-              testId="gauge-asset-type"
-            />
-            <SemiCircleGauge
-              title="Allocation by Account type"
-              buckets={portfolioQuery.data?.allocation_by_account_type ?? []}
-              totalMinor={portfolioQuery.data?.total_value_minor ?? 0}
-              testId="gauge-account-type"
-            />
-          </div>
-
-          {/* 3. Alphanso-Style Federal | State Taxes Card */}
-          {taxEstimateQuery.data && (
-            <FederalStateTaxCard
-              estimate={taxEstimateQuery.data}
-              onOpenTax={() => onNavigate('tax')}
-            />
-          )}
-
-          {/* 4. 3-Level Pastel Gradient Cash Flow Sankey Widget */}
-          <section
-            data-testid="overview-cashflow-sankey"
-            className="rounded-[14px] border p-5 space-y-4"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              boxShadow: 'var(--shadow-card)',
-            }}
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-[15px] font-semibold">Cash Flow</h2>
-                  {cf?.data_source === 'plan' && (
-                    <span
-                      data-testid="cashflow-plan-badge"
-                      className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                      style={{
-                        backgroundColor: 'var(--bg-surface-subtle)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      Monthly Plan
-                    </span>
-                  )}
+              </section>
+            );
+          } else if (widgetId === 'portfolio_summary') {
+            content = (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <SemiCircleGauge
+                  title="Allocation by Asset type"
+                  buckets={portfolioQuery.data?.allocation_by_asset_type ?? []}
+                  totalMinor={portfolioQuery.data?.total_value_minor ?? 0}
+                  testId="gauge-asset-type"
+                />
+                <SemiCircleGauge
+                  title="Allocation by Account type"
+                  buckets={portfolioQuery.data?.allocation_by_account_type ?? []}
+                  totalMinor={portfolioQuery.data?.total_value_minor ?? 0}
+                  testId="gauge-account-type"
+                />
+              </div>
+            );
+          } else if (widgetId === 'tax_readiness') {
+            content = taxEstimateQuery.data ? (
+              <FederalStateTaxCard
+                estimate={taxEstimateQuery.data}
+                onOpenTax={() => onNavigate('tax')}
+              />
+            ) : (
+              <section
+                className="rounded-[14px] border p-5 space-y-2"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  boxShadow: 'var(--shadow-card)',
+                }}
+              >
+                <div className="flex items-center justify-between">
+                  <h2 className="text-[15px] font-semibold">Tax Readiness</h2>
                   <button
                     type="button"
-                    onClick={() => onNavigate('cashflow')}
+                    onClick={() => onNavigate('tax')}
                     className="text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
                     style={{ color: 'var(--brand-primary)' }}
                   >
-                    <span>Modeler</span>
+                    <span>Open Tax</span>
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                {cf && (
-                  <div className="mt-1 flex flex-wrap items-center gap-4 text-xs tabular-nums">
-                    <span>
-                      <strong style={{ color: 'var(--text-primary)' }}>
-                        Net cash flow{' '}
-                        <span style={{ color: cf.net_cashflow_minor >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)' }}>
-                          <SensitiveValue kind="money" amountMinor={cf.net_cashflow_minor} signed showCents={false} />
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  Tax readiness summary will appear once your tax estimate or filed return is loaded.
+                </p>
+              </section>
+            );
+          } else if (widgetId === 'cashflow_snapshot') {
+            content = (
+              <section
+                data-testid="overview-cashflow-sankey"
+                className="rounded-[14px] border p-5 space-y-4"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  boxShadow: 'var(--shadow-card)',
+                }}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-[15px] font-semibold">Cash Flow</h2>
+                      {cf?.data_source === 'plan' && (
+                        <span
+                          data-testid="cashflow-plan-badge"
+                          className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                          style={{
+                            backgroundColor: 'var(--bg-surface-subtle)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          Monthly Plan
                         </span>
-                      </strong>
-                    </span>
-                    <span style={{ color: 'var(--text-secondary)' }}>
-                      Income{' '}
-                      <span className="font-semibold" style={{ color: 'var(--fin-gain)' }}>
-                        <SensitiveValue kind="money" amountMinor={cf.income_total_minor ?? cf.income_minor} showCents={false} />
-                      </span>
-                    </span>
-                    <span style={{ color: 'var(--text-secondary)' }}>
-                      Expenses{' '}
-                      <span className="font-semibold" style={{ color: 'var(--fin-loss)' }}>
-                        <SensitiveValue kind="money" amountMinor={cf.expense_total_minor ?? cf.expense_minor} showCents={false} />
-                      </span>
-                    </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('cashflow')}
+                        className="text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                        style={{ color: 'var(--brand-primary)' }}
+                      >
+                        <span>Modeler</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    {cf && (
+                      <div className="mt-1 flex flex-wrap items-center gap-4 text-xs tabular-nums">
+                        <span>
+                          <strong style={{ color: 'var(--text-primary)' }}>
+                            Net cash flow{' '}
+                            <span style={{ color: cf.net_cashflow_minor >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)' }}>
+                              <SensitiveValue kind="money" amountMinor={cf.net_cashflow_minor} signed showCents={false} />
+                            </span>
+                          </strong>
+                        </span>
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          Income{' '}
+                          <span className="font-semibold" style={{ color: 'var(--fin-gain)' }}>
+                            <SensitiveValue kind="money" amountMinor={cf.income_total_minor ?? cf.income_minor} showCents={false} />
+                          </span>
+                        </span>
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          Expenses{' '}
+                          <span className="font-semibold" style={{ color: 'var(--fin-loss)' }}>
+                            <SensitiveValue kind="money" amountMinor={cf.expense_total_minor ?? cf.expense_minor} showCents={false} />
+                          </span>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {cfTimeframe !== 'plan' && (
+                      <MonthPicker
+                        value={cfMonth}
+                        onChange={setCfMonth}
+                        ariaLabel="Cashflow month"
+                        testId="overview-cf-month-picker"
+                      />
+                    )}
+                    <div className="w-32">
+                      <Select
+                        compact
+                        aria-label="Cash flow timeframe"
+                        value={cfTimeframe}
+                        onChange={(e) => setCfTimeframe(e.target.value as typeof cfTimeframe)}
+                      >
+                        <option value="1m">1 month</option>
+                        <option value="3m">3 months</option>
+                        <option value="6m">6 months</option>
+                        <option value="1y">1 year</option>
+                        <option value="plan">Monthly Plan</option>
+                      </Select>
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                      <input
+                        type="checkbox"
+                        checked={includeTransfers}
+                        onChange={(e) => setIncludeTransfers(e.target.checked)}
+                      />
+                      <span>Include transfers</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCashflowFocusTab('sankey');
+                        onNavigate('cashflow');
+                      }}
+                      aria-label="Expand Cash Flow Sankey"
+                      title="Expand Cash Flow Sankey"
+                      className="p-1.5 rounded-lg border cursor-pointer"
+                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                    >
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {cf ? (
+                  <CashflowSankey
+                    summary={cf}
+                    scope={scope}
+                    includeTransfers={includeTransfers}
+                    onNavigate={onNavigate}
+                  />
+                ) : (
+                  <div className="text-xs py-6 text-center" style={{ color: 'var(--text-muted)' }}>
+                    Cash flow summary loads automatically when transaction or plan data is ready.
                   </div>
                 )}
+              </section>
+            );
+          } else if (widgetId === 'pending_actions') {
+            content = (
+              <div className="space-y-5">
+                <PendingActionsCard scope={scope} onNavigate={onNavigate} />
+                <AdvisorSpotlightCard
+                  recommendations={advisorQuery.data?.recommendations ?? []}
+                  onNavigate={onNavigate}
+                />
+                <UpcomingEventsCard
+                  events={eventsQuery.data?.events ?? []}
+                  onNavigate={onNavigate}
+                />
               </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {cfTimeframe !== 'plan' && (
-                  <MonthPicker
-                    value={cfMonth}
-                    onChange={setCfMonth}
-                    ariaLabel="Cashflow month"
-                    testId="overview-cf-month-picker"
-                  />
-                )}
-                <div className="w-32">
-                  <Select
-                    compact
-                    aria-label="Cash flow timeframe"
-                    value={cfTimeframe}
-                    onChange={(e) => setCfTimeframe(e.target.value as typeof cfTimeframe)}
-                  >
-                    <option value="1m">1 month</option>
-                    <option value="3m">3 months</option>
-                    <option value="6m">6 months</option>
-                    <option value="1y">1 year</option>
-                    <option value="plan">Monthly Plan</option>
-                  </Select>
-                </div>
-                <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
-                  <input
-                    type="checkbox"
-                    checked={includeTransfers}
-                    onChange={(e) => setIncludeTransfers(e.target.checked)}
-                  />
-                  <span>Include transfers</span>
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCashflowFocusTab('sankey');
-                    onNavigate('cashflow');
-                  }}
-                  aria-label="Expand Cash Flow Sankey"
-                  title="Expand Cash Flow Sankey"
-                  className="p-1.5 rounded-lg border cursor-pointer"
-                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
-                >
-                  <ArrowUpRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-
-            {cf && (
-              <CashflowSankey
-                summary={cf}
-                scope={scope}
-                includeTransfers={includeTransfers}
-                onNavigate={onNavigate}
-              />
-            )}
-          </section>
-        </div>
-
-        {/* RIGHT RAIL (4 cols) */}
-        <div className="lg:col-span-4 space-y-5">
-          {/* 0. Pending Actions & Clarifications */}
-          <PendingActionsCard scope={scope} onNavigate={onNavigate} />
-
-          {/* 1. Advisor Spotlight Carousel */}
-          <AdvisorSpotlightCard
-            recommendations={advisorQuery.data?.recommendations ?? []}
-            onNavigate={onNavigate}
-          />
-
-          {/* 2. My Events / Upcoming Deadlines */}
-          <UpcomingEventsCard
-            events={eventsQuery.data?.events ?? []}
-            onNavigate={onNavigate}
-          />
-
-          {/* 3. Recent Transactions */}
-          <section
-            className="rounded-[14px] border p-5 space-y-3"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              boxShadow: 'var(--shadow-card)',
-            }}
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-[15px] font-semibold">Recent Transactions</h2>
-              <button
-                type="button"
-                onClick={() => onNavigate('transactions')}
-                className="text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-                style={{ color: 'var(--brand-primary)' }}
+            );
+          } else if (widgetId === 'accounts_overview') {
+            const topAccounts = (accountsQuery.data?.accounts ?? []).slice(0, 4);
+            content = (
+              <section
+                className="rounded-[14px] border p-5 space-y-4"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-subtle)',
+                  boxShadow: 'var(--shadow-card)',
+                }}
               >
-                <span>Review All</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {(recentTxQuery.data?.items.length ?? 0) === 0 ? (
-              <p className="text-xs py-3" style={{ color: 'var(--text-muted)' }}>
-                No transactions yet. Drop a PDF or CSV statement to begin.
-              </p>
-            ) : (
-              <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                {recentTxQuery.data?.items.map((tx) => (
-                  <div key={tx.id} className="py-2 flex items-center justify-between gap-3 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-medium truncate">
-                        {tx.merchant_normalized ?? tx.merchant_raw}
-                      </div>
-                      <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                        {tx.posted_date}
-                        {tx.account_name && (
-                          <>
-                            {' · '}
-                            {tx.account_name}
-                            {tx.account_mask_last4 ? ` ••${tx.account_mask_last4}` : ''}
-                          </>
-                        )}
-                      </div>
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-[15px] font-semibold">Accounts Overview</h2>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('accounts')}
+                      className="text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                      style={{ color: 'var(--brand-primary)' }}
+                    >
+                      <span>All Accounts</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  {topAccounts.length === 0 ? (
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      No linked accounts in {scope} scope yet.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {topAccounts.map((acc) => (
+                        <div
+                          key={acc.id}
+                          className="rounded-lg border px-2.5 py-2 flex items-center justify-between gap-2 text-xs"
+                          style={{
+                            borderColor: 'var(--border-subtle)',
+                            backgroundColor: 'var(--bg-surface-subtle)',
+                          }}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <InstitutionBadge
+                              institutionId={acc.institution_id}
+                              accountName={acc.name}
+                              logoDataUrl={acc.logo_data_url}
+                              size="xs"
+                            />
+                            <span className="truncate font-medium">
+                              {acc.name}
+                              {acc.mask_last4 ? ` ••${acc.mask_last4}` : ''}
+                            </span>
+                          </div>
+                          <span
+                            className="font-semibold tabular-nums shrink-0"
+                            style={{
+                              color: acc.is_liability ? 'var(--fin-loss)' : 'var(--text-primary)',
+                            }}
+                          >
+                            <SensitiveValue
+                              kind="money"
+                              amountMinor={acc.is_liability ? -Math.abs(acc.attributed_balance_minor) : acc.attributed_balance_minor}
+                              showCents={false}
+                            />
+                          </span>
+                        </div>
+                      ))}
                     </div>
-                    <div
-                      className="font-medium shrink-0"
+                  )}
+                </div>
+
+                <div className="border-t pt-3 space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                      Recent Transactions
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('transactions')}
+                      className="text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                      style={{ color: 'var(--brand-primary)' }}
+                    >
+                      <span>Review All</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  {(recentTxQuery.data?.items.length ?? 0) === 0 ? (
+                    <p className="text-xs py-2" style={{ color: 'var(--text-muted)' }}>
+                      No transactions yet. Drop a PDF or CSV statement to begin.
+                    </p>
+                  ) : (
+                    <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                      {recentTxQuery.data?.items.map((tx) => (
+                        <div key={tx.id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0">
+                            <div className="font-medium truncate">
+                              {tx.merchant_normalized ?? tx.merchant_raw}
+                            </div>
+                            <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                              {tx.posted_date}
+                              {tx.account_name && (
+                                <>
+                                  {' · '}
+                                  {tx.account_name}
+                                  {tx.account_mask_last4 ? ` ••${tx.account_mask_last4}` : ''}
+                                </>
+                              )}
+                            </div>
+                          </div>
+                          <div
+                            className="font-medium shrink-0"
+                            style={{
+                              color: tx.amount_minor > 0 ? 'var(--fin-gain)' : 'var(--text-primary)',
+                            }}
+                          >
+                            <SensitiveValue kind="money" amountMinor={tx.amount_minor} signed />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
+            );
+          }
+
+          return (
+            <div
+              key={widgetId}
+              data-testid={`dashboard-widget-${widgetId}`}
+              data-widget-id={widgetId}
+              className={`${meta.fullWidth ? 'lg:col-span-2' : 'lg:col-span-1'} space-y-2`}
+            >
+              {customizeMode && (
+                <div
+                  className="rounded-xl border px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  style={{
+                    backgroundColor: 'var(--bg-surface-subtle)',
+                    borderColor: 'var(--brand-primary)',
+                  }}
+                >
+                  <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    {meta.title}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid={`widget-move-up-${widgetId}`}
+                      disabled={visIdx === 0}
+                      onClick={() => moveWidget(widgetId, -1)}
+                      aria-label={`Move ${meta.title} up`}
+                      className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium cursor-pointer disabled:opacity-40"
                       style={{
-                        color: tx.amount_minor > 0 ? 'var(--fin-gain)' : 'var(--text-primary)',
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-secondary)',
                       }}
                     >
-                      <SensitiveValue kind="money" amountMinor={tx.amount_minor} signed />
-                    </div>
+                      <ArrowUp className="h-3 w-3" />
+                      <span>Up</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`widget-move-down-${widgetId}`}
+                      disabled={visIdx === visibleWidgets.length - 1}
+                      onClick={() => moveWidget(widgetId, 1)}
+                      aria-label={`Move ${meta.title} down`}
+                      className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium cursor-pointer disabled:opacity-40"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <ArrowDown className="h-3 w-3" />
+                      <span>Down</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`widget-hide-${widgetId}`}
+                      onClick={() => toggleDashboardWidget(widgetId)}
+                      aria-label={`Hide ${meta.title}`}
+                      className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--status-error)',
+                      }}
+                    >
+                      <EyeOff className="h-3 w-3" />
+                      <span>Hide</span>
+                    </button>
                   </div>
-                ))}
-              </div>
-            )}
-          </section>
-        </div>
+                </div>
+              )}
+              {content}
+            </div>
+          );
+        })}
       </div>
+
+      {/* Hidden Widgets Tray (visible when Customize Mode is active) */}
+      {customizeMode && (
+        <div
+          data-testid="hidden-widgets-tray"
+          className="rounded-[14px] border p-4 space-y-3 text-xs"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-semibold text-sm">Hidden Widgets</div>
+              <div style={{ color: 'var(--text-muted)' }}>
+                Restore any hidden card in one click, or reset the full dashboard layout.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={resetDashboardLayout}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-surface-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Reset Layout</span>
+            </button>
+          </div>
+          {hiddenWidgets.length === 0 ? (
+            <div style={{ color: 'var(--text-muted)' }}>
+              All widgets are currently visible on your Overview dashboard.
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {hiddenWidgets.map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`widget-restore-${id}`}
+                  onClick={() => toggleDashboardWidget(id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-medium cursor-pointer"
+                  style={{
+                    borderColor: 'var(--brand-primary)',
+                    backgroundColor: 'var(--brand-subtle)',
+                    color: 'var(--brand-primary)',
+                  }}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>Restore {WIDGET_META[id]?.title ?? id}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Historical Snapshot Modal */}
       {histModalOpen && (

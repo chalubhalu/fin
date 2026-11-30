@@ -1,6 +1,21 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, CheckCircle2, Download, Search, Sparkles, Trash2, Wand2, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  CheckCircle2,
+  Download,
+  FolderCog,
+  Scissors,
+  Search,
+  Sparkles,
+  Tag,
+  Trash2,
+  Undo2,
+  Wand2,
+  X,
+} from 'lucide-react';
 import { apiRequest, ApiError } from '../../lib/api-client';
 import { exportTransactionsCsv } from '../../lib/csv';
 import {
@@ -10,14 +25,19 @@ import {
   CategoriesListSchema,
   RulePreviewResponseSchema,
   RulesListResponseSchema,
+  TransactionBulkResponseSchema,
   TransactionsListSchema,
+  type CategorizationRuleDTO,
   type RulePreviewResponse,
   type TransactionDTO,
 } from '../../types/api';
 import { useUiStore } from '../../stores/ui-store';
 import { InstitutionBadge } from '../../components/ui/InstitutionBadge';
+import { MerchantBadge } from '../../components/ui/MerchantBadge';
 import { Select } from '../../components/ui/Select';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
+import { CategoryManagerModal } from './CategoryManagerModal';
+import { SplitTransactionModal } from './SplitTransactionModal';
 
 type FilterTab = 'all' | 'review' | 'pending' | 'transfers';
 
@@ -27,7 +47,15 @@ export function TransactionsPage() {
   const [search, setSearch] = useState('');
   const [accountFilter, setAccountFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
   const [tab, setTab] = useState<FilterTab>('all');
+
+  // Bulk edit, split & category manager state
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkCategoryId, setBulkCategoryId] = useState('');
+  const [bulkTagInput, setBulkTagInput] = useState('');
+  const [splitTx, setSplitTx] = useState<TransactionDTO | null>(null);
+  const [categoriesModalOpen, setCategoriesModalOpen] = useState(false);
 
   // Rules Modal state
   const [rulesOpen, setRulesOpen] = useState(false);
@@ -44,6 +72,7 @@ export function TransactionsPage() {
   const [matchValue2, setMatchValue2] = useState('');
   const [assignCategoryId, setAssignCategoryId] = useState('');
   const [markAsTransfer, setMarkAsTransfer] = useState(false);
+  const [stopProcessing, setStopProcessing] = useState(true);
   const [rulePrompt, setRulePrompt] = useState<{
     tx: TransactionDTO;
     categoryId: string;
@@ -62,7 +91,7 @@ export function TransactionsPage() {
   });
 
   const txQuery = useQuery({
-    queryKey: ['transactions', scope, search, accountFilter, categoryFilter],
+    queryKey: ['transactions', scope, search, accountFilter, categoryFilter, tagFilter],
     queryFn: () => {
       const qs = new URLSearchParams({ scope, limit: '200', offset: '0' });
       if (search.trim()) qs.set('search', search.trim());
@@ -72,6 +101,7 @@ export function TransactionsPage() {
       } else if (categoryFilter) {
         qs.set('category_id', categoryFilter);
       }
+      if (tagFilter) qs.set('tag', tagFilter);
       return apiRequest(`/api/v1/transactions?${qs.toString()}`, {
         schema: TransactionsListSchema,
       });
@@ -89,6 +119,12 @@ export function TransactionsPage() {
     enabled: rulesOpen,
   });
 
+  const invalidateLedger = () => {
+    void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+    void queryClient.invalidateQueries({ queryKey: ['cashflow'] });
+    void queryClient.invalidateQueries({ queryKey: ['budgets'] });
+  };
+
   const patchTx = useMutation({
     mutationFn: ({
       id,
@@ -103,9 +139,7 @@ export function TransactionsPage() {
         body,
       }),
     onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      void queryClient.invalidateQueries({ queryKey: ['cashflow'] });
-      void queryClient.invalidateQueries({ queryKey: ['budgets'] });
+      invalidateLedger();
       if (vars.meta && vars.body.category_id) {
         setRulePrompt({
           tx: vars.meta.tx,
@@ -116,13 +150,42 @@ export function TransactionsPage() {
     },
   });
 
+  const bulkTxMutation = useMutation({
+    mutationFn: (body: {
+      tx_ids: string[];
+      category_id?: string | null;
+      add_tags?: string[];
+      remove_tags?: string[];
+      is_excluded_from_cashflow?: boolean;
+      is_reviewed?: boolean;
+    }) =>
+      apiRequest('/api/v1/transactions/bulk', {
+        method: 'POST',
+        body,
+        schema: TransactionBulkResponseSchema,
+      }),
+    onSuccess: (_data, vars) => {
+      invalidateLedger();
+      if (!vars.remove_tags) {
+        setBulkTagInput('');
+      }
+    },
+  });
+
+  const unsplitTx = useMutation({
+    mutationFn: (txId: string) =>
+      apiRequest(`/api/v1/transactions/${encodeURIComponent(txId)}/split`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      setSelectedIds([]);
+      invalidateLedger();
+    },
+  });
+
   const matchTransfers = useMutation({
     mutationFn: () => apiRequest('/api/v1/transactions/match-transfers', { method: 'POST' }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      void queryClient.invalidateQueries({ queryKey: ['cashflow'] });
-      void queryClient.invalidateQueries({ queryKey: ['budgets'] });
-    },
+    onSuccess: invalidateLedger,
   });
 
   const createRule = useMutation({
@@ -141,15 +204,14 @@ export function TransactionsPage() {
     },
     onSuccess: ({ applied }) => {
       void queryClient.invalidateQueries({ queryKey: ['rules'] });
-      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      void queryClient.invalidateQueries({ queryKey: ['cashflow'] });
-      void queryClient.invalidateQueries({ queryKey: ['budgets'] });
+      invalidateLedger();
       setRuleName('');
       setMatchValue('');
       setRuleAccountId('');
       setAmountDirection('');
       setHasSecondFilter(false);
       setMatchValue2('');
+      setStopProcessing(true);
       setPreviewData(null);
       setRuleError(null);
       setRuleStatus(
@@ -160,6 +222,34 @@ export function TransactionsPage() {
     },
     onError: (err) => {
       setRuleError(err instanceof ApiError ? err.message : 'Failed to create rule.');
+    },
+  });
+
+  const patchRule = useMutation({
+    mutationFn: ({
+      ruleId,
+      body,
+    }: {
+      ruleId: string;
+      body: { is_active?: boolean; stop_processing?: boolean; priority?: number };
+    }) =>
+      apiRequest(`/api/v1/rules/${encodeURIComponent(ruleId)}`, {
+        method: 'PATCH',
+        body,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['rules'] });
+    },
+  });
+
+  const reorderRules = useMutation({
+    mutationFn: (ruleIds: string[]) =>
+      apiRequest('/api/v1/rules/reorder', {
+        method: 'PUT',
+        body: { rule_ids: ruleIds },
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['rules'] });
     },
   });
 
@@ -178,9 +268,7 @@ export function TransactionsPage() {
         schema: ApplyRulesResponseSchema,
       }),
     onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
-      void queryClient.invalidateQueries({ queryKey: ['cashflow'] });
-      void queryClient.invalidateQueries({ queryKey: ['budgets'] });
+      invalidateLedger();
       setRuleStatus(
         res.dry_run
           ? `Dry run: ${res.updated_count} transaction(s) would be updated (${res.matched_count} matched).`
@@ -276,6 +364,7 @@ export function TransactionsPage() {
     setMatchValue2('');
     setAssignCategoryId(catId);
     setMarkAsTransfer(Boolean(tx.is_internal_transfer || isTransferCat));
+    setStopProcessing(true);
     setRuleError(null);
     setRuleStatus(null);
     setRulesOpen(true);
@@ -283,11 +372,69 @@ export function TransactionsPage() {
 
   const items = txQuery.data?.items ?? [];
   const filtered = useMemo(() => {
-    if (tab === 'review') return items.filter((t) => !t.is_reviewed);
-    if (tab === 'pending') return items.filter((t) => t.status === 'pending');
-    if (tab === 'transfers') return items.filter((t) => t.is_internal_transfer);
-    return items;
+    const visible = items.filter((t) => t.status !== 'split_parent');
+    if (tab === 'review') return visible.filter((t) => !t.is_reviewed);
+    if (tab === 'pending') return visible.filter((t) => t.status === 'pending');
+    if (tab === 'transfers') return visible.filter((t) => t.is_internal_transfer);
+    return visible;
   }, [items, tab]);
+
+  const availableTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const tx of items) {
+      for (const tg of tx.tags ?? []) {
+        if (tg.trim()) set.add(tg.trim());
+      }
+    }
+    if (tagFilter.trim()) set.add(tagFilter.trim());
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [items, tagFilter]);
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((tx) => selectedSet.has(tx.id));
+
+  const toggleSelectRow = (txId: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(txId) ? prev.filter((id) => id !== txId) : [...prev, txId],
+    );
+  };
+
+  const toggleSelectAll = () => {
+    if (allFilteredSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(filtered.map((tx) => tx.id));
+    }
+  };
+
+  const moveRule = (ruleId: string, direction: -1 | 1) => {
+    const current = [...(rulesQuery.data?.rules ?? [])];
+    const idx = current.findIndex((r) => r.id === ruleId);
+    const swapIdx = idx + direction;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= current.length) return;
+    const target = current[swapIdx]!;
+    current[swapIdx] = current[idx]!;
+    current[idx] = target;
+    reorderRules.mutate(current.map((r) => r.id));
+  };
+
+  const formatRuleActionLabel = (rule: CategorizationRuleDTO): string => {
+    const parts: string[] = [];
+    if (rule.assign_category_id) {
+      const catName =
+        (categoriesQuery.data?.categories ?? []).find((c) => c.id === rule.assign_category_id)
+          ?.name ?? rule.assign_category_id;
+      parts.push(`Set Category → ${catName}`);
+    }
+    if (rule.assign_merchant_name) {
+      parts.push(`Rename Merchant → ${rule.assign_merchant_name}`);
+    }
+    if (rule.mark_as_transfer) {
+      parts.push('Mark as Transfer');
+    }
+    return parts.length > 0 ? parts.join(' · ') : 'No action';
+  };
 
   const handleDownloadCsv = () => {
     const csv = exportTransactionsCsv(filtered);
@@ -306,6 +453,7 @@ export function TransactionsPage() {
     setRuleStatus(null);
     createRule.mutate({
       name: ruleName.trim(),
+      stop_processing: stopProcessing,
       ...buildRuleConditionPayload(),
     });
   };
@@ -364,13 +512,30 @@ export function TransactionsPage() {
               ))}
             </Select>
           </div>
-          {(search || accountFilter || categoryFilter) && (
+          <div className="w-40">
+            <Select
+              compact
+              data-testid="tx-tag-filter"
+              aria-label="Filter by tag"
+              value={tagFilter}
+              onChange={(e) => setTagFilter(e.target.value)}
+            >
+              <option value="">All tags</option>
+              {availableTags.map((tg) => (
+                <option key={tg} value={tg}>
+                  #{tg}
+                </option>
+              ))}
+            </Select>
+          </div>
+          {(search || accountFilter || categoryFilter || tagFilter) && (
             <button
               type="button"
               onClick={() => {
                 setSearch('');
                 setAccountFilter('');
                 setCategoryFilter('');
+                setTagFilter('');
               }}
               className="rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer"
               style={{
@@ -385,6 +550,21 @@ export function TransactionsPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="open-categories-btn"
+            onClick={() => setCategoriesModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium cursor-pointer"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <FolderCog className="h-3.5 w-3.5" />
+            <span>Categories</span>
+          </button>
+
           <button
             type="button"
             data-testid="open-rules-btn"
@@ -499,6 +679,113 @@ export function TransactionsPage() {
         </div>
       )}
 
+      {/* Sticky Multi-Select Bulk Action Bar (v3.1.0) */}
+      {selectedIds.length > 0 && (
+        <div
+          data-testid="tx-bulk-bar"
+          className="sticky top-2 z-20 rounded-xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm"
+          style={{
+            borderColor: 'var(--brand-primary)',
+            backgroundColor: 'var(--bg-surface)',
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <span className="font-semibold" style={{ color: 'var(--brand-primary)' }}>
+              {selectedIds.length} selected
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="underline cursor-pointer"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              Clear
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Bulk category"
+              data-testid="bulk-category-select"
+              value={bulkCategoryId}
+              onChange={(e) => setBulkCategoryId(e.target.value)}
+              className="rounded-lg border px-2 py-1 text-xs"
+              style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+            >
+              <option value="">Set Category…</option>
+              {(categoriesQuery.data?.categories ?? []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              data-testid="bulk-apply-category-btn"
+              disabled={!bulkCategoryId || bulkTxMutation.isPending}
+              onClick={() =>
+                bulkTxMutation.mutate({ tx_ids: selectedIds, category_id: bulkCategoryId })
+              }
+              className="rounded-lg px-2.5 py-1 font-medium text-white cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--brand-primary)' }}
+            >
+              Apply Category
+            </button>
+            <div className="inline-flex items-center gap-1">
+              <input
+                type="text"
+                data-testid="bulk-tag-input"
+                placeholder="Tag name…"
+                value={bulkTagInput}
+                onChange={(e) => setBulkTagInput(e.target.value)}
+                className="w-28 rounded-lg border px-2 py-1 text-xs"
+                style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+              />
+              <button
+                type="button"
+                data-testid="bulk-add-tag-btn"
+                disabled={!bulkTagInput.trim() || bulkTxMutation.isPending}
+                onClick={() =>
+                  bulkTxMutation.mutate({
+                    tx_ids: selectedIds,
+                    add_tags: [bulkTagInput.trim()],
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-medium cursor-pointer disabled:opacity-50"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+              >
+                <Tag className="h-3 w-3" />
+                <span>Add Tag</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              data-testid="bulk-review-btn"
+              disabled={bulkTxMutation.isPending}
+              onClick={() => bulkTxMutation.mutate({ tx_ids: selectedIds, is_reviewed: true })}
+              className="rounded-lg border px-2.5 py-1 font-medium cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--fin-gain)' }}
+            >
+              Mark Reviewed
+            </button>
+            <button
+              type="button"
+              data-testid="bulk-exclude-btn"
+              disabled={bulkTxMutation.isPending}
+              onClick={() =>
+                bulkTxMutation.mutate({
+                  tx_ids: selectedIds,
+                  is_excluded_from_cashflow: true,
+                })
+              }
+              className="rounded-lg border px-2.5 py-1 font-medium cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+            >
+              Exclude from Cashflow
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Ledger Table */}
       <div
         className="rounded-[14px] border overflow-x-auto"
@@ -514,6 +801,16 @@ export function TransactionsPage() {
                 borderColor: 'var(--border-subtle)',
               }}
             >
+              <th className="w-9 px-3 py-2.5 text-center">
+                <input
+                  type="checkbox"
+                  data-testid="tx-select-all"
+                  aria-label="Select all transactions"
+                  checked={allFilteredSelected}
+                  onChange={toggleSelectAll}
+                  className="cursor-pointer"
+                />
+              </th>
               <th className="text-left px-4 py-2.5 font-medium">Date</th>
               <th className="text-left px-4 py-2.5 font-medium">Account</th>
               <th className="text-left px-4 py-2.5 font-medium">Merchant</th>
@@ -523,114 +820,212 @@ export function TransactionsPage() {
             </tr>
           </thead>
           <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-            {filtered.map((tx) => (
-              <tr key={tx.id}>
-                <td className="px-4 py-3 text-xs tabular-nums whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
-                  {tx.posted_date}
-                </td>
-                <td className="px-4 py-3 whitespace-nowrap">
-                  {tx.account_name ? (
-                    <span
-                      className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium"
-                      style={{
-                        borderColor: 'var(--border-subtle)',
-                        backgroundColor: 'var(--bg-surface-subtle)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      <InstitutionBadge
-                        institutionId={tx.institution_id}
-                        accountName={tx.account_name}
-                        logoDataUrl={tx.account_logo_data_url}
-                        size="xs"
-                      />
-                      <span>
-                        {tx.account_name}
-                        {tx.account_mask_last4 ? ` ••${tx.account_mask_last4}` : ''}
+            {filtered.map((tx) => {
+              const merchantLabel = tx.merchant_normalized ?? tx.merchant_raw;
+              const isSplitChild = Boolean(tx.parent_transaction_id);
+              return (
+                <tr key={tx.id}>
+                  <td className="px-3 py-3 text-center">
+                    <input
+                      type="checkbox"
+                      data-testid={`tx-select-${tx.id}`}
+                      aria-label={`Select ${merchantLabel}`}
+                      checked={selectedSet.has(tx.id)}
+                      onChange={() => toggleSelectRow(tx.id)}
+                      className="cursor-pointer"
+                    />
+                  </td>
+                  <td className="px-4 py-3 text-xs tabular-nums whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
+                    {tx.posted_date}
+                  </td>
+                  <td className="px-4 py-3 whitespace-nowrap">
+                    {tx.account_name ? (
+                      <span
+                        className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                        style={{
+                          borderColor: 'var(--border-subtle)',
+                          backgroundColor: 'var(--bg-surface-subtle)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        <InstitutionBadge
+                          institutionId={tx.institution_id}
+                          accountName={tx.account_name}
+                          logoDataUrl={tx.account_logo_data_url}
+                          size="xs"
+                        />
+                        <span>
+                          {tx.account_name}
+                          {tx.account_mask_last4 ? ` ••${tx.account_mask_last4}` : ''}
+                        </span>
                       </span>
-                    </span>
-                  ) : (
-                    <span className="text-xs" style={{ color: 'var(--text-muted)' }}>—</span>
-                  )}
-                </td>
-                <td className="px-4 py-3">
-                  <div className="font-medium">
-                    {tx.merchant_normalized ?? tx.merchant_raw}
-                  </div>
-                  <div className="text-xs flex items-center gap-2" style={{ color: 'var(--text-muted)' }}>
-                    <span className="truncate max-w-[260px]">{tx.description_raw}</span>
-                    {tx.is_internal_transfer && <span>⇄ Transfer</span>}
-                  </div>
-                </td>
-                <td className="px-4 py-3">
-                  <select
-                    aria-label="Category"
-                    value={tx.category_id ?? ''}
-                    onChange={(e) => {
-                      const nextId = e.target.value || null;
-                      const catName =
-                        (categoriesQuery.data?.categories ?? []).find((c) => c.id === nextId)?.name ??
-                        'Uncategorized';
-                      patchTx.mutate({
-                        id: tx.id,
-                        body: { category_id: nextId },
-                        ...(nextId ? { meta: { tx, categoryName: catName } } : {}),
-                      });
-                    }}
-                    className="rounded-md border px-2 py-1 text-xs"
-                    style={{
-                      borderColor: 'var(--border-subtle)',
-                      backgroundColor: 'var(--bg-surface)',
-                    }}
-                  >
-                    <option value="">Uncategorized</option>
-                    {(categoriesQuery.data?.categories ?? []).map((cat) => (
-                      <option key={cat.id} value={cat.id}>
-                        {cat.name}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td
-                  className="px-4 py-3 text-right font-semibold whitespace-nowrap"
-                  style={{
-                    color: tx.amount_minor > 0 ? 'var(--fin-gain)' : 'var(--text-primary)',
-                  }}
-                >
-                  <SensitiveValue kind="money" amountMinor={tx.amount_minor} signed />
-                </td>
-                <td className="px-4 py-3 text-center">
-                  <div className="inline-flex items-center gap-1">
-                    <button
-                      type="button"
-                      aria-label="Create rule from transaction"
-                      title="Set up rule from this transaction"
-                      onClick={() => openRuleModalFromTx(tx)}
-                      className="p-1 rounded cursor-pointer"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      <Wand2 className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Mark reviewed"
-                      onClick={() =>
+                    ) : (
+                      <span className="text-xs" style={{ color: 'var(--text-muted)' }}>—</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-2">
+                      <MerchantBadge merchant={merchantLabel} size="sm" />
+                      <div className="min-w-0">
+                        <div className="font-medium flex flex-wrap items-center gap-1.5">
+                          <span>{merchantLabel}</span>
+                          {isSplitChild && (
+                            <span
+                              className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                              style={{
+                                backgroundColor: 'var(--brand-subtle)',
+                                color: 'var(--brand-primary)',
+                              }}
+                            >
+                              Split Part
+                            </span>
+                          )}
+                          {tx.is_excluded_from_cashflow && (
+                            <span
+                              className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                              style={{
+                                backgroundColor: 'var(--bg-surface-subtle)',
+                                color: 'var(--text-muted)',
+                              }}
+                            >
+                              Excluded
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs flex flex-wrap items-center gap-1.5 mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          <span className="truncate max-w-[260px]">{tx.description_raw}</span>
+                          {tx.is_internal_transfer && <span>⇄ Transfer</span>}
+                          {(tx.tags ?? []).map((tg) => (
+                            <span
+                              key={tg}
+                              data-testid={`tx-tag-${tx.id}-${tg}`}
+                              className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium"
+                              style={{
+                                borderColor: 'var(--border-subtle)',
+                                backgroundColor: 'var(--bg-surface-subtle)',
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              <span>#{tg}</span>
+                              <button
+                                type="button"
+                                aria-label={`Remove tag ${tg}`}
+                                onClick={() =>
+                                  bulkTxMutation.mutate({
+                                    tx_ids: [tx.id],
+                                    remove_tags: [tg],
+                                  })
+                                }
+                                className="cursor-pointer opacity-70 hover:opacity-100"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-4 py-3">
+                    <select
+                      aria-label="Category"
+                      value={tx.category_id ?? ''}
+                      onChange={(e) => {
+                        const nextId = e.target.value || null;
+                        const catName =
+                          (categoriesQuery.data?.categories ?? []).find((c) => c.id === nextId)?.name ??
+                          'Uncategorized';
                         patchTx.mutate({
                           id: tx.id,
-                          body: { is_reviewed: !tx.is_reviewed },
-                        })
-                      }
-                      className="p-1 rounded cursor-pointer"
+                          body: { category_id: nextId },
+                          ...(nextId ? { meta: { tx, categoryName: catName } } : {}),
+                        });
+                      }}
+                      className="rounded-md border px-2 py-1 text-xs"
                       style={{
-                        color: tx.is_reviewed ? 'var(--status-fresh)' : 'var(--text-muted)',
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-surface)',
                       }}
                     >
-                      <CheckCircle2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
+                      <option value="">Uncategorized</option>
+                      {(categoriesQuery.data?.categories ?? []).map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {cat.name}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td
+                    className="px-4 py-3 text-right font-semibold whitespace-nowrap"
+                    style={{
+                      color: tx.amount_minor > 0 ? 'var(--fin-gain)' : 'var(--text-primary)',
+                    }}
+                  >
+                    <SensitiveValue kind="money" amountMinor={tx.amount_minor} signed />
+                  </td>
+                  <td className="px-4 py-3 text-center">
+                    <div className="inline-flex items-center gap-1">
+                      {isSplitChild ? (
+                        <button
+                          type="button"
+                          data-testid={`tx-unsplit-btn-${tx.id}`}
+                          aria-label={`Unsplit ${merchantLabel}`}
+                          title="Unsplit transaction and restore original"
+                          disabled={unsplitTx.isPending}
+                          onClick={() => unsplitTx.mutate(tx.id)}
+                          className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium cursor-pointer"
+                          style={{
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          <Undo2 className="h-3 w-3" />
+                          <span>Unsplit</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid={`tx-split-btn-${tx.id}`}
+                          aria-label={`Split ${merchantLabel}`}
+                          title="Split transaction across multiple categories"
+                          onClick={() => setSplitTx(tx)}
+                          className="p-1 rounded cursor-pointer"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          <Scissors className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-label="Create rule from transaction"
+                        title="Set up rule from this transaction"
+                        onClick={() => openRuleModalFromTx(tx)}
+                        className="p-1 rounded cursor-pointer"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <Wand2 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Mark reviewed"
+                        onClick={() =>
+                          patchTx.mutate({
+                            id: tx.id,
+                            body: { is_reviewed: !tx.is_reviewed },
+                          })
+                        }
+                        className="p-1 rounded cursor-pointer"
+                        style={{
+                          color: tx.is_reviewed ? 'var(--status-fresh)' : 'var(--text-muted)',
+                        }}
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
         {filtered.length === 0 && (
@@ -640,7 +1035,7 @@ export function TransactionsPage() {
         )}
       </div>
 
-      {/* Categorization Rules Modal */}
+      {/* Categorization Rules Modal (Visual IF / THEN Builder v3.1.0) */}
       {rulesOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
@@ -649,7 +1044,7 @@ export function TransactionsPage() {
           aria-label="Categorization Rules"
         >
           <div
-            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-[14px] border p-6 space-y-5"
+            className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-[14px] border p-6 space-y-5"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-subtle)',
@@ -657,7 +1052,12 @@ export function TransactionsPage() {
             }}
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold">Categorization Rules</h2>
+              <div>
+                <h2 className="text-lg font-semibold">Categorization Rules</h2>
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  Ordered IF / THEN rules run top-to-bottom until a matching rule stops processing.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setRulesOpen(false)}
@@ -688,7 +1088,7 @@ export function TransactionsPage() {
             )}
 
             <form onSubmit={handleCreateRule} className="space-y-3 rounded-xl border p-4" style={{ borderColor: 'var(--border-subtle)' }}>
-              <div className="text-xs font-semibold">Create New Rule</div>
+              <div className="text-xs font-semibold">Create Visual IF / THEN Rule</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
                   type="text"
@@ -699,92 +1099,210 @@ export function TransactionsPage() {
                   className="rounded-lg border px-3 py-2 text-xs"
                   style={{ borderColor: 'var(--border-strong)' }}
                 />
-                <select
-                  value={assignCategoryId}
-                  onChange={(e) => setAssignCategoryId(e.target.value)}
-                  className="rounded-lg border px-3 py-2 text-xs"
-                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
-                >
-                  <option value="">Select Category…</option>
-                  {(categoriesQuery.data?.categories ?? []).map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={matchField}
-                  onChange={(e) =>
-                    setMatchField(e.target.value as 'merchant' | 'description' | 'any')
-                  }
-                  className="rounded-lg border px-3 py-2 text-xs"
-                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
-                >
-                  <option value="merchant">Merchant</option>
-                  <option value="description">Raw Description</option>
-                  <option value="any">Merchant or Description</option>
-                </select>
-                <select
-                  value={matchOperator}
-                  onChange={(e) =>
-                    setMatchOperator(e.target.value as 'contains' | 'equals' | 'prefix' | 'regex')
-                  }
-                  className="rounded-lg border px-3 py-2 text-xs"
-                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
-                >
-                  <option value="contains">Contains</option>
-                  <option value="prefix">Starts With</option>
-                  <option value="equals">Exact Match</option>
-                  <option value="regex">Regex (ReDoS-guarded)</option>
-                </select>
+                <div className="flex items-center gap-2">
+                  <span
+                    className="rounded px-2 py-1 text-[10px] font-bold uppercase tracking-wider shrink-0"
+                    style={{ backgroundColor: 'var(--fin-gain-bg)', color: 'var(--fin-gain)' }}
+                  >
+                    THEN
+                  </span>
+                  <select
+                    value={assignCategoryId}
+                    onChange={(e) => setAssignCategoryId(e.target.value)}
+                    className="flex-1 rounded-lg border px-3 py-2 text-xs"
+                    style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                  >
+                    <option value="">Select Category…</option>
+                    {(categoriesQuery.data?.categories ?? []).map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <select
-                  data-testid="rule-account-select"
-                  value={ruleAccountId}
-                  onChange={(e) => setRuleAccountId(e.target.value)}
-                  className="rounded-lg border px-3 py-2 text-xs"
-                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
-                >
-                  <option value="">All Accounts</option>
-                  {(accountsQuery.data?.accounts ?? []).map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.name}{acc.mask_last4 ? ` (••${acc.mask_last4})` : ''}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  data-testid="rule-direction-select"
-                  value={amountDirection}
-                  onChange={(e) =>
-                    setAmountDirection(e.target.value as '' | 'inflow' | 'outflow')
-                  }
-                  className="rounded-lg border px-3 py-2 text-xs"
-                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
-                >
-                  <option value="">Any Direction</option>
-                  <option value="outflow">Outflows only (-)</option>
-                  <option value="inflow">Inflows only (+)</option>
-                </select>
-              </div>
-              <div className="flex gap-2 items-center">
+
+              <div
+                className="rounded-lg border p-3 space-y-2.5"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-surface-subtle)',
+                }}
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className="rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider"
+                    style={{ backgroundColor: 'var(--brand-subtle)', color: 'var(--brand-primary)' }}
+                  >
+                    IF
+                  </span>
+                  <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    Transaction matches these conditions
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    value={matchField}
+                    onChange={(e) =>
+                      setMatchField(e.target.value as 'merchant' | 'description' | 'any')
+                    }
+                    className="rounded-lg border px-3 py-2 text-xs"
+                    style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                  >
+                    <option value="merchant">Merchant</option>
+                    <option value="description">Raw Description</option>
+                    <option value="any">Merchant or Description</option>
+                  </select>
+                  <select
+                    value={matchOperator}
+                    onChange={(e) =>
+                      setMatchOperator(e.target.value as 'contains' | 'equals' | 'prefix' | 'regex')
+                    }
+                    className="rounded-lg border px-3 py-2 text-xs"
+                    style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                  >
+                    <option value="contains">Contains</option>
+                    <option value="prefix">Starts With</option>
+                    <option value="equals">Exact Match</option>
+                    <option value="regex">Regex (ReDoS-guarded)</option>
+                  </select>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    data-testid="rule-account-select"
+                    value={ruleAccountId}
+                    onChange={(e) => setRuleAccountId(e.target.value)}
+                    className="rounded-lg border px-3 py-2 text-xs"
+                    style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                  >
+                    <option value="">All Accounts</option>
+                    {(accountsQuery.data?.accounts ?? []).map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name}{acc.mask_last4 ? ` (••${acc.mask_last4})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    data-testid="rule-direction-select"
+                    value={amountDirection}
+                    onChange={(e) =>
+                      setAmountDirection(e.target.value as '' | 'inflow' | 'outflow')
+                    }
+                    className="rounded-lg border px-3 py-2 text-xs"
+                    style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                  >
+                    <option value="">Any Direction</option>
+                    <option value="outflow">Outflows only (-)</option>
+                    <option value="inflow">Inflows only (+)</option>
+                  </select>
+                </div>
                 <input
                   type="text"
                   required
                   placeholder="Match pattern (e.g. WHOLEFDS)"
                   value={matchValue}
                   onChange={(e) => setMatchValue(e.target.value)}
-                  className="flex-1 rounded-lg border px-3 py-2 text-xs"
-                  style={{ borderColor: 'var(--border-strong)' }}
+                  className="w-full rounded-lg border px-3 py-2 text-xs"
+                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
                 />
-                <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer whitespace-nowrap">
-                  <input
-                    type="checkbox"
-                    checked={markAsTransfer}
-                    onChange={(e) => setMarkAsTransfer(e.target.checked)}
-                  />
-                  <span>Mark as transfer</span>
-                </label>
+
+                {!hasSecondFilter ? (
+                  <button
+                    type="button"
+                    onClick={() => setHasSecondFilter(true)}
+                    className="text-xs font-medium underline cursor-pointer self-start"
+                    style={{ color: 'var(--brand-primary)' }}
+                  >
+                    + Combine with 2nd filter (AND / OR)
+                  </button>
+                ) : (
+                  <div
+                    className="flex flex-wrap gap-2 items-center rounded-lg border p-2.5"
+                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                  >
+                    <select
+                      data-testid="rule-combinator-select"
+                      value={matchCombinator}
+                      onChange={(e) => setMatchCombinator(e.target.value as 'AND' | 'OR')}
+                      className="rounded-lg border px-2 py-1.5 text-xs font-semibold"
+                      style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                    >
+                      <option value="AND">AND</option>
+                      <option value="OR">OR</option>
+                    </select>
+                    <select
+                      data-testid="rule-field2-select"
+                      value={matchField2}
+                      onChange={(e) =>
+                        setMatchField2(e.target.value as 'merchant' | 'description' | 'any')
+                      }
+                      className="rounded-lg border px-2 py-1.5 text-xs"
+                      style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                    >
+                      <option value="merchant">Merchant</option>
+                      <option value="description">Raw Description</option>
+                      <option value="any">Merchant or Description</option>
+                    </select>
+                    <select
+                      data-testid="rule-operator2-select"
+                      value={matchOperator2}
+                      onChange={(e) =>
+                        setMatchOperator2(
+                          e.target.value as 'contains' | 'equals' | 'prefix' | 'regex',
+                        )
+                      }
+                      className="rounded-lg border px-2 py-1.5 text-xs"
+                      style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                    >
+                      <option value="contains">Contains</option>
+                      <option value="prefix">Starts With</option>
+                      <option value="equals">Exact Match</option>
+                      <option value="regex">Regex (ReDoS-guarded)</option>
+                    </select>
+                    <input
+                      data-testid="rule-value2-input"
+                      type="text"
+                      placeholder="2nd match pattern"
+                      value={matchValue2}
+                      onChange={(e) => setMatchValue2(e.target.value)}
+                      className="flex-1 min-w-[140px] rounded-lg border px-2.5 py-1.5 text-xs"
+                      style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHasSecondFilter(false);
+                        setMatchValue2('');
+                      }}
+                      className="text-xs font-medium cursor-pointer px-2 py-1"
+                      style={{ color: 'var(--status-error)' }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={markAsTransfer}
+                      onChange={(e) => setMarkAsTransfer(e.target.checked)}
+                    />
+                    <span>Mark as transfer</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      data-testid="rule-stop-processing-checkbox"
+                      checked={stopProcessing}
+                      onChange={(e) => setStopProcessing(e.target.checked)}
+                    />
+                    <span>Stop processing further rules</span>
+                  </label>
+                </div>
                 <button
                   type="submit"
                   disabled={createRule.isPending}
@@ -796,82 +1314,6 @@ export function TransactionsPage() {
                     : 'Save Rule'}
                 </button>
               </div>
-
-              {!hasSecondFilter ? (
-                <button
-                  type="button"
-                  onClick={() => setHasSecondFilter(true)}
-                  className="text-xs font-medium underline cursor-pointer self-start"
-                  style={{ color: 'var(--brand-primary)' }}
-                >
-                  + Combine with 2nd filter (AND / OR)
-                </button>
-              ) : (
-                <div
-                  className="flex flex-wrap gap-2 items-center rounded-lg border p-2.5"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
-                >
-                  <select
-                    data-testid="rule-combinator-select"
-                    value={matchCombinator}
-                    onChange={(e) => setMatchCombinator(e.target.value as 'AND' | 'OR')}
-                    className="rounded-lg border px-2 py-1.5 text-xs font-semibold"
-                    style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
-                  >
-                    <option value="AND">AND</option>
-                    <option value="OR">OR</option>
-                  </select>
-                  <select
-                    data-testid="rule-field2-select"
-                    value={matchField2}
-                    onChange={(e) =>
-                      setMatchField2(e.target.value as 'merchant' | 'description' | 'any')
-                    }
-                    className="rounded-lg border px-2 py-1.5 text-xs"
-                    style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
-                  >
-                    <option value="merchant">Merchant</option>
-                    <option value="description">Raw Description</option>
-                    <option value="any">Merchant or Description</option>
-                  </select>
-                  <select
-                    data-testid="rule-operator2-select"
-                    value={matchOperator2}
-                    onChange={(e) =>
-                      setMatchOperator2(
-                        e.target.value as 'contains' | 'equals' | 'prefix' | 'regex',
-                      )
-                    }
-                    className="rounded-lg border px-2 py-1.5 text-xs"
-                    style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
-                  >
-                    <option value="contains">Contains</option>
-                    <option value="prefix">Starts With</option>
-                    <option value="equals">Exact Match</option>
-                    <option value="regex">Regex (ReDoS-guarded)</option>
-                  </select>
-                  <input
-                    data-testid="rule-value2-input"
-                    type="text"
-                    placeholder="2nd match pattern"
-                    value={matchValue2}
-                    onChange={(e) => setMatchValue2(e.target.value)}
-                    className="flex-1 min-w-[140px] rounded-lg border px-2.5 py-1.5 text-xs"
-                    style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHasSecondFilter(false);
-                      setMatchValue2('');
-                    }}
-                    className="text-xs font-medium cursor-pointer px-2 py-1"
-                    style={{ color: 'var(--status-error)' }}
-                  >
-                    Remove
-                  </button>
-                </div>
-              )}
 
               {(previewLoading || previewError || previewData) && (
                 <div
@@ -927,7 +1369,7 @@ export function TransactionsPage() {
 
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold">
-                Active Rules ({rulesQuery.data?.rules.length ?? 0})
+                Rule Pipeline ({rulesQuery.data?.rules.length ?? 0})
               </div>
               <div className="flex gap-2">
                 <button
@@ -940,24 +1382,40 @@ export function TransactionsPage() {
                 </button>
                 <button
                   type="button"
+                  data-testid="run-rules-now-btn"
                   onClick={() => applyRules.mutate(false)}
                   className="rounded-lg px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
                   style={{ backgroundColor: 'var(--fin-gain)' }}
                 >
-                  Apply All Rules
+                  Run Rules Now
                 </button>
               </div>
             </div>
 
             <div className="divide-y rounded-xl border" style={{ borderColor: 'var(--border-subtle)' }}>
-              {(rulesQuery.data?.rules ?? []).map((r) => {
+              {(rulesQuery.data?.rules ?? []).map((r, idx, arr) => {
                 const scopedAccount = r.account_id
                   ? (accountsQuery.data?.accounts ?? []).find((a) => a.id === r.account_id)
                   : null;
+                const stopFlag = r.stop_processing ?? true;
                 return (
-                  <div key={r.id} className="p-3 flex items-center justify-between text-xs">
-                    <div className="space-y-1">
+                  <div
+                    key={r.id}
+                    data-testid={`rule-card-${r.id}`}
+                    className="p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    style={{ opacity: r.is_active ? 1 : 0.65 }}
+                  >
+                    <div className="space-y-1.5 min-w-0 flex-1">
                       <div className="font-medium flex flex-wrap items-center gap-1.5">
+                        <span
+                          className="rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums"
+                          style={{
+                            backgroundColor: 'var(--bg-surface-subtle)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          #{idx + 1}
+                        </span>
                         <span>{r.name}</span>
                         {r.account_id && (
                           <span
@@ -982,28 +1440,105 @@ export function TransactionsPage() {
                           </span>
                         )}
                       </div>
-                      <div style={{ color: 'var(--text-muted)' }}>
-                        {r.match_field} {r.match_operator} "{r.match_value}"
-                        {r.match_combinator && r.match_field_2 && r.match_operator_2 && r.match_value_2 && (
-                          <span>
-                            {' '}
-                            <strong style={{ color: 'var(--text-primary)' }}>
-                              {r.match_combinator}
-                            </strong>{' '}
-                            {r.match_field_2} {r.match_operator_2} "{r.match_value_2}"
-                          </span>
-                        )}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span
+                          className="rounded px-1.5 py-0.5 font-bold uppercase"
+                          style={{ backgroundColor: 'var(--brand-subtle)', color: 'var(--brand-primary)' }}
+                        >
+                          IF
+                        </span>
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          {r.match_field} {r.match_operator} "{r.match_value}"
+                          {r.match_combinator && r.match_field_2 && r.match_operator_2 && r.match_value_2 && (
+                            <span>
+                              {' '}
+                              <strong style={{ color: 'var(--text-primary)' }}>
+                                {r.match_combinator}
+                              </strong>{' '}
+                              {r.match_field_2} {r.match_operator_2} "{r.match_value_2}"
+                            </span>
+                          )}
+                        </span>
+                        <span
+                          className="rounded px-1.5 py-0.5 font-bold uppercase ml-1"
+                          style={{ backgroundColor: 'var(--fin-gain-bg)', color: 'var(--fin-gain)' }}
+                        >
+                          THEN
+                        </span>
+                        <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                          {formatRuleActionLabel(r)}
+                        </span>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      aria-label={`Delete ${r.name}`}
-                      onClick={() => deleteRule.mutate(r.id)}
-                      className="p-1.5 rounded cursor-pointer"
-                      style={{ color: 'var(--status-error)' }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        data-testid={`rule-stop-toggle-${r.id}`}
+                        onClick={() =>
+                          patchRule.mutate({
+                            ruleId: r.id,
+                            body: { stop_processing: !stopFlag },
+                          })
+                        }
+                        className="rounded border px-2 py-0.5 text-[10px] font-medium cursor-pointer"
+                        style={{
+                          borderColor: stopFlag ? 'var(--brand-primary)' : 'var(--border-subtle)',
+                          backgroundColor: stopFlag ? 'var(--brand-subtle)' : 'transparent',
+                          color: stopFlag ? 'var(--brand-primary)' : 'var(--text-muted)',
+                        }}
+                      >
+                        {stopFlag ? 'Stops Chain' : 'Continues'}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`rule-active-toggle-${r.id}`}
+                        onClick={() =>
+                          patchRule.mutate({
+                            ruleId: r.id,
+                            body: { is_active: !r.is_active },
+                          })
+                        }
+                        className="rounded border px-2 py-0.5 text-[10px] font-medium cursor-pointer"
+                        style={{
+                          borderColor: r.is_active ? 'var(--fin-gain)' : 'var(--border-subtle)',
+                          backgroundColor: r.is_active ? 'var(--fin-gain-bg)' : 'transparent',
+                          color: r.is_active ? 'var(--fin-gain)' : 'var(--text-muted)',
+                        }}
+                      >
+                        {r.is_active ? 'Active' : 'Paused'}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`rule-move-up-${r.id}`}
+                        disabled={idx === 0 || reorderRules.isPending}
+                        aria-label={`Move ${r.name} up`}
+                        onClick={() => moveRule(r.id, -1)}
+                        className="p-1 rounded border cursor-pointer disabled:opacity-35"
+                        style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`rule-move-down-${r.id}`}
+                        disabled={idx === arr.length - 1 || reorderRules.isPending}
+                        aria-label={`Move ${r.name} down`}
+                        onClick={() => moveRule(r.id, 1)}
+                        className="p-1 rounded border cursor-pointer disabled:opacity-35"
+                        style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Delete ${r.name}`}
+                        onClick={() => deleteRule.mutate(r.id)}
+                        className="p-1.5 rounded cursor-pointer"
+                        style={{ color: 'var(--status-error)' }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -1015,6 +1550,29 @@ export function TransactionsPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {splitTx && (
+        <SplitTransactionModal
+          tx={splitTx}
+          categories={categoriesQuery.data?.categories ?? []}
+          onClose={() => setSplitTx(null)}
+          onSplitSuccess={() => {
+            setSelectedIds([]);
+            invalidateLedger();
+          }}
+        />
+      )}
+
+      {categoriesModalOpen && (
+        <CategoryManagerModal
+          categories={categoriesQuery.data?.categories ?? []}
+          onClose={() => setCategoriesModalOpen(false)}
+          onChanged={() => {
+            void queryClient.invalidateQueries({ queryKey: ['categories'] });
+            invalidateLedger();
+          }}
+        />
       )}
     </div>
   );
