@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from typing import Any
 
 from sqlalchemy import and_, select
@@ -23,6 +24,45 @@ from app.services.rag_service import _scoped_documents_stmt
 
 _HOUSING_RE_TERMS = ("housing", "rent", "mortgage", "hoa", "lease")
 _CHILDCARE_RE_TERMS = ("childcare", "daycare", "tuition", "school", "preschool", "nanny", "529", "dependent", "child")
+
+
+def _filed_tax_years(db: Session, ctx: ViewerContext) -> set[int]:
+    """Return set of tax years covered by visible VaultDocument(category='tax_returns')."""
+    import json
+    import re
+    from sqlalchemy import or_
+    from app.db.models import VaultDocument
+
+    years: set[int] = set()
+    docs = list(
+        db.scalars(
+            select(VaultDocument).where(
+                and_(
+                    VaultDocument.household_id == ctx.household_id,
+                    VaultDocument.category == "tax_returns",
+                    or_(VaultDocument.owner_user_id == ctx.user_id, VaultDocument.visibility == "household"),
+                )
+            )
+        )
+    )
+    for d in docs:
+        yr: int | None = None
+        if d.structured_summary_json:
+            try:
+                s = json.loads(d.structured_summary_json)
+                if isinstance(s, dict):
+                    raw_y = s.get("tax_year") or (s.get("tax_packet") or {}).get("tax_year")
+                    if raw_y:
+                        yr = int(raw_y)
+            except Exception:
+                pass
+        if yr is None:
+            m = re.search(r"\b(202[0-9])\b", f"{d.title} {d.filename}")
+            if m:
+                yr = int(m.group(1))
+        if yr is not None:
+            years.add(yr)
+    return years
 
 
 def get_pending_actions(db: Session, ctx: ViewerContext, scope: ScopeType = "household") -> dict[str, Any]:
@@ -152,7 +192,8 @@ def get_pending_actions(db: Session, ctx: ViewerContext, scope: ScopeType = "hou
                 }
             )
 
-    if scope == "household" and "expect_partner_income" not in dismissed_ids:
+    filed_years = _filed_tax_years(db, ctx)
+    if scope == "household" and "expect_partner_income" not in dismissed_ids and date.today().year not in filed_years:
         users = list(db.scalars(select(User).where(User.household_id == ctx.household_id)))
         if len(users) >= 2:
             stub_owners = {s.partner_user_id for s in db.scalars(select(PaystubSnapshot).where(PaystubSnapshot.household_id == ctx.household_id))}
@@ -316,6 +357,7 @@ def get_member_checklist(
         )
     )
 
+    filed_years = _filed_tax_years(db, ctx)
     for u in users:
         if u.birth_year is None:
             _apply_state(
@@ -328,7 +370,7 @@ def get_member_checklist(
                 task_type="verify",
                 action_route="/settings",
             )
-        if u.id not in stub_users:
+        if u.id not in stub_users and year not in filed_years:
             _apply_state(
                 task_key=f"upload-ytd-paystub-{year}-{u.id}",
                 owner_user_id=u.id,

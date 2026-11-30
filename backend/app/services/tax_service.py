@@ -276,28 +276,6 @@ def compute_tax_estimate(
     fica_total_liability = ss_liability + medicare_liability + additional_medicare
     fica_total_withheld = annual_ss_withheld + annual_medicare_withheld
 
-    missing: list[str] = []
-    if not latest_by_partner and (prof.other_income_minor or 0) == 0:
-        missing.append("paystub_or_income")
-    tax_status = "needs_setup" if missing else "ready"
-
-    today_iso = date.today().isoformat()
-    next_due_date = next(
-        (q["due_date"] for q in quarterly_schedule if q["due_date"] >= today_iso),
-        f"{tax_year + 1}-01-15",
-    )
-    fed_taxes_paid = proj_fed_withheld + prof.quarterly_payments_made_minor
-    fed_rate_bps = (
-        int((Decimal(fed_liability) * Decimal("10000") / Decimal(fed_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-        if fed_taxable > 0
-        else 0
-    )
-    ca_rate_bps = (
-        int((Decimal(ca_liability) * Decimal("10000") / Decimal(ca_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-        if ca_taxable > 0
-        else 0
-    )
-
     # Lookup visible filed tax return matching `tax_year` (lazily parsing & caching if needed)
     from app.services.rag_service import ensure_tax_packet_parsed
 
@@ -331,8 +309,71 @@ def compute_tax_estimate(
             }
             break
 
+    missing: list[str] = []
+    if not latest_by_partner and (prof.other_income_minor or 0) == 0 and filed_return is None:
+        missing.append("paystub_or_income")
+    tax_status = "needs_setup" if missing else "ready"
+    data_source = "paystubs" if latest_by_partner else ("filed_return" if filed_return is not None else "profile")
+
+    today_iso = date.today().isoformat()
+    next_due_date = next(
+        (q["due_date"] for q in quarterly_schedule if q["due_date"] >= today_iso),
+        f"{tax_year + 1}-01-15",
+    )
+    fed_taxes_paid = proj_fed_withheld + prof.quarterly_payments_made_minor
+    fed_balance_due = fed_liability - fed_taxes_paid
+    ca_balance_due = ca_liability - proj_ca_withheld
+    fed_rate_bps = (
+        int((Decimal(fed_liability) * Decimal("10000") / Decimal(fed_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        if fed_taxable > 0
+        else 0
+    )
+    ca_rate_bps = (
+        int((Decimal(ca_liability) * Decimal("10000") / Decimal(ca_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        if ca_taxable > 0
+        else 0
+    )
+
+    if filed_return is not None and not latest_by_partner:
+        actuals = filed_return.get("actuals") or {}
+        annualized_gross = int(actuals.get("fed_wages_minor") or actuals.get("fed_agi_minor") or 0)
+        fed_agi = int(actuals.get("fed_agi_minor") or 0)
+        fed_taxable = int(actuals.get("fed_taxable_income_minor") or 0)
+        ca_taxable = int(actuals.get("ca_taxable_income_minor") or 0)
+        fed_liability = int(actuals.get("fed_total_tax_minor") or 0)
+        ca_liability = int(actuals.get("ca_total_tax_minor") or 0)
+        total_liability = fed_liability + ca_liability
+        proj_fed_withheld = int(actuals.get("fed_withheld_minor") or 0)
+        fed_est_paid = int(actuals.get("fed_estimated_paid_minor") or 0)
+        fed_taxes_paid = proj_fed_withheld + fed_est_paid + prof.quarterly_payments_made_minor
+        proj_ca_withheld = int(actuals.get("ca_withheld_minor") or 0)
+        proj_total_withheld = proj_fed_withheld + proj_ca_withheld
+
+        f_owed = int(actuals.get("fed_owed_minor") or 0)
+        f_refund = int(actuals.get("fed_refund_minor") or 0)
+        c_owed = int(actuals.get("ca_owed_minor") or 0)
+        c_refund = int(actuals.get("ca_refund_minor") or 0)
+        if f_owed or f_refund or c_owed or c_refund:
+            fed_balance_due = (f_owed - f_refund) if (f_owed or f_refund) else (fed_liability - fed_taxes_paid)
+            ca_balance_due = (c_owed - c_refund) if (c_owed or c_refund) else (ca_liability - proj_ca_withheld)
+            net_balance_due = fed_balance_due + ca_balance_due
+        else:
+            fed_balance_due = fed_liability - fed_taxes_paid
+            ca_balance_due = ca_liability - proj_ca_withheld
+            net_balance_due = total_liability - (fed_taxes_paid + proj_ca_withheld)
+
+        if int(actuals.get("fed_effective_rate_bps") or 0) > 0:
+            fed_rate_bps = int(actuals["fed_effective_rate_bps"])
+        elif fed_taxable > 0:
+            fed_rate_bps = int((Decimal(fed_liability) * Decimal("10000") / Decimal(fed_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        if int(actuals.get("ca_effective_rate_bps") or 0) > 0:
+            ca_rate_bps = int(actuals["ca_effective_rate_bps"])
+        elif ca_taxable > 0:
+            ca_rate_bps = int((Decimal(ca_liability) * Decimal("10000") / Decimal(ca_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+
     return {
         "status": tax_status,
+        "data_source": data_source,
         "missing": missing,
         "tax_year": tax_year,
         "filing_status": prof.filing_status,
@@ -368,7 +409,7 @@ def compute_tax_estimate(
             "estimated_tax_minor": fed_liability,
             "taxes_paid_minor": fed_taxes_paid,
             "effective_rate_bps": fed_rate_bps,
-            "balance_due_minor": fed_liability - fed_taxes_paid,
+            "balance_due_minor": fed_balance_due,
             "next_due_date": next_due_date,
         },
         "state": {
@@ -379,7 +420,7 @@ def compute_tax_estimate(
             "estimated_tax_minor": ca_liability,
             "taxes_paid_minor": proj_ca_withheld,
             "effective_rate_bps": ca_rate_bps,
-            "balance_due_minor": ca_liability - proj_ca_withheld,
+            "balance_due_minor": ca_balance_due,
             "next_due_date": next_due_date,
         },
         "filed_return": filed_return,

@@ -180,15 +180,39 @@ def test_tax_packet_subdocuments_citations_and_2025_linking(tmp_path: Path) -> N
         ask_cits = ask.json()["citations"]
         assert any(cit.get("page_start") == 3 and "CA Form 540 · p. 3" in (cit.get("citation_label") or "") for cit in ask_cits)
 
-        # 3) GET /api/v1/tax/estimate?tax_year=2025 returns filed_return
+        # 3) GET /api/v1/tax/estimate?tax_year=2025 returns filed_return AND populates dues/status='ready' with zero 2025 paystubs
         est_2025 = c.get("/api/v1/tax/estimate", params={"tax_year": 2025})
         assert est_2025.status_code == 200, est_2025.text
-        filed = est_2025.json()["filed_return"]
+        est_data = est_2025.json()
+        assert est_data["status"] == "ready"
+        assert est_data["missing"] == []
+        assert est_data["data_source"] == "filed_return"
+        assert est_data["fed_liability_minor"] == 3_850_000
+        assert est_data["ca_liability_minor"] == 1_620_000
+        assert est_data["total_liability_minor"] == 5_470_000
+        assert est_data["projected_fed_withheld_minor"] == 4_020_000
+        assert est_data["projected_ca_withheld_minor"] == 1_590_000
+        filed = est_data["filed_return"]
         assert filed is not None
         assert filed["document_id"] == doc_id
         assert filed["tax_year"] == 2025
         assert filed["actuals"]["fed_agi_minor"] == 25_500_000
         assert len(filed["sub_documents"]) == 8
+
+        # Unfiled 2026 still shows needs_setup when no 2026 paystubs exist, and checklist suppresses 2025 paystub prompt
+        est_2026 = c.get("/api/v1/tax/estimate", params={"tax_year": 2026})
+        assert est_2026.status_code == 200
+        assert est_2026.json()["status"] == "needs_setup"
+
+        chk_2025 = c.get("/api/v1/checklist", params={"tax_year": 2025})
+        assert chk_2025.status_code == 200
+        tasks_2025 = chk_2025.json().get("tasks") or chk_2025.json().get("items") or []
+        assert not any("upload-ytd-paystub-2025-" in t["task_key"] for t in tasks_2025)
+
+        chk_2026 = c.get("/api/v1/checklist", params={"tax_year": 2026})
+        assert chk_2026.status_code == 200
+        tasks_2026 = chk_2026.json().get("tasks") or chk_2026.json().get("items") or []
+        assert any("upload-ytd-paystub-2026-" in t["task_key"] for t in tasks_2026)
 
         # 4) TaxProfile(tax_year=2025) itemized deductions and TaxProfile(tax_year=2026) prior-year safe harbor linked
         with Session(app.state.vault_runtime.engine) as db:
