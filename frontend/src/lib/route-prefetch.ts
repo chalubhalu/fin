@@ -184,6 +184,17 @@ export function prefetchRouteData(
               { schema: CashflowSummarySchema },
             ),
         },
+        {
+          queryKey: ['transactions', scope, '', '', ''],
+          queryFn: () =>
+            apiRequest(`/api/v1/transactions?scope=${scope}&limit=200&offset=0`, {
+              schema: TransactionsListSchema,
+            }),
+        },
+        {
+          queryKey: ['categories'],
+          queryFn: () => apiRequest('/api/v1/categories', { schema: CategoriesListSchema }),
+        },
       ]);
       break;
 
@@ -228,6 +239,20 @@ export function prefetchRouteData(
           queryKey: ['projections', 'milestones'],
           queryFn: () =>
             apiRequest('/api/v1/projections/milestones', { schema: MilestonesListResponseSchema }),
+        },
+        {
+          queryKey: ['credit', 'summary', scope],
+          queryFn: () =>
+            apiRequest(`/api/v1/credit/summary?scope=${scope}`, {
+              schema: CreditSummaryResponseSchema,
+            }),
+        },
+        {
+          queryKey: ['advisor', 'recommendations', scope],
+          queryFn: () =>
+            apiRequest(`/api/v1/advisor/recommendations?scope=${scope}`, {
+              schema: AdvisorRecommendationsResponseSchema,
+            }),
         },
       ]);
       break;

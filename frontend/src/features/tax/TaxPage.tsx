@@ -27,9 +27,21 @@ import { TextInput } from '../../components/ui/TextInput';
 import { Select } from '../../components/ui/Select';
 import { formatBpsPercent, formatMinorToInputString, parseAmountToMinor } from '../../lib/money';
 
-export function TaxPage() {
+export function TaxPage({
+  initialTaxYear,
+  onTaxYearChange,
+}: {
+  initialTaxYear?: number;
+  onTaxYearChange?: (year: number) => void;
+} = {}) {
   const queryClient = useQueryClient();
-  const [taxYear, setTaxYear] = useState(2026);
+  const [taxYear, setTaxYear] = useState(initialTaxYear ?? 2026);
+
+  useEffect(() => {
+    if (initialTaxYear !== undefined) {
+      setTaxYear(initialTaxYear);
+    }
+  }, [initialTaxYear]);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -284,7 +296,11 @@ export function TaxPage() {
         <select
           aria-label="Tax Year"
           value={taxYear}
-          onChange={(e) => setTaxYear(Number(e.target.value))}
+          onChange={(e) => {
+            const yr = Number(e.target.value);
+            setTaxYear(yr);
+            onTaxYearChange?.(yr);
+          }}
           className="rounded-lg border px-3 py-1.5 text-sm text-slate-900 dark:text-slate-100"
           style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
         >

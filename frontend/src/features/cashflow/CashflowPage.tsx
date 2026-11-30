@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { SlidersHorizontal, X } from 'lucide-react';
@@ -24,7 +24,29 @@ import { Select } from '../../components/ui/Select';
 import { formatBpsPercent, formatMinorCompact, formatMinorMoney, parseAmountToMinor } from '../../lib/money';
 import { CashflowModeler } from './CashflowModeler';
 
-export function CashflowPage({ onNavigate }: { onNavigate?: (route: NavRoute) => void } = {}) {
+const TransactionsPage = lazy(() =>
+  import('../transactions/TransactionsPage').then((m) => ({ default: m.TransactionsPage })),
+);
+const CalendarPage = lazy(() =>
+  import('../calendar/CalendarPage').then((m) => ({ default: m.CalendarPage })),
+);
+
+type CashflowWorkspaceTab =
+  | 'model'
+  | 'flex'
+  | 'bars'
+  | 'sankey'
+  | 'network'
+  | 'transactions'
+  | 'calendar';
+
+export function CashflowPage({
+  onNavigate,
+  externalTab = null,
+}: {
+  onNavigate?: (route: NavRoute) => void;
+  externalTab?: 'transactions' | 'calendar' | null;
+} = {}) {
   const scope = useUiStore((s) => s.scope);
   const privacyMode = useUiStore((s) => s.privacyMode);
   const cashflowFocusSection = useUiStore((s) => s.cashflowFocusSection);
@@ -32,10 +54,22 @@ export function CashflowPage({ onNavigate }: { onNavigate?: (route: NavRoute) =>
   const setCashflowFocusTab = useUiStore((s) => s.setCashflowFocusTab);
   const queryClient = useQueryClient();
   const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
-  const [viz, setViz] = useState<'model' | 'flex' | 'bars' | 'sankey' | 'network'>('model');
+  const [viz, setViz] = useState<CashflowWorkspaceTab>(
+    () => externalTab ?? cashflowFocusTab ?? 'model',
+  );
+  const prevExternalTabRef = useRef<'transactions' | 'calendar' | null>(externalTab);
   const [spendPeriod, setSpendPeriod] = useState<'monthly' | 'quarterly' | 'annual'>('monthly');
   const [cfTimeframe, setCfTimeframe] = useState<'1m' | '3m' | '6m' | '1y' | 'plan'>('1m');
   const [networkTimeframe, setNetworkTimeframe] = useState<'1m' | '3m' | '6m' | '1y'>('1m');
+
+  useEffect(() => {
+    if (externalTab) {
+      setViz(externalTab);
+    } else if (prevExternalTabRef.current !== null) {
+      setViz('model');
+    }
+    prevExternalTabRef.current = externalTab;
+  }, [externalTab]);
 
   useEffect(() => {
     if (cashflowFocusSection) {
@@ -202,21 +236,38 @@ export function CashflowPage({ onNavigate }: { onNavigate?: (route: NavRoute) =>
     });
   };
 
+  const handleTabChange = (next: CashflowWorkspaceTab) => {
+    setViz(next);
+    if (next === 'transactions') {
+      onNavigate?.('transactions');
+    } else if (next === 'calendar') {
+      onNavigate?.('calendar');
+    } else if (externalTab) {
+      onNavigate?.('cashflow');
+    }
+  };
+
+  const isEmbeddedSubpage = viz === 'transactions' || viz === 'calendar';
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <label className="text-xs font-medium" htmlFor="cashflow-month">
-            Month
-          </label>
-          <MonthPicker
-            id="cashflow-month"
-            value={month}
-            onChange={setMonth}
-            ariaLabel="Month"
-            testId="cashflow-month-picker"
-          />
-        </div>
+        {!isEmbeddedSubpage ? (
+          <div className="flex items-center gap-3">
+            <label className="text-xs font-medium" htmlFor="cashflow-month">
+              Month
+            </label>
+            <MonthPicker
+              id="cashflow-month"
+              value={month}
+              onChange={setMonth}
+              ariaLabel="Month"
+              testId="cashflow-month-picker"
+            />
+          </div>
+        ) : (
+          <div />
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
           {viz === 'sankey' && (
@@ -302,20 +353,34 @@ export function CashflowPage({ onNavigate }: { onNavigate?: (route: NavRoute) =>
           <SegmentedControl
             ariaLabel="Cashflow view mode"
             value={viz}
-            onChange={setViz}
+            onChange={handleTabChange}
             options={[
               { value: 'model', label: 'Cashflow Modeler' },
               { value: 'flex', label: 'Flex Budget' },
               { value: 'bars', label: 'Category Bars' },
               { value: 'sankey', label: 'Cashflow Sankey' },
               { value: 'network', label: 'Ledger Network' },
+              { value: 'transactions', label: 'Transactions' },
+              { value: 'calendar', label: 'Calendar' },
             ]}
           />
         </div>
       </div>
 
-      {auditQuery.data && (
+      {!isEmbeddedSubpage && auditQuery.data && (
         <CashflowHealthBanner audit={auditQuery.data} onAction={handleAuditAction} />
+      )}
+
+      {viz === 'transactions' && (
+        <Suspense fallback={<div className="min-h-[320px]" aria-busy="true" />}>
+          <TransactionsPage />
+        </Suspense>
+      )}
+
+      {viz === 'calendar' && (
+        <Suspense fallback={<div className="min-h-[320px]" aria-busy="true" />}>
+          <CalendarPage onNavigate={onNavigate ?? (() => {})} />
+        </Suspense>
       )}
 
       {viz === 'network' ? (

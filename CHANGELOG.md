@@ -2,6 +2,15 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [2.30.0] - 2026-11-29
+
+### Added
+- **Calm 8-Workspace Navigation, Unified Cashflow/Plan Tabs, `⌘K` Command Palette & URL Deep Links (`frontend/src/components/layout/AppShell.tsx`, `frontend/src/components/ui/CommandPalette.tsx`, `frontend/src/features/cashflow/CashflowPage.tsx`, `frontend/src/features/forecast/ForecastPage.tsx`, `frontend/src/App.tsx`, `frontend/src/lib/route-prefetch.ts`)**:
+  - Consolidated 15 sidebar routes into 8 primary workspaces (`Overview`, `Accounts`, `Portfolio`, `Cashflow`, `Taxes`, `Plan`, `Vault`, `Checklist`) plus `Household` and `Settings` in the sidebar footer, preserving all 15 `NavRoute` values and legacy URLs (`transactions`, `calendar` -> `Cashflow`; `strategies`, `credit`, `advisor` -> `Plan`).
+  - Added global `⌘K` Command Palette (`CommandPalette.tsx`) with keyboard navigation across workspaces, sub-tabs, Tax Years (`2025`/`2026`), cached accounts, Vault jump, and quick actions (`Privacy Mode`, `Theme`, `Lock Vault`).
+  - Added URL deep links (`/tax/2025`, `/tax/2026`, `/accounts/:id`, `/documents/:id`, `/plan`, `/vault`, `/taxes`, and legacy routes) and expanded `prefetchRouteData` for `Cashflow` and `Plan`.
+- **Tests (`frontend/src/components/ui/__tests__/CommandPalette.test.tsx`, `frontend/src/components/layout/__tests__/AppShell.test.tsx`, `frontend/src/lib/__tests__/route-prefetch.test.ts`)**: Added Vitest coverage for Command Palette, 8-workspace sidebar + footer utilities, and prefetching.
+
 ## [2.29.0] - 2026-11-29
 
 ### Added

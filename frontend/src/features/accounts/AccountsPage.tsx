@@ -59,9 +59,11 @@ function isNonOAuth2faConnection(conn: ConnectionDTO): boolean {
 export function AccountsPage({
   currentUserId,
   onOpenAdd,
+  focusAccountId = null,
 }: {
   currentUserId: string;
   onOpenAdd: () => void;
+  focusAccountId?: string | null;
 }) {
   const scope = useUiStore((s) => s.scope);
   const queryClient = useQueryClient();
@@ -752,11 +754,14 @@ export function AccountsPage({
           {accounts.map((acct) => {
             const isJoint = acct.ownership_scope === 'shared';
             const isOwner = acct.owner_user_id === currentUserId;
+            const isFocused = focusAccountId === acct.id;
 
             return (
               <div
                 key={acct.id}
-                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                data-focused={isFocused ? 'true' : undefined}
+                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors"
+                style={isFocused ? { backgroundColor: 'var(--brand-subtle)' } : undefined}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <InstitutionBadge

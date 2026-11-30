@@ -17,7 +17,7 @@ import {
 } from './types/api';
 import { useUiStore } from './stores/ui-store';
 import { VaultGate } from './features/vault/VaultGate';
-import { AppShell, type NavRoute } from './components/layout/AppShell';
+import { AppShell, resolveWorkspaceRoute, type NavRoute } from './components/layout/AppShell';
 import { ErrorBoundary, isChunkLoadError } from './components/ui/ErrorBoundary';
 import { OverviewPage } from './features/overview/OverviewPage';
 import { QuickAddModal } from './features/connections/QuickAddModal';
@@ -79,17 +79,12 @@ function lazyWithReload<T extends ComponentType<any>>(
 
 const AccountsPage = lazyWithReload(loadAccountsPage);
 const PortfolioPage = lazyWithReload(loadPortfolioPage);
-const TransactionsPage = lazyWithReload(loadTransactionsPage);
 const CashflowPage = lazyWithReload(loadCashflowPage);
 const HouseholdPage = lazyWithReload(loadHouseholdPage);
 const TaxPage = lazyWithReload(loadTaxPage);
 const ForecastPage = lazyWithReload(loadForecastPage);
-const CalendarPage = lazyWithReload(loadCalendarPage);
-const StrategiesPage = lazyWithReload(loadStrategiesPage);
-const CreditPage = lazyWithReload(loadCreditPage);
 const ChecklistPage = lazyWithReload(loadChecklistPage);
 const DocumentsPage = lazyWithReload(loadDocumentsPage);
-const AdvisorPage = lazyWithReload(loadAdvisorPage);
 const SettingsPage = lazyWithReload(loadSettingsPage);
 
 function prefetchRoute(route: NavRoute): void {
@@ -171,11 +166,38 @@ const VALID_ROUTES: readonly NavRoute[] = [
   'settings',
 ];
 
-function routeFromPathname(pathname: string): NavRoute {
-  const clean = pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
-  if (!clean || clean === 'index.html') return 'overview';
-  if (clean === 'taxes') return 'tax';
-  return (VALID_ROUTES as readonly string[]).includes(clean) ? (clean as NavRoute) : 'overview';
+interface DeepLinkState {
+  route: NavRoute;
+  taxYear?: number;
+  accountId?: string;
+  documentId?: string;
+}
+
+function parseDeepLink(pathname: string): DeepLinkState {
+  const clean = pathname.replace(/^\/+|\/+$/g, '');
+  if (!clean || clean.toLowerCase() === 'index.html') return { route: 'overview' };
+  const parts = clean.split('/');
+  const head = (parts[0] ?? '').toLowerCase();
+  const tail = parts[1];
+
+  if (head === 'taxes' || head === 'tax') {
+    const parsedYr = tail ? Number(tail) : NaN;
+    if (parsedYr === 2025 || parsedYr === 2026) {
+      return { route: 'tax', taxYear: parsedYr };
+    }
+    return { route: 'tax' };
+  }
+  if (head === 'accounts') {
+    return tail ? { route: 'accounts', accountId: decodeURIComponent(tail) } : { route: 'accounts' };
+  }
+  if (head === 'documents' || head === 'vault') {
+    return tail ? { route: 'documents', documentId: decodeURIComponent(tail) } : { route: 'documents' };
+  }
+  if (head === 'plan') return { route: 'forecast' };
+
+  return (VALID_ROUTES as readonly string[]).includes(head)
+    ? { route: head as NavRoute }
+    : { route: 'overview' };
 }
 
 function pathForRoute(r: NavRoute): string {
@@ -186,6 +208,7 @@ function FinRoot() {
   const theme = useUiStore((s) => s.theme);
   const scope = useUiStore((s) => s.scope);
   const togglePrivacyMode = useUiStore((s) => s.togglePrivacyMode);
+  const setFocusDocumentId = useUiStore((s) => s.setFocusDocumentId);
   const idleTimeoutMinutes = useUiStore((s) => s.idleTimeoutMinutes);
 
   const demoLocked = isDemoModeLocked();
@@ -194,21 +217,56 @@ function FinRoot() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [session, setSession] = useState<AuthMeResponse | null>(null);
   const [booting, setBooting] = useState(true);
-  const [route, setRoute] = useState<NavRoute>(() =>
-    typeof window !== 'undefined' ? routeFromPathname(window.location.pathname) : 'overview',
-  );
+  const initialDeepLink =
+    typeof window !== 'undefined' ? parseDeepLink(window.location.pathname) : { route: 'overview' as NavRoute };
+  const [route, setRoute] = useState<NavRoute>(initialDeepLink.route);
+  const [deepTaxYear, setDeepTaxYear] = useState<number | undefined>(initialDeepLink.taxYear);
+  const [deepAccountId, setDeepAccountId] = useState<string | null>(initialDeepLink.accountId ?? null);
 
-  const navigate = useCallback(
-    (next: NavRoute) => {
-      startTransition(() => setRoute(next));
+  useEffect(() => {
+    if (initialDeepLink.documentId) {
+      setFocusDocumentId(initialDeepLink.documentId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const pushPathIfAllowed = useCallback(
+    (targetPath: string) => {
       if (typeof window !== 'undefined' && !demoLocked && !demoMode) {
-        const targetPath = pathForRoute(next);
         if (window.location.pathname !== targetPath) {
           window.history.pushState({}, '', targetPath);
         }
       }
     },
     [demoLocked, demoMode],
+  );
+
+  const navigate = useCallback(
+    (next: NavRoute) => {
+      if (next !== 'accounts') setDeepAccountId(null);
+      if (next !== 'tax') setDeepTaxYear(undefined);
+      startTransition(() => setRoute(next));
+      pushPathIfAllowed(pathForRoute(next));
+    },
+    [pushPathIfAllowed],
+  );
+
+  const handleSelectTaxYear = useCallback(
+    (year: number) => {
+      setDeepTaxYear(year);
+      startTransition(() => setRoute('tax'));
+      pushPathIfAllowed(`/tax/${year}`);
+    },
+    [pushPathIfAllowed],
+  );
+
+  const handleSelectAccount = useCallback(
+    (accountId: string) => {
+      setDeepAccountId(accountId);
+      startTransition(() => setRoute('accounts'));
+      pushPathIfAllowed(`/accounts/${encodeURIComponent(accountId)}`);
+    },
+    [pushPathIfAllowed],
   );
 
   const handlePrefetchRoute = useCallback(
@@ -221,7 +279,11 @@ function FinRoot() {
 
   useEffect(() => {
     const onPopState = () => {
-      startTransition(() => setRoute(routeFromPathname(window.location.pathname)));
+      const parsed = parseDeepLink(window.location.pathname);
+      setDeepTaxYear(parsed.taxYear);
+      setDeepAccountId(parsed.accountId ?? null);
+      if (parsed.documentId) setFocusDocumentId(parsed.documentId);
+      startTransition(() => setRoute(parsed.route));
     };
     const onPreloadError = () => {
       tryReloadOnceForStaleChunk();
@@ -496,31 +558,67 @@ function FinRoot() {
       <AppShell
         activeRoute={route}
         onNavigate={navigate}
+        onSelectTaxYear={handleSelectTaxYear}
+        onSelectAccount={handleSelectAccount}
         onPrefetchRoute={handlePrefetchRoute}
         onOpenQuickAdd={() => setQuickAddOpen(true)}
         onLockVault={() => void handleLockVault()}
         sseState={sseState}
         user={session.user}
       >
-        <ErrorBoundary key={route} label={route}>
+        <ErrorBoundary key={resolveWorkspaceRoute(route)} label={resolveWorkspaceRoute(route)}>
           <Suspense fallback={<div className="min-h-[420px]" aria-busy="true" />}>
             {route === 'overview' && <OverviewPage onNavigate={navigate} />}
             {route === 'accounts' && (
-              <AccountsPage currentUserId={session.user.id} onOpenAdd={() => setQuickAddOpen(true)} />
+              <AccountsPage
+                currentUserId={session.user.id}
+                onOpenAdd={() => setQuickAddOpen(true)}
+                focusAccountId={deepAccountId}
+              />
             )}
             {route === 'portfolio' && <PortfolioPage />}
-            {route === 'transactions' && <TransactionsPage />}
-            {route === 'cashflow' && <CashflowPage onNavigate={navigate} />}
-            {route === 'tax' && <TaxPage />}
-            {route === 'forecast' && <ForecastPage />}
-            {route === 'calendar' && <CalendarPage onNavigate={navigate} />}
-            {route === 'strategies' && <StrategiesPage onNavigate={navigate} />}
-            {route === 'credit' && <CreditPage />}
+            {(route === 'cashflow' || route === 'transactions' || route === 'calendar') && (
+              <CashflowPage
+                onNavigate={navigate}
+                externalTab={
+                  route === 'transactions'
+                    ? 'transactions'
+                    : route === 'calendar'
+                      ? 'calendar'
+                      : null
+                }
+              />
+            )}
+            {route === 'tax' && (
+              <TaxPage
+                {...(deepTaxYear !== undefined ? { initialTaxYear: deepTaxYear } : {})}
+                onTaxYearChange={(yr) => {
+                  setDeepTaxYear(yr);
+                  pushPathIfAllowed(`/tax/${yr}`);
+                }}
+              />
+            )}
+            {(route === 'forecast' ||
+              route === 'strategies' ||
+              route === 'credit' ||
+              route === 'advisor') && (
+              <ForecastPage
+                onNavigate={navigate}
+                externalTab={
+                  route === 'strategies'
+                    ? 'strategies'
+                    : route === 'credit'
+                      ? 'credit'
+                      : route === 'advisor'
+                        ? 'advisor'
+                        : null
+                }
+              />
+            )}
             {route === 'checklist' && (
               <ChecklistPage currentUserId={session.user.id} onNavigate={navigate} />
             )}
             {route === 'documents' && <DocumentsPage currentUserId={session.user.id} />}
-            {route === 'advisor' && <AdvisorPage onNavigate={navigate} />}
             {route === 'household' && <HouseholdPage session={session} />}
             {route === 'settings' && (
               <SettingsPage session={session} onLockVault={() => void handleLockVault()} />

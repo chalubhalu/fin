@@ -116,14 +116,11 @@ describe('v2.26.4 route-prefetch prefetchRouteData', () => {
     try {
       prefetchRouteData(qc, 'accounts', 'household');
       prefetchRouteData(qc, 'portfolio', 'household');
-      prefetchRouteData(qc, 'transactions', 'household');
       prefetchRouteData(qc, 'cashflow', 'household');
       prefetchRouteData(qc, 'checklist', 'household');
       prefetchRouteData(qc, 'tax', 'household');
       prefetchRouteData(qc, 'forecast', 'household');
-      prefetchRouteData(qc, 'credit', 'household');
       prefetchRouteData(qc, 'documents', 'household');
-      prefetchRouteData(qc, 'advisor', 'household');
       prefetchRouteData(qc, 'household', 'household');
 
       const keys = spy.mock.calls.map((c) => JSON.stringify(c[0].queryKey));
@@ -131,10 +128,12 @@ describe('v2.26.4 route-prefetch prefetchRouteData', () => {
       expect(keys).toContain(JSON.stringify(['connections']));
       expect(keys).toContain(JSON.stringify(['portfolio', 'summary', 'household']));
       expect(keys).toContain(JSON.stringify(['portfolio', 'holdings', 'household']));
+      // Hovering Cashflow also warms transactions + categories
       expect(keys).toContain(JSON.stringify(['transactions', 'household', '', '', '']));
       expect(keys).toContain(JSON.stringify(['categories']));
       expect(keys).toContain(JSON.stringify(['checklist', 'all']));
       expect(keys).toContain(JSON.stringify(['tax', 'profile', 2026]));
+      // Hovering Plan (forecast) also warms credit + advisor
       expect(keys).toContain(JSON.stringify(['projections', 'forecast', 'household']));
       expect(keys).toContain(JSON.stringify(['credit', 'summary', 'household']));
       expect(keys).toContain(JSON.stringify(['documents', 'household', 'all', '']));

@@ -1,12 +1,9 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
-  ArrowLeftRight,
   Calculator,
-  CalendarDays,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
-  Compass,
   Eye,
   EyeOff,
   FileText,
@@ -16,9 +13,8 @@ import {
   Moon,
   PieChart,
   Plus,
+  Search,
   Settings,
-  ShieldCheck,
-  Sparkles,
   Sun,
   TrendingUp,
   Users,
@@ -30,6 +26,7 @@ import { useUiStore } from '../../stores/ui-store';
 import { ScopeSwitcher } from '../ui/ScopeSwitcher';
 import { MemberAvatar } from '../ui/MemberAvatar';
 import { FinBrandMark } from '../ui/FinBrandMark';
+import { CommandPalette } from '../ui/CommandPalette';
 import type { SseConnectionState } from '../../lib/sse';
 import { AuthMeResponseSchema, ChecklistResponseSchema, type UserDTO } from '../../types/api';
 
@@ -50,9 +47,17 @@ export type NavRoute =
   | 'household'
   | 'settings';
 
+export function resolveWorkspaceRoute(route: NavRoute): NavRoute {
+  if (route === 'transactions' || route === 'calendar') return 'cashflow';
+  if (route === 'strategies' || route === 'credit' || route === 'advisor') return 'forecast';
+  return route;
+}
+
 interface AppShellProps {
   activeRoute: NavRoute;
   onNavigate: (route: NavRoute) => void;
+  onSelectTaxYear?: (year: number) => void;
+  onSelectAccount?: (accountId: string) => void;
   onPrefetchRoute?: (route: NavRoute) => void;
   onOpenQuickAdd: () => void;
   onLockVault: () => void;
@@ -61,33 +66,45 @@ interface AppShellProps {
   children: ReactNode;
 }
 
-const PRIMARY_NAV: { id: NavRoute; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'checklist', label: 'To-Do Checklist', icon: CheckSquare },
-  { id: 'advisor', label: 'My Advisor', icon: Sparkles },
-];
-
-const SERVICES_NAV: { id: NavRoute; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: 'portfolio', label: 'Portfolios', icon: PieChart },
-  { id: 'forecast', label: 'Forecast & Goals', icon: TrendingUp },
-  { id: 'calendar', label: 'Calendar', icon: CalendarDays },
-  { id: 'strategies', label: 'Strategies', icon: Compass },
-  { id: 'credit', label: 'Credit Rating', icon: ShieldCheck },
-  { id: 'tax', label: 'Taxes', icon: Calculator },
-  { id: 'cashflow', label: 'Cashflow', icon: Landmark },
-];
-
-const UTILITY_NAV: { id: NavRoute; label: string; icon: typeof Users }[] = [
+export const PRIMARY_WORKSPACES: { id: NavRoute; label: string; icon: typeof LayoutDashboard }[] = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'accounts', label: 'Accounts', icon: Wallet },
-  { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
-  { id: 'documents', label: 'Documents Vault', icon: FileText },
+  { id: 'portfolio', label: 'Portfolio', icon: PieChart },
+  { id: 'cashflow', label: 'Cashflow', icon: Landmark },
+  { id: 'tax', label: 'Taxes', icon: Calculator },
+  { id: 'forecast', label: 'Plan', icon: TrendingUp },
+  { id: 'documents', label: 'Vault', icon: FileText },
+  { id: 'checklist', label: 'Checklist', icon: CheckSquare },
+];
+
+export const FOOTER_NAV: { id: NavRoute; label: string; icon: typeof Users }[] = [
   { id: 'household', label: 'Household', icon: Users },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
+const ROUTE_TITLES: Record<NavRoute, string> = {
+  overview: 'Overview',
+  accounts: 'Accounts',
+  portfolio: 'Portfolio',
+  cashflow: 'Cashflow',
+  transactions: 'Cashflow · Transactions',
+  calendar: 'Cashflow · Calendar',
+  tax: 'Taxes',
+  forecast: 'Plan',
+  strategies: 'Plan · Strategies',
+  credit: 'Plan · Credit Rating',
+  advisor: 'Plan · Advisor',
+  documents: 'Vault',
+  checklist: 'Checklist',
+  household: 'Household',
+  settings: 'Settings',
+};
+
 export function AppShell({
   activeRoute,
   onNavigate,
+  onSelectTaxYear,
+  onSelectAccount,
   onPrefetchRoute,
   onOpenQuickAdd,
   onLockVault,
@@ -101,6 +118,24 @@ export function AppShell({
   const togglePrivacyMode = useUiStore((s) => s.togglePrivacyMode);
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        target?.isContentEditable;
+      if (!inInput && (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const meQuery = useQuery({
     queryKey: ['auth', 'me'],
@@ -123,18 +158,26 @@ export function AppShell({
     checklistItems.filter((i) => i.status === 'pending').length ??
     0;
 
+  const activeWorkspace = resolveWorkspaceRoute(activeRoute);
   const pageTitle =
     activeRoute === 'overview'
       ? `Welcome ${activeUser.display_name}`
-      : [...PRIMARY_NAV, ...SERVICES_NAV, ...UTILITY_NAV].find((n) => n.id === activeRoute)?.label ??
-        'Dashboard';
+      : ROUTE_TITLES[activeRoute] ?? 'Overview';
+
+  const mobileTabs = [
+    PRIMARY_WORKSPACES[0]!,
+    PRIMARY_WORKSPACES[1]!,
+    PRIMARY_WORKSPACES[3]!,
+    PRIMARY_WORKSPACES[5]!,
+    PRIMARY_WORKSPACES[7]!,
+  ];
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row">
       {/* Desktop / Tablet Sidebar */}
       <aside
         className={`hidden md:flex flex-col shrink-0 border-r transition-all duration-150 ${
-          sidebarCollapsed ? 'w-16' : 'w-[232px]'
+          sidebarCollapsed ? 'w-16' : 'w-[228px]'
         }`}
         style={{
           backgroundColor: 'var(--bg-surface)',
@@ -150,7 +193,7 @@ export function AppShell({
           <button
             type="button"
             onClick={() => onNavigate('overview')}
-            aria-label="Go to Dashboard"
+            aria-label="Go to Overview"
             data-testid="brand-home-btn"
             className="flex items-center shrink-0 cursor-pointer hover:opacity-85"
           >
@@ -168,9 +211,9 @@ export function AppShell({
         </div>
 
         <nav className="flex-1 p-2.5 space-y-1" aria-label="Primary navigation">
-          {PRIMARY_NAV.map((item) => {
+          {PRIMARY_WORKSPACES.map((item) => {
             const Icon = item.icon;
-            const active = activeRoute === item.id;
+            const active = activeWorkspace === item.id;
             return (
               <button
                 key={item.id}
@@ -179,103 +222,81 @@ export function AppShell({
                 onClick={() => onNavigate(item.id)}
                 onMouseEnter={() => onPrefetchRoute?.(item.id)}
                 onFocus={() => onPrefetchRoute?.(item.id)}
-                className="w-full flex items-center gap-3 rounded-[10px] px-3 py-2 text-sm font-medium transition-colors cursor-pointer"
+                className="w-full flex items-center justify-between gap-2 rounded-[10px] px-3 py-2 text-sm font-medium transition-colors cursor-pointer"
                 style={
                   active
                     ? { backgroundColor: 'var(--brand-subtle)', color: 'var(--brand-primary)' }
                     : { color: 'var(--text-secondary)' }
                 }
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                {!sidebarCollapsed && <span>{item.label}</span>}
-              </button>
-            );
-          })}
-
-          <div className="my-2.5 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
-          {!sidebarCollapsed && (
-            <div
-              className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              Services
-            </div>
-          )}
-          {SERVICES_NAV.map((item) => {
-            const Icon = item.icon;
-            const active = activeRoute === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`nav-${item.id}`}
-                onClick={() => onNavigate(item.id)}
-                onMouseEnter={() => onPrefetchRoute?.(item.id)}
-                onFocus={() => onPrefetchRoute?.(item.id)}
-                className="w-full flex items-center gap-3 rounded-[10px] px-3 py-2 text-sm font-medium transition-colors cursor-pointer"
-                style={
-                  active
-                    ? { backgroundColor: 'var(--brand-subtle)', color: 'var(--brand-primary)' }
-                    : { color: 'var(--text-secondary)' }
-                }
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                {!sidebarCollapsed && <span>{item.label}</span>}
-              </button>
-            );
-          })}
-
-          <div className="my-2.5 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
-          {!sidebarCollapsed && (
-            <div
-              className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              Accounts
-            </div>
-          )}
-
-          {UTILITY_NAV.map((item) => {
-            const Icon = item.icon;
-            const active = activeRoute === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`nav-${item.id}`}
-                onClick={() => onNavigate(item.id)}
-                onMouseEnter={() => onPrefetchRoute?.(item.id)}
-                onFocus={() => onPrefetchRoute?.(item.id)}
-                className="w-full flex items-center gap-3 rounded-[10px] px-3 py-2 text-sm font-medium transition-colors cursor-pointer"
-                style={
-                  active
-                    ? { backgroundColor: 'var(--brand-subtle)', color: 'var(--brand-primary)' }
-                    : { color: 'var(--text-secondary)' }
-                }
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                {!sidebarCollapsed && <span>{item.label}</span>}
+                <span className="flex items-center gap-3 min-w-0">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                </span>
+                {!sidebarCollapsed && item.id === 'checklist' && pendingTodoCount > 0 && (
+                  <span
+                    data-testid="sidebar-checklist-badge"
+                    className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums"
+                    style={{
+                      backgroundColor: active ? 'var(--brand-primary)' : 'var(--bg-surface-subtle)',
+                      color: active ? '#ffffff' : 'var(--text-secondary)',
+                    }}
+                  >
+                    {pendingTodoCount}
+                  </span>
+                )}
               </button>
             );
           })}
         </nav>
 
+        {/* Sidebar Footer Utilities */}
         <div
-          className="p-3 border-t text-xs flex items-center gap-2"
-          style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+          className="p-2.5 border-t space-y-1"
+          style={{ borderColor: 'var(--border-subtle)' }}
+          aria-label="Utility navigation"
         >
-          <span
-            className="h-2 w-2 rounded-full shrink-0"
-            style={{
-              backgroundColor:
-                sseState === 'connected' ? 'var(--status-fresh)' : 'var(--status-stale)',
-            }}
-          />
-          {!sidebarCollapsed && (
-            <span className="truncate">
-              {user.display_name} · Vault OK
-            </span>
-          )}
+          {FOOTER_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = activeWorkspace === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`nav-${item.id}`}
+                onClick={() => onNavigate(item.id)}
+                onMouseEnter={() => onPrefetchRoute?.(item.id)}
+                onFocus={() => onPrefetchRoute?.(item.id)}
+                className="w-full flex items-center gap-3 rounded-[10px] px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                style={
+                  active
+                    ? { backgroundColor: 'var(--brand-subtle)', color: 'var(--brand-primary)' }
+                    : { color: 'var(--text-secondary)' }
+                }
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                {!sidebarCollapsed && <span>{item.label}</span>}
+              </button>
+            );
+          })}
+
+          <div
+            className="pt-2 mt-1 border-t px-2 text-xs flex items-center gap-2"
+            style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+          >
+            <span
+              className="h-2 w-2 rounded-full shrink-0"
+              style={{
+                backgroundColor:
+                  sseState === 'connected' ? 'var(--status-fresh)' : 'var(--status-stale)',
+              }}
+            />
+            {!sidebarCollapsed && (
+              <span className="truncate">
+                {user.display_name} · Vault OK
+              </span>
+            )}
+          </div>
         </div>
       </aside>
 
@@ -293,7 +314,7 @@ export function AppShell({
             <button
               type="button"
               onClick={() => onNavigate('overview')}
-              aria-label="Go to Dashboard"
+              aria-label="Go to Overview"
               data-testid="mobile-brand-home-btn"
               className="md:hidden shrink-0 cursor-pointer hover:opacity-85"
             >
@@ -306,6 +327,24 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="command-palette-trigger"
+              onClick={() => setPaletteOpen(true)}
+              title="Search & Quick Jump (⌘K)"
+              aria-label="Open command palette"
+              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-surface-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <Search className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Jump</span>
+              <kbd className="text-[10px] font-mono-ticker opacity-80">⌘K</kbd>
+            </button>
+
             <button
               type="button"
               data-testid="topbar-checklist-badge"
@@ -442,9 +481,9 @@ export function AppShell({
         }}
         aria-label="Mobile navigation"
       >
-        {PRIMARY_NAV.map((item) => {
+        {mobileTabs.map((item) => {
           const Icon = item.icon;
-          const active = activeRoute === item.id;
+          const active = activeWorkspace === item.id;
           return (
             <button
               key={item.id}
@@ -459,6 +498,15 @@ export function AppShell({
           );
         })}
       </nav>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={onNavigate}
+        {...(onSelectTaxYear !== undefined ? { onSelectTaxYear } : {})}
+        {...(onSelectAccount !== undefined ? { onSelectAccount } : {})}
+        onLockVault={onLockVault}
+      />
     </div>
   );
 }

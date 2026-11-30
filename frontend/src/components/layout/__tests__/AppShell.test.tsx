@@ -97,4 +97,84 @@ describe('v2.25.1 Fin - Personal Wealth Brand Lockup & AppShell', () => {
     expect(desktopLockup.querySelector('img')).not.toBeNull();
     expect(desktopLockup).not.toHaveTextContent('Personal Wealth');
   });
+
+  it('v2.30.0: renders 8 primary workspaces + footer Household/Settings, active sub-route highlight, and Cmd+K trigger', async () => {
+    useUiStore.setState({ sidebarCollapsed: false, privacyMode: false, scope: 'household' });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            user: {
+              id: 'u-synth-1',
+              household_id: 'h-synth-1',
+              email: 'alex@synthetic.example',
+              display_name: 'Alex Chen',
+              role: 'primary',
+            },
+            household: { id: 'h-synth-1', name: 'Chen Household', base_currency: 'USD' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          pending_count: 3,
+          items: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const onNavigate = vi.fn();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <AppShell
+            activeRoute="transactions"
+            onNavigate={onNavigate}
+            onOpenQuickAdd={vi.fn()}
+            onLockVault={vi.fn()}
+            sseState="connected"
+            user={{
+              id: 'u-synth-1',
+              household_id: 'h-synth-1',
+              email: 'alex@synthetic.example',
+              display_name: 'Alex Chen',
+              role: 'primary',
+            }}
+          >
+            <div>Transactions inside Cashflow</div>
+          </AppShell>
+        </QueryClientProvider>,
+      );
+
+      // 8 primary workspaces
+      for (const id of ['overview', 'accounts', 'portfolio', 'cashflow', 'tax', 'forecast', 'documents', 'checklist']) {
+        expect(screen.getByTestId(`nav-${id}`)).toBeInTheDocument();
+      }
+      // Consolidated routes are not separate top-level sidebar items
+      for (const removed of ['transactions', 'calendar', 'strategies', 'credit', 'advisor']) {
+        expect(screen.queryByTestId(`nav-${removed}`)).toBeNull();
+      }
+      // Footer utility routes remain accessible
+      expect(screen.getByTestId('nav-household')).toBeInTheDocument();
+      expect(screen.getByTestId('nav-settings')).toBeInTheDocument();
+
+      // Active sub-route highlights parent workspace (transactions -> cashflow)
+      expect(screen.getByTestId('nav-cashflow')).toHaveStyle({ color: 'var(--brand-primary)' });
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Cashflow · Transactions');
+
+      // Checklist badge reflects pending count
+      expect(await screen.findByTestId('sidebar-checklist-badge')).toHaveTextContent('3');
+
+      // Command palette trigger opens palette
+      fireEvent.click(screen.getByTestId('command-palette-trigger'));
+      expect(await screen.findByTestId('command-palette')).toBeInTheDocument();
+    } finally {
+      qc.clear();
+    }
+  });
 });

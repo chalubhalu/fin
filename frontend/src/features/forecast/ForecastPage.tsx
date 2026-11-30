@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Area,
@@ -34,15 +34,45 @@ import {
   formatMinorToInputString,
   parseAmountToMinor,
 } from '../../lib/money';
+import type { NavRoute } from '../../components/layout/AppShell';
 import { AnnualGoalsTab } from './AnnualGoalsTab';
 import { InsuranceEstateTab } from './InsuranceEstateTab';
 
-export function ForecastPage() {
+const StrategiesPage = lazy(() =>
+  import('../strategies/StrategiesPage').then((m) => ({ default: m.StrategiesPage })),
+);
+const CreditPage = lazy(() =>
+  import('../credit/CreditPage').then((m) => ({ default: m.CreditPage })),
+);
+const AdvisorPage = lazy(() =>
+  import('../advisor/AdvisorPage').then((m) => ({ default: m.AdvisorPage })),
+);
+
+export type PlanWorkspaceTab = 'forecast' | 'strategies' | 'credit' | 'advisor';
+
+export function ForecastPage({
+  onNavigate,
+  externalTab = null,
+}: {
+  onNavigate?: (route: NavRoute) => void;
+  externalTab?: 'strategies' | 'credit' | 'advisor' | null;
+} = {}) {
   const scope = useUiStore((s) => s.scope);
   const privacyMode = useUiStore((s) => s.privacyMode);
   const queryClient = useQueryClient();
 
+  const [planTab, setPlanTab] = useState<PlanWorkspaceTab>(() => externalTab ?? 'forecast');
+  const prevExternalTabRef = useRef<'strategies' | 'credit' | 'advisor' | null>(externalTab);
   const [subTab, setSubTab] = useState<'forecast' | 'goals' | 'estate'>('forecast');
+
+  useEffect(() => {
+    if (externalTab) {
+      setPlanTab(externalTab);
+    } else if (prevExternalTabRef.current !== null) {
+      setPlanTab('forecast');
+    }
+    prevExternalTabRef.current = externalTab;
+  }, [externalTab]);
   const [realMode, setRealMode] = useState(true);
   const [tableView, setTableView] = useState(false);
 
@@ -258,26 +288,66 @@ export function ForecastPage() {
   const inputCls =
     'w-full rounded-lg border px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400';
 
+  const handlePlanTabChange = (next: PlanWorkspaceTab) => {
+    setPlanTab(next);
+    if (next === 'strategies') onNavigate?.('strategies');
+    else if (next === 'credit') onNavigate?.('credit');
+    else if (next === 'advisor') onNavigate?.('advisor');
+    else if (externalTab) onNavigate?.('forecast');
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <SegmentedControl
-          ariaLabel="Forecast and Goals section"
-          value={subTab}
-          onChange={setSubTab}
+          ariaLabel="Plan workspace section"
+          value={planTab}
+          onChange={handlePlanTabChange}
           options={[
-            { value: 'forecast', label: 'Net Worth Forecast' },
-            { value: 'goals', label: 'Annual Goals' },
-            { value: 'estate', label: 'Insurance & Estate' },
+            { value: 'forecast', label: 'Forecast & Goals' },
+            { value: 'strategies', label: 'Strategies' },
+            { value: 'credit', label: 'Credit Rating' },
+            { value: 'advisor', label: 'Advisor' },
           ]}
         />
+
+        {planTab === 'forecast' && (
+          <SegmentedControl
+            ariaLabel="Forecast and Goals section"
+            value={subTab}
+            onChange={setSubTab}
+            options={[
+              { value: 'forecast', label: 'Net Worth Forecast' },
+              { value: 'goals', label: 'Annual Goals' },
+              { value: 'estate', label: 'Insurance & Estate' },
+            ]}
+          />
+        )}
       </div>
 
-      {subTab === 'goals' && <AnnualGoalsTab scope={scope} />}
-      {subTab === 'estate' && <InsuranceEstateTab scope={scope} />}
+      {planTab === 'strategies' && (
+        <Suspense fallback={<div className="min-h-[320px]" aria-busy="true" />}>
+          <StrategiesPage onNavigate={onNavigate ?? (() => {})} />
+        </Suspense>
+      )}
+      {planTab === 'credit' && (
+        <Suspense fallback={<div className="min-h-[320px]" aria-busy="true" />}>
+          <CreditPage />
+        </Suspense>
+      )}
+      {planTab === 'advisor' && (
+        <Suspense fallback={<div className="min-h-[320px]" aria-busy="true" />}>
+          <AdvisorPage onNavigate={onNavigate ?? (() => {})} />
+        </Suspense>
+      )}
 
-      {subTab === 'forecast' && (
+      {planTab === 'forecast' && (
         <>
+          {subTab === 'goals' && <AnnualGoalsTab scope={scope} />}
+          {subTab === 'estate' && <InsuranceEstateTab scope={scope} />}
+
+          {subTab === 'forecast' && (
+            <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <TrendingUp className="h-5 w-5" style={{ color: 'var(--brand-primary)' }} />
@@ -1078,6 +1148,8 @@ export function ForecastPage() {
           )}
         </section>
       </div>
+            </>
+          )}
         </>
       )}
     </div>
