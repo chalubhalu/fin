@@ -975,6 +975,34 @@ def ask_documents(
         parts.append(f"From \"{facts[0]['title']}\" ({facts[0]['document_date']}, v{facts[0]['version_number']}): {facts[0]['snippet']}")
     answer = f"Based on {len(citations)} local passage(s): " + " | ".join(parts)
 
+    import os
+    import httpx
+    from app.services.egress_monitor import egress_monitor
+
+    ollama_model = (os.environ.get("FIN_OLLAMA_MODEL") or "").strip()
+    if ollama_model:
+        ollama_url = "http://127.0.0.1:11434/api/generate"
+        allowed, _reason = egress_monitor.check_outbound(ollama_url, provider="ollama", method="POST")
+        if allowed:
+            ctx_lines = "\n".join(f"- [{c.get('citation_label') or c['title']}] {c['snippet']}" for c in citations)
+            prompt = f"Answer concisely using only these local vault excerpts:\n{ctx_lines}\n\nQuestion: {query}"
+            try:
+                with httpx.Client(timeout=8.0, follow_redirects=False) as client:
+                    resp = client.post(ollama_url, json={"model": ollama_model, "prompt": prompt, "stream": False})
+                egress_monitor.record_allowed(
+                    ollama_url,
+                    provider="ollama",
+                    method="POST",
+                    status_code=resp.status_code,
+                    bytes_received=len(resp.content or b""),
+                )
+                if resp.status_code == 200:
+                    gen = str((resp.json() or {}).get("response") or "").strip()
+                    if gen:
+                        answer = gen
+            except Exception:
+                pass
+
     return {
         "query": query,
         "scope": scope,

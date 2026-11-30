@@ -14,6 +14,7 @@ from app.db.repository import ViewerContext, validate_scope
 from app.errors import ApiError
 from app.security.auth import get_db, get_viewer_context
 from app.services.projection_service import (
+    compute_monte_carlo_forecast,
     get_assumptions_payload,
     simulate_forecast,
     upsert_assumptions,
@@ -87,6 +88,16 @@ def get_projections_assumptions(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return get_assumptions_payload(db, ctx, validate_scope(scope))
+
+
+@router.get("/projections/monte-carlo")
+def get_projections_monte_carlo(
+    scope: str = Query(default="household"),
+    years: int = Query(default=20, ge=1, le=60),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return compute_monte_carlo_forecast(db, ctx, validate_scope(scope), years=years)
 
 
 @router.put("/projections/assumptions")

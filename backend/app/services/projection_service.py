@@ -510,3 +510,97 @@ def simulate_forecast(
         "milestones_summary": milestones_summary,
         "points": points,
     }
+
+
+def compute_monte_carlo_forecast(
+    db: Session,
+    ctx: ViewerContext,
+    scope: ScopeType = "household",
+    *,
+    years: int = 20,
+    simulations: int = 500,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Deterministic log-normal Monte Carlo Net Worth simulation calibrated from household portfolio & savings."""
+    import math
+    import random
+
+    horizon = max(1, min(60, int(years)))
+    n_sims = max(50, min(2000, int(simulations)))
+    sim = simulate_forecast(db, ctx, scope, override_horizon_years=horizon)
+    starting_nw = max(0, int(sim["starting_net_worth_minor"]))
+    monthly_savings = int(sim["assumptions_summary"]["effective_monthly_savings_minor"])
+    annual_savings = monthly_savings * 12
+    expected_bps = int(sim["assumptions_summary"].get("unified_return_bps") or 700)
+    mu = max(0.01, min(0.15, expected_bps / 10000.0))
+
+    # Calibrate volatility from household portfolio equity share if available
+    from app.services.analytics.portfolio import compute_portfolio
+
+    p_summary, _ = compute_portfolio(db, ctx, scope)
+    allocs = p_summary.get("allocation_by_asset_type") or []
+    total_mv = max(1, int(p_summary.get("total_value_minor") or p_summary.get("total_market_value_minor") or 0))
+    equity_mv = sum(
+        int(a.get("market_value_minor") or 0)
+        for a in allocs
+        if a.get("asset_type") in ("us_equity", "intl_equity", "crypto")
+    )
+    eq_ratio = equity_mv / total_mv if total_mv > 1 else 0.70
+    sigma = max(0.06, min(0.20, 0.05 + 0.12 * eq_ratio))
+
+    milestones = sim.get("milestones_summary") or []
+    target_nw = max((int(m.get("target_amount_minor") or 0) for m in milestones), default=0)
+    if target_nw <= 0:
+        target_nw = max(starting_nw * 2, 250_000_000)
+
+    rng = random.Random(seed)
+    base_year = int(sim["base_year"])
+    yearly_paths: list[list[int]] = [[] for _ in range(horizon + 1)]
+    for _ in range(n_sims):
+        nw = starting_nw
+        yearly_paths[0].append(nw)
+        for yr_idx in range(1, horizon + 1):
+            z = rng.gauss(0.0, 1.0)
+            r = math.exp((mu - 0.5 * sigma * sigma) + sigma * z) - 1.0
+            nw = max(0, int(round(nw * (1.0 + r) + annual_savings)))
+            yearly_paths[yr_idx].append(nw)
+
+    def _pct(sorted_vals: list[int], q: float) -> int:
+        idx = min(len(sorted_vals) - 1, max(0, int(round(q * (len(sorted_vals) - 1)))))
+        return sorted_vals[idx]
+
+    bands: list[dict[str, int]] = []
+    for yr_idx in range(horizon + 1):
+        vals = sorted(yearly_paths[yr_idx])
+        p10 = _pct(vals, 0.10)
+        p25 = max(p10, _pct(vals, 0.25))
+        p50 = max(p25, _pct(vals, 0.50))
+        p75 = max(p50, _pct(vals, 0.75))
+        p90 = max(p75, _pct(vals, 0.90))
+        bands.append(
+            {
+                "year": base_year + yr_idx,
+                "p10_minor": p10,
+                "p25_minor": p25,
+                "p50_minor": p50,
+                "p75_minor": p75,
+                "p90_minor": p90,
+            }
+        )
+
+    final_vals = yearly_paths[-1]
+    successes = sum(1 for v in final_vals if v >= target_nw)
+    prob_bps = int(round(successes * 10000 / n_sims))
+
+    return {
+        "scope": scope,
+        "years": horizon,
+        "simulations": n_sims,
+        "starting_net_worth_minor": starting_nw,
+        "target_net_worth_minor": target_nw,
+        "probability_of_success_bps": prob_bps,
+        "final_p10_minor": bands[-1]["p10_minor"],
+        "final_p50_minor": bands[-1]["p50_minor"],
+        "final_p90_minor": bands[-1]["p90_minor"],
+        "bands": bands,
+    }

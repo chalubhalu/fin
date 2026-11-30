@@ -16,7 +16,12 @@ from app.db.repository import ViewerContext, get_account_split_bps, get_owned_ac
 from app.errors import ApiError
 from app.security.auth import get_db, get_viewer_context
 from app.services.pdf_parser import MAX_PDF_BYTES, extract_pdf_text, extract_statement_fields
-from app.services.portfolio_math import attribute_minor, compute_portfolio, compute_portfolio_performance
+from app.services.portfolio_math import (
+    attribute_minor,
+    compute_portfolio,
+    compute_portfolio_performance,
+    compute_portfolio_quant_analytics,
+)
 from app.services.rag_service import register_vault_document
 
 router = APIRouter(prefix="/api/v1", tags=["portfolio"])
@@ -80,6 +85,16 @@ def get_portfolio_performance(
 ) -> dict:
     valid_scope = validate_scope(scope)
     return compute_portfolio_performance(db, ctx, valid_scope)
+
+
+@router.get("/portfolio/analytics")
+def get_portfolio_analytics(
+    scope: str = Query(default="household"),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    valid_scope = validate_scope(scope)
+    return compute_portfolio_quant_analytics(db, ctx, valid_scope)
 
 
 @router.post("/portfolio/backfill-history")

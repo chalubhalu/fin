@@ -37,6 +37,9 @@ from app.services.analytics.portfolio import (
     compute_portfolio,
     compute_portfolio_performance,
 )
+from app.services.analytics.portfolio_quant import (
+    compute_portfolio_quant_analytics,
+)
 from app.services.analytics.shared import (
     STALE_AFTER_DAYS,
     ZERO_DECIMAL_CURRENCIES,
@@ -125,6 +128,7 @@ __all__ = [
     "compute_net_worth_timeseries",
     "compute_portfolio",
     "compute_portfolio_performance",
+    "compute_portfolio_quant_analytics",
     "compute_realtime_net_worth",
     "currency_exponent",
     "invalidate_net_worth_history_cache",

@@ -26,6 +26,9 @@ browser = [
     "playwright>=1.49.0",
 ]
 
+[project.scripts]
+fin-mcp = "app.mcp_server:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8.3.0",
