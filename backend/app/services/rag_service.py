@@ -655,14 +655,20 @@ def ensure_tax_packet_parsed(
     *,
     commit: bool = True,
 ) -> dict[str, Any]:
-    """Return cached tax_packet or lazily parse, cache in structured_summary_json, and index sub-document chunks."""
-    from app.services.tax_packet_parser import parse_tax_packet, strip_subdoc_full_text
+    """Return cached tax_packet or lazily parse/upgrade, cache in structured_summary_json, and index sub-docs."""
+    from app.db.models import TaxProfile
+    from app.services.tax_packet_parser import TAX_PACKET_PARSER_VERSION, parse_tax_packet, strip_subdoc_full_text
 
     existing = json.loads(doc.structured_summary_json) if doc.structured_summary_json else {}
     if not isinstance(existing, dict):
         existing = {}
     cached = existing.get("tax_packet")
-    if isinstance(cached, dict) and isinstance(cached.get("sub_documents"), list) and cached.get("sub_documents"):
+    if (
+        isinstance(cached, dict)
+        and int(cached.get("parser_version") or 1) >= TAX_PACKET_PARSER_VERSION
+        and isinstance(cached.get("sub_documents"), list)
+        and cached.get("sub_documents")
+    ):
         return cached
 
     content_bytes = bytes(doc.raw_content) if doc.raw_content else None
@@ -687,6 +693,25 @@ def ensure_tax_packet_parsed(
     existing["tax_packet"] = stripped
     doc.structured_summary_json = json.dumps(existing)
     index_tax_packet_subdocs(db, doc.household_id, doc.id, pkt)
+
+    # Sync TaxProfile(tax_year=filing_year + 1) prior-year safe harbors on parse/upgrade
+    actuals = pkt.get("actuals") or {}
+    fed_tax = int(actuals.get("fed_total_tax_minor") or 0)
+    ca_tax = int(actuals.get("ca_total_tax_minor") or 0)
+    if fed_tax > 0 or ca_tax > 0:
+        next_yr = int(pkt["tax_year"]) + 1
+        prof_next = db.scalar(
+            select(TaxProfile).where(and_(TaxProfile.household_id == doc.household_id, TaxProfile.tax_year == next_yr))
+        )
+        if prof_next is None:
+            prof_next = TaxProfile(household_id=doc.household_id, tax_year=next_yr, filing_status="mfj", state="CA")
+            db.add(prof_next)
+            db.flush()
+        if fed_tax > 0:
+            prof_next.prior_year_fed_tax_minor = fed_tax
+        if ca_tax > 0:
+            prof_next.prior_year_ca_tax_minor = ca_tax
+
     if commit:
         db.commit()
     return stripped

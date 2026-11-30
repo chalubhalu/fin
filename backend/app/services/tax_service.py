@@ -279,7 +279,16 @@ def compute_tax_estimate(
     # Lookup visible filed tax return matching `tax_year` (lazily parsing & caching if needed)
     from app.services.rag_service import ensure_tax_packet_parsed
 
-    doc_cond = and_(VaultDocument.household_id == ctx.household_id, VaultDocument.category == "tax_returns")
+    tax_doc_filter = or_(
+        VaultDocument.category == "tax_returns",
+        VaultDocument.filename.ilike("%tax%"),
+        VaultDocument.filename.ilike("%1040%"),
+        VaultDocument.filename.ilike("%540%"),
+        VaultDocument.title.ilike("%tax%"),
+        VaultDocument.title.ilike("%1040%"),
+        VaultDocument.title.ilike("%540%"),
+    )
+    doc_cond = and_(VaultDocument.household_id == ctx.household_id, tax_doc_filter)
     if scope == "mine":
         doc_cond = and_(doc_cond, VaultDocument.owner_user_id == ctx.user_id)
     elif scope == "partner":

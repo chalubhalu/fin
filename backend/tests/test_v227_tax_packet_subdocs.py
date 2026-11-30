@@ -258,3 +258,91 @@ def test_tax_packet_header_priority_and_filing_date_filename_guard() -> None:
     )
     assert pkt["tax_year"] == 2025
     assert [s["form_type"] for s in pkt["sub_documents"]] == ["Form 1040", "Schedule A"]
+
+
+def test_whole_dollar_irs_1040_ca_540_cover_letter_and_v1_cache_upgrade(tmp_path: Path) -> None:
+    """Whole-dollar IRS 1040 / CA 540 with CPA cover letter (April 2026) extracts 2025 actuals and auto-upgrades v1 cache."""
+    import json
+    from app.db.models import VaultDocument
+
+    app = create_app(Settings(data_dir=tmp_path / "vault", deployment_mode="local", secure_cookies=False))
+    with TestClient(app, base_url="http://127.0.0.1:8420") as c:
+        csrf = init_and_get_csrf(c, email="alex@example.com", passphrase="passphrase123456")
+
+        pdf_bytes = _build_multipage_pdf(
+            [
+                # Page 1: CPA cover letter dated April 14, 2026
+                [
+                    "Synthetic CPA LLP - Client Filing Instructions",
+                    "Date: April 14, 2026",
+                    "Please retain this copy for your records.",
+                ],
+                # Page 2: Form 1040 whole dollars with dot leaders and line numbers (NO .00)
+                [
+                    "Form 1040 U.S. Individual Income Tax Return 2025",
+                    "1z Wages, salaries, tips .............................................. 410,000",
+                    "11 Adjusted gross income .............................................. 425,180",
+                    "15 Taxable income ..................................................... 395,180",
+                    "24 Total tax .......................................................... 86,420",
+                    "25d Federal income tax withheld ....................................... 92,100",
+                    "34 Overpaid ........................................................... 5,680",
+                ],
+                # Page 3: CA Form 540 whole dollars with dot leaders and line numbers (NO .00)
+                [
+                    "2025 Form 540 California Resident Income Tax Return",
+                    "17 CA adjusted gross income ........................................... 425,180",
+                    "19 Taxable income ..................................................... 414,100",
+                    "64 Total tax .......................................................... 34,200",
+                    "71 CA income tax withheld ............................................. 35,000",
+                    "97 Overpaid tax ....................................................... 800",
+                ],
+            ]
+        )
+
+        up = c.post(
+            "/api/v1/documents/upload",
+            headers={"X-CSRF-Token": csrf},
+            data={"category": "tax_returns", "title": "2025 Joint Return", "document_date": "2026-04-14"},
+            files={"file": ("client_copy_april_2026.pdf", pdf_bytes, "application/pdf")},
+        )
+        assert up.status_code == 201, up.text
+        doc_id = up.json()["id"]
+
+        est = c.get("/api/v1/tax/estimate", params={"tax_year": 2025})
+        assert est.status_code == 200, est.text
+        edata = est.json()
+        assert edata["status"] == "ready"
+        assert edata["data_source"] == "filed_return"
+        assert edata["agi_minor"] == 42_518_000
+        assert edata["fed_liability_minor"] == 8_642_000
+        assert edata["ca_liability_minor"] == 3_420_000
+        assert edata["projected_fed_withheld_minor"] == 9_210_000
+        assert edata["projected_ca_withheld_minor"] == 3_500_000
+        assert edata["filed_return"]["tax_year"] == 2025
+
+        # Simulate pre-existing v1 cached packet tagged 2026 with zeroed actuals -> must auto-upgrade to v2 on read!
+        with Session(app.state.vault_runtime.engine) as db:
+            doc = db.get(VaultDocument, doc_id)
+            assert doc is not None
+            doc.structured_summary_json = json.dumps(
+                {
+                    "tax_year": 2026,
+                    "tax_packet": {
+                        "parser_version": 1,
+                        "tax_year": 2026,
+                        "page_count": 3,
+                        "actuals": {"fed_total_tax_minor": 0, "ca_total_tax_minor": 0},
+                        "sub_documents": [{"sub_doc_id": "1-old", "form_type": "Tax Return Summary"}],
+                        "insights": [],
+                    },
+                }
+            )
+            db.commit()
+
+        est_upgraded = c.get("/api/v1/tax/estimate", params={"tax_year": 2025})
+        assert est_upgraded.status_code == 200
+        u_data = est_upgraded.json()
+        assert u_data["status"] == "ready"
+        assert u_data["fed_liability_minor"] == 8_642_000
+        assert u_data["ca_liability_minor"] == 3_420_000
+        assert u_data["filed_return"]["tax_year"] == 2025

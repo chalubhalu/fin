@@ -10,7 +10,10 @@ from typing import Any
 import pdfplumber
 from pypdf import PdfReader
 
+TAX_PACKET_PARSER_VERSION = 2
+
 _MONEY_RE = re.compile(r"\(?\$?\s*-?[\d,]+\.\d{2}\)?")
+_TAX_MONEY_TOKEN = r"(?:\$\s*-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?|-?(?:\d{1,3}(?:,\d{3})+)(?:\.\d{2})?|-?\d+\.\d{2})"
 _PAGE_SPLIT_RE = re.compile(r"(?:^|\n)\s*\[Page\s+\d+\]\s*(?:\n|$)", re.IGNORECASE)
 
 
@@ -186,6 +189,24 @@ def _classify_page_form(page_text: str) -> dict[str, str]:
     }
 
 
+def _extract_tax_line_money(text: str, prefixes: list[str]) -> int:
+    """Extract whole-dollar (e.g. 425,180 or $5,680) or .00 cents across dot-leaders or single-line wraps."""
+    for prefix in prefixes:
+        pat = rf"(?:{prefix})[^\n]{{0,140}}?(?:\n[^\n]{{0,60}}?)?({_TAX_MONEY_TOKEN})"
+        for m in re.finditer(pat, text, re.IGNORECASE):
+            raw = (m.group(1) or "").strip()
+            # Ignore bare 4-digit years like 2025 unless explicitly $-prefixed or .dd
+            if not raw.startswith("$") and "." not in raw and "," not in raw:
+                continue
+            try:
+                val = _money_to_minor(raw)
+                if val != 0:
+                    return val
+            except Exception:
+                continue
+    return 0
+
+
 def _extract_first_money(text: str, patterns: list[str]) -> int:
     for pat in patterns:
         m = re.search(pat, text, re.IGNORECASE)
@@ -200,70 +221,73 @@ def _extract_first_money(text: str, patterns: list[str]) -> int:
 def _extract_subdoc_metrics(form_type: str, text: str) -> dict[str, Any]:
     metrics: dict[str, Any] = {}
     if form_type == "Form 1040":
-        for k, pats in (
-            ("wages_minor", [r"(?:wages,\s*salaries,\s*tips|total\s+wages)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"]),
-            ("agi_minor", [r"(?:adjusted\s+gross\s+income|\bagi\b)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"]),
-            ("taxable_income_minor", [r"(?:federal\s+)?taxable\s+income[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"]),
-            ("total_tax_minor", [r"(?:total\s+tax|form\s*1040[^\n]*total\s*tax)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"]),
-            ("withheld_minor", [r"(?:federal\s+income\s+tax\s+withheld|total\s+withheld)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"]),
-            ("refund_minor", [r"(?:overpaid|federal\s+refund|amount\s+you\s+want\s+refunded)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"]),
-            ("owed_minor", [r"(?:amount\s+you\s+owe|federal\s+tax\s+owed)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"]),
+        for k, prefixes in (
+            ("wages_minor", [r"\b1[az]\s+wages", r"line\s*1[az]\b", r"wages,\s*salaries,\s*tips", r"total\s+wages"]),
+            ("agi_minor", [r"\b11\s+adjusted\s+gross\s+income", r"line\s*11\b", r"adjusted\s+gross\s+income", r"\bfed(?:eral)?\s+agi\b"]),
+            ("deduction_minor", [r"\b12\s+(?:standard|itemized)\s+deduction", r"line\s*12\b", r"standard\s+deduction\s+or\s+itemized"]),
+            ("taxable_income_minor", [r"\b15\s+taxable\s+income", r"line\s*15\b", r"(?:federal\s+)?taxable\s+income"]),
+            ("total_tax_minor", [r"\b24\s+total\s+tax", r"line\s*24\b", r"total\s+tax", r"form\s*1040[^\n]{0,30}total\s*tax"]),
+            ("withheld_minor", [r"\b25[ad]\s+federal\s+income\s+tax\s+withheld", r"line\s*25[ad]\b", r"federal\s+income\s+tax\s+withheld", r"total\s+withheld"]),
+            ("estimated_paid_minor", [r"\b26\s+202[0-9]\s+estimated", r"line\s*26\b", r"estimated\s+tax\s+payments"]),
+            ("refund_minor", [r"\b3[45]a?\s+(?:overpaid|amount\s+you\s+want\s+refunded)", r"line\s*3[45]a?\b", r"overpaid", r"federal\s+refund", r"amount\s+you\s+want\s+refunded"]),
+            ("owed_minor", [r"\b37\s+amount\s+you\s+owe", r"line\s*37\b", r"amount\s+you\s+owe", r"federal\s+tax\s+owed"]),
         ):
-            v = _extract_first_money(text, pats)
+            v = _extract_tax_line_money(text, prefixes)
             if v:
                 metrics[k] = v
     elif form_type == "CA Form 540":
-        for k, pats in (
-            ("ca_agi_minor", [r"(?:ca\s+adjusted\s+gross\s+income|california\s+agi)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"]),
-            ("ca_taxable_income_minor", [r"(?:ca\s+)?taxable\s+income[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"]),
-            ("ca_total_tax_minor", [r"(?:ca\s+total\s+tax|total\s+tax)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"]),
-            ("ca_withheld_minor", [r"(?:ca\s+income\s+tax\s+withheld|california\s+tax\s+withheld)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"]),
-            ("ca_refund_minor", [r"(?:ca\s+refund|overpaid\s+tax)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"]),
-            ("ca_owed_minor", [r"(?:ca\s+tax\s+due|amount\s+you\s+owe)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"]),
+        for k, prefixes in (
+            ("ca_agi_minor", [r"\b17\s+(?:ca\s+|california\s+)?adjusted\s+gross\s+income", r"line\s*17\b", r"ca\s+adjusted\s+gross\s+income", r"california\s+agi"]),
+            ("ca_taxable_income_minor", [r"\b19\s+(?:ca\s+|california\s+)?taxable\s+income", r"line\s*19\b", r"(?:ca\s+)?taxable\s+income"]),
+            ("ca_total_tax_minor", [r"\b64\s+total\s+tax", r"line\s*64\b", r"ca\s+total\s+tax", r"total\s+tax"]),
+            ("ca_withheld_minor", [r"\b71\s+(?:ca\s+|california\s+)?income\s+tax\s+withheld", r"line\s*71\b", r"ca\s+income\s+tax\s+withheld", r"california\s+tax\s+withheld"]),
+            ("ca_estimated_paid_minor", [r"\b72\s+estimated\s+tax", r"line\s*72\b"]),
+            ("ca_refund_minor", [r"\b(?:97|99)\s+(?:overpaid|refund)", r"line\s*(?:97|99)\b", r"ca\s+refund", r"overpaid\s+tax"]),
+            ("ca_owed_minor", [r"\b(?:100|111)\s+(?:tax\s+due|amount\s+you\s+owe)", r"line\s*(?:100|111)\b", r"ca\s+tax\s+due", r"amount\s+you\s+owe"]),
         ):
-            v = _extract_first_money(text, pats)
+            v = _extract_tax_line_money(text, prefixes)
             if v:
                 metrics[k] = v
     elif form_type == "Schedule A":
-        v = _extract_first_money(text, [r"(?:total\s+itemized\s+deductions|itemized\s+deductions)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
+        v = _extract_tax_line_money(text, [r"total\s+itemized\s+deductions", r"itemized\s+deductions"])
         if v:
             metrics["itemized_deductions_minor"] = v
     elif form_type == "Schedule D":
-        v = _extract_first_money(text, [r"(?:net\s+capital\s+gain(?:\s+or\s+\(?loss\)?)?|total\s+capital\s+gain)[^\n\$]{0,40}\$?\s*(-?[\d,]+\.\d{2})"])
+        v = _extract_tax_line_money(text, [r"net\s+capital\s+gain(?:\s+or\s+\(?loss\)?)?", r"total\s+capital\s+gain"])
         if v:
             metrics["net_capital_gain_minor"] = v
     elif form_type == "Form W-2":
-        w = _extract_first_money(text, [r"(?:box\s*1\b|wages,\s*tips,\s*other\s*comp(?:ensation)?)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-        wh = _extract_first_money(text, [r"(?:box\s*2\b|federal\s+income\s+tax\s+withheld)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
+        w = _extract_tax_line_money(text, [r"box\s*1\b", r"wages,\s*tips,\s*other\s*comp(?:ensation)?"])
+        wh = _extract_tax_line_money(text, [r"box\s*2\b", r"federal\s+income\s+tax\s+withheld"])
         if w:
             metrics["wages_minor"] = w
         if wh:
             metrics["fed_withheld_minor"] = wh
     elif form_type in ("Form 1099-DIV", "Consolidated 1099"):
-        od = _extract_first_money(text, [r"(?:total\s+ordinary\s+dividends|ordinary\s+dividends)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-        qd = _extract_first_money(text, [r"(?:qualified\s+dividends)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
+        od = _extract_tax_line_money(text, [r"total\s+ordinary\s+dividends", r"ordinary\s+dividends"])
+        qd = _extract_tax_line_money(text, [r"qualified\s+dividends"])
         if od:
             metrics["ordinary_dividends_minor"] = od
         if qd:
             metrics["qualified_dividends_minor"] = qd
     elif form_type == "Form 1099-INT":
-        ti = _extract_first_money(text, [r"(?:interest\s+income|taxable\s+interest)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
+        ti = _extract_tax_line_money(text, [r"interest\s+income", r"taxable\s+interest"])
         if ti:
             metrics["taxable_interest_minor"] = ti
     elif form_type == "Form 1099-B":
-        cg = _extract_first_money(text, [r"(?:net\s+gain(?:\s+or\s+loss)?|realized\s+gain)[^\n\$]{0,40}\$?\s*(-?[\d,]+\.\d{2})"])
+        cg = _extract_tax_line_money(text, [r"net\s+gain(?:\s+or\s+loss)?", r"realized\s+gain"])
         if cg:
             metrics["net_capital_gain_minor"] = cg
     elif form_type == "Form 1098":
-        mi = _extract_first_money(text, [r"(?:mortgage\s+interest\s+received|box\s*1\b[^\n]*mortgage\s+interest)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
+        mi = _extract_tax_line_money(text, [r"mortgage\s+interest\s+received", r"box\s*1\b[^\n]*mortgage\s+interest"])
         if mi:
             metrics["mortgage_interest_minor"] = mi
     elif form_type == "Form 8960":
-        niit = _extract_first_money(text, [r"(?:net\s+investment\s+income\s+tax|\bniit\b)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
+        niit = _extract_tax_line_money(text, [r"net\s+investment\s+income\s+tax", r"\bniit\b"])
         if niit:
             metrics["niit_minor"] = niit
     elif form_type == "Form 1116":
-        ftc = _extract_first_money(text, [r"(?:foreign\s+tax\s+credit)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
+        ftc = _extract_tax_line_money(text, [r"foreign\s+tax\s+credit"])
         if ftc:
             metrics["foreign_tax_credit_minor"] = ftc
     return metrics
@@ -280,6 +304,56 @@ def strip_subdoc_full_text(packet: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _resolve_tax_year(
+    pages: list[str],
+    sub_documents: list[dict[str, Any]],
+    document_title: str,
+    filename: str,
+) -> int:
+    """Resolve tax year in strict priority so cover-letter filing dates never override Form 1040/540."""
+    # 1) Form 1040 / CA Form 540 sub-doc pages
+    form_pages_text = " ".join(
+        s.get("full_text", "")[:1200]
+        for s in sub_documents
+        if s.get("form_type") in ("Form 1040", "CA Form 540")
+    )
+    if form_pages_text:
+        m1 = re.search(
+            r"(?:taxable\s+year|tax\s+year|form\s*1040[^\n]{0,40}|form\s*540[^\n]{0,40})\b(202[0-9])\b|\b(202[0-9])\s+(?:form\s*540|form\s*1040|california\s+resident)",
+            form_pages_text,
+            re.IGNORECASE,
+        )
+        if m1:
+            return int(m1.group(1) or m1.group(2))
+        m1b = re.search(r"\b(202[0-9])\b", form_pages_text)
+        if m1b:
+            return int(m1b.group(1))
+
+    # 2) Year paired with tax/1040/540/return in title or filename
+    name_str = f"{document_title} {filename}"
+    m2 = re.search(
+        r"\b(202[0-9])\b[^\n]{0,30}(?:tax|1040|540|return)|(?:tax|1040|540|return)[^\n]{0,30}\b(202[0-9])\b",
+        name_str,
+        re.IGNORECASE,
+    )
+    if m2:
+        return int(m2.group(1) or m2.group(2))
+
+    # 3) Explicit Tax Year 202X in first two pages
+    first_two = " ".join(pages[:2])[:1500]
+    m3 = re.search(r"(?:tax\s*year|taxable\s*year|for\s+(?:the\s+)?year)[^\n\d]{0,16}(202[0-9])\b", first_two, re.IGNORECASE)
+    if m3:
+        return int(m3.group(1))
+
+    # 4) Any year in title/filename BEFORE generic cover-letter dates
+    m4 = re.search(r"\b(202[0-9])\b", name_str)
+    if m4:
+        return int(m4.group(1))
+
+    m5 = re.search(r"\b(202[0-9])\b", first_two)
+    return int(m5.group(1)) if m5 else 2025
+
+
 def parse_tax_packet(
     filename: str,
     content_bytes: bytes | None,
@@ -291,14 +365,6 @@ def parse_tax_packet(
     pages = extract_pdf_pages_text(content_bytes, extracted_text)
     if not pages and extracted_text.strip():
         pages = [extracted_text]
-
-    first_two = " ".join(pages[:2])[:1500]
-    yr_match = re.search(
-        r"(?:tax\s*year|for\s+(?:the\s+)?year)[^\n\d]{0,16}(202[0-9])\b",
-        first_two,
-        re.IGNORECASE,
-    ) or re.search(r"\b(202[0-9])\b", f"{first_two} {document_title} {filename}")
-    tax_year = int(yr_match.group(1)) if yr_match else 2025
 
     raw_groups: list[dict[str, Any]] = []
     for idx, page_txt in enumerate(pages):
@@ -350,6 +416,8 @@ def parse_tax_packet(
             }
         )
 
+    tax_year = _resolve_tax_year(pages, sub_documents, document_title, filename)
+
     # Aggregate actuals from sub-documents first, then fallback to full packet text
     joined_text = "\n\n".join(pages)
     sub_by_form: dict[str, list[dict[str, Any]]] = {}
@@ -363,27 +431,27 @@ def parse_tax_packet(
                 total += int(s.get("key_metrics", {}).get(key, 0) or 0)
         return total
 
-    fed_wages = _from_forms(("Form 1040",), "wages_minor") or _from_forms(("Form W-2",), "wages_minor") or _extract_first_money(joined_text, [r"(?:wages,\s*salaries,\s*tips|total\s+wages)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    fed_agi = _from_forms(("Form 1040",), "agi_minor") or _extract_first_money(joined_text, [r"(?:adjusted\s+gross\s+income|\bfed(?:eral)?\s+agi\b)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    fed_deduction = _from_forms(("Schedule A",), "itemized_deductions_minor") or _extract_first_money(joined_text, [r"(?:standard\s+or\s+itemized\s+deductions|itemized\s+deductions|standard\s+deduction)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    fed_taxable = _from_forms(("Form 1040",), "taxable_income_minor") or _extract_first_money(joined_text, [r"(?:federal\s+)?taxable\s+income[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    fed_total_tax = _from_forms(("Form 1040",), "total_tax_minor") or _extract_first_money(joined_text, [r"(?:total\s+tax|prior\s*year\s*fed(?:eral)?\s*tax|form\s*1040[^\n]*tax)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    fed_withheld = _from_forms(("Form 1040",), "withheld_minor") or _from_forms(("Form W-2",), "fed_withheld_minor") or _extract_first_money(joined_text, [r"(?:federal\s+income\s+tax\s+withheld)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    fed_est_paid = _extract_first_money(joined_text, [r"(?:estimated\s+tax\s+payments)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    fed_refund = _from_forms(("Form 1040",), "refund_minor") or _extract_first_money(joined_text, [r"(?:federal\s+refund|overpaid)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    fed_owed = _from_forms(("Form 1040",), "owed_minor") or _extract_first_money(joined_text, [r"(?:federal\s+tax\s+owed|amount\s+you\s+owe)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
+    fed_wages = _from_forms(("Form 1040",), "wages_minor") or _from_forms(("Form W-2",), "wages_minor") or _extract_tax_line_money(joined_text, [r"wages,\s*salaries,\s*tips", r"total\s+wages"])
+    fed_agi = _from_forms(("Form 1040",), "agi_minor") or _extract_tax_line_money(joined_text, [r"adjusted\s+gross\s+income", r"\bfed(?:eral)?\s+agi\b"])
+    fed_deduction = _from_forms(("Form 1040",), "deduction_minor") or _from_forms(("Schedule A",), "itemized_deductions_minor") or _extract_tax_line_money(joined_text, [r"standard\s+or\s+itemized\s+deductions", r"itemized\s+deductions", r"standard\s+deduction"])
+    fed_taxable = _from_forms(("Form 1040",), "taxable_income_minor") or _extract_tax_line_money(joined_text, [r"(?:federal\s+)?taxable\s+income"])
+    fed_total_tax = _from_forms(("Form 1040",), "total_tax_minor") or _extract_tax_line_money(joined_text, [r"total\s+tax", r"prior\s*year\s*fed(?:eral)?\s*tax", r"form\s*1040[^\n]*tax"])
+    fed_withheld = _from_forms(("Form 1040",), "withheld_minor") or _from_forms(("Form W-2",), "fed_withheld_minor") or _extract_tax_line_money(joined_text, [r"federal\s+income\s+tax\s+withheld"])
+    fed_est_paid = _from_forms(("Form 1040",), "estimated_paid_minor") or _extract_tax_line_money(joined_text, [r"estimated\s+tax\s+payments"])
+    fed_refund = _from_forms(("Form 1040",), "refund_minor") or _extract_tax_line_money(joined_text, [r"federal\s+refund", r"overpaid"])
+    fed_owed = _from_forms(("Form 1040",), "owed_minor") or _extract_tax_line_money(joined_text, [r"federal\s+tax\s+owed", r"amount\s+you\s+owe"])
 
-    ca_agi = _from_forms(("CA Form 540",), "ca_agi_minor") or _extract_first_money(joined_text, [r"(?:ca\s+adjusted\s+gross\s+income|california\s+agi)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    ca_taxable = _from_forms(("CA Form 540",), "ca_taxable_income_minor") or _extract_first_money(joined_text, [r"(?:ca\s+taxable\s+income)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    ca_total_tax = _from_forms(("CA Form 540",), "ca_total_tax_minor") or _extract_first_money(joined_text, [r"(?:ca\s*540[^\n]*tax|ca\s*total\s*tax|total\s*ca\s*tax)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    ca_withheld = _from_forms(("CA Form 540",), "ca_withheld_minor") or _extract_first_money(joined_text, [r"(?:ca\s+income\s+tax\s+withheld|california\s+tax\s+withheld)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    ca_refund = _from_forms(("CA Form 540",), "ca_refund_minor") or _extract_first_money(joined_text, [r"(?:ca\s+refund)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    ca_owed = _from_forms(("CA Form 540",), "ca_owed_minor") or _extract_first_money(joined_text, [r"(?:ca\s+tax\s+due)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
+    ca_agi = _from_forms(("CA Form 540",), "ca_agi_minor") or _extract_tax_line_money(joined_text, [r"ca\s+adjusted\s+gross\s+income", r"california\s+agi"])
+    ca_taxable = _from_forms(("CA Form 540",), "ca_taxable_income_minor") or _extract_tax_line_money(joined_text, [r"ca\s+taxable\s+income"])
+    ca_total_tax = _from_forms(("CA Form 540",), "ca_total_tax_minor") or _extract_tax_line_money(joined_text, [r"ca\s*540[^\n]*tax", r"ca\s*total\s*tax", r"total\s*ca\s*tax"])
+    ca_withheld = _from_forms(("CA Form 540",), "ca_withheld_minor") or _extract_tax_line_money(joined_text, [r"ca\s+income\s+tax\s+withheld", r"california\s+tax\s+withheld"])
+    ca_refund = _from_forms(("CA Form 540",), "ca_refund_minor") or _extract_tax_line_money(joined_text, [r"ca\s+refund"])
+    ca_owed = _from_forms(("CA Form 540",), "ca_owed_minor") or _extract_tax_line_money(joined_text, [r"ca\s+tax\s+due"])
 
-    ord_divs = _from_forms(("Form 1099-DIV", "Consolidated 1099"), "ordinary_dividends_minor") or _extract_first_money(joined_text, [r"(?:ordinary\s+dividends)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    qual_divs = _from_forms(("Form 1099-DIV", "Consolidated 1099"), "qualified_dividends_minor") or _extract_first_money(joined_text, [r"(?:qualified\s+dividends)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    tax_int = _from_forms(("Form 1099-INT",), "taxable_interest_minor") or _extract_first_money(joined_text, [r"(?:taxable\s+interest|interest\s+income)[^\n\$]{0,40}\$?\s*([\d,]+\.\d{2})"])
-    net_cap_gain = _from_forms(("Schedule D", "Form 1099-B"), "net_capital_gain_minor") or _extract_first_money(joined_text, [r"(?:net\s+capital\s+gain)[^\n\$]{0,40}\$?\s*(-?[\d,]+\.\d{2})"])
+    ord_divs = _from_forms(("Form 1099-DIV", "Consolidated 1099"), "ordinary_dividends_minor") or _extract_tax_line_money(joined_text, [r"ordinary\s+dividends"])
+    qual_divs = _from_forms(("Form 1099-DIV", "Consolidated 1099"), "qualified_dividends_minor") or _extract_tax_line_money(joined_text, [r"qualified\s+dividends"])
+    tax_int = _from_forms(("Form 1099-INT",), "taxable_interest_minor") or _extract_tax_line_money(joined_text, [r"taxable\s+interest", r"interest\s+income"])
+    net_cap_gain = _from_forms(("Schedule D", "Form 1099-B"), "net_capital_gain_minor") or _extract_tax_line_money(joined_text, [r"net\s+capital\s+gain"])
     niit = _from_forms(("Form 8960",), "niit_minor")
     ftc = _from_forms(("Form 1116",), "foreign_tax_credit_minor")
     mort_int = _from_forms(("Form 1098",), "mortgage_interest_minor")
@@ -508,6 +576,7 @@ def parse_tax_packet(
         )
 
     return {
+        "parser_version": TAX_PACKET_PARSER_VERSION,
         "tax_year": tax_year,
         "page_count": len(pages),
         "actuals": actuals,

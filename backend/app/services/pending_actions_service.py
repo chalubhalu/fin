@@ -27,11 +27,10 @@ _CHILDCARE_RE_TERMS = ("childcare", "daycare", "tuition", "school", "preschool",
 
 
 def _filed_tax_years(db: Session, ctx: ViewerContext) -> set[int]:
-    """Return set of tax years covered by visible VaultDocument(category='tax_returns')."""
-    import json
-    import re
+    """Return set of tax years covered by visible tax return VaultDocuments (upgrading v1 packets if needed)."""
     from sqlalchemy import or_
     from app.db.models import VaultDocument
+    from app.services.rag_service import ensure_tax_packet_parsed
 
     years: set[int] = set()
     docs = list(
@@ -39,29 +38,29 @@ def _filed_tax_years(db: Session, ctx: ViewerContext) -> set[int]:
             select(VaultDocument).where(
                 and_(
                     VaultDocument.household_id == ctx.household_id,
-                    VaultDocument.category == "tax_returns",
+                    or_(
+                        VaultDocument.category == "tax_returns",
+                        VaultDocument.filename.ilike("%tax%"),
+                        VaultDocument.filename.ilike("%1040%"),
+                        VaultDocument.filename.ilike("%540%"),
+                        VaultDocument.title.ilike("%tax%"),
+                        VaultDocument.title.ilike("%1040%"),
+                        VaultDocument.title.ilike("%540%"),
+                    ),
                     or_(VaultDocument.owner_user_id == ctx.user_id, VaultDocument.visibility == "household"),
                 )
             )
         )
     )
     for d in docs:
-        yr: int | None = None
-        if d.structured_summary_json:
-            try:
-                s = json.loads(d.structured_summary_json)
-                if isinstance(s, dict):
-                    raw_y = s.get("tax_year") or (s.get("tax_packet") or {}).get("tax_year")
-                    if raw_y:
-                        yr = int(raw_y)
-            except Exception:
-                pass
-        if yr is None:
-            m = re.search(r"\b(202[0-9])\b", f"{d.title} {d.filename}")
-            if m:
-                yr = int(m.group(1))
-        if yr is not None:
-            years.add(yr)
+        pkt = ensure_tax_packet_parsed(db, d, commit=True)
+        yr = pkt.get("tax_year")
+        if not yr:
+            continue
+        if d.category == "tax_returns" or any(
+            s.get("form_type") in ("Form 1040", "CA Form 540") for s in pkt.get("sub_documents", [])
+        ):
+            years.add(int(yr))
     return years
 
 
