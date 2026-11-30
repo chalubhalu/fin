@@ -277,6 +277,9 @@ def test_loan_amortization_exact_math_extra_payment_and_endpoint(tmp_path: Path)
 
         liab_default = c.get(f"/api/v1/accounts/{loan_id}/amortization", params={"term_months": 180})
         assert liab_default.status_code == 200, liab_default.text
-        assert liab_default.json()["apr_bps"] == 550
-        assert liab_default.json()["remaining_months"] == 180
-        assert liab_default.json()["schedule"][-1]["remaining_balance_minor"] == 0
+        liab_body = liab_default.json()
+        assert liab_body["apr_bps"] == 550
+        assert liab_body["monthly_payment_minor"] == 326_833
+        assert 180 <= liab_body["remaining_months"] <= 181
+        assert sum(row["principal_minor"] for row in liab_body["schedule"]) == 40_000_000
+        assert liab_body["schedule"][-1]["remaining_balance_minor"] == 0
