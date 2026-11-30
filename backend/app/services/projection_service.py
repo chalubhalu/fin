@@ -541,9 +541,9 @@ def compute_monte_carlo_forecast(
     allocs = p_summary.get("allocation_by_asset_type") or []
     total_mv = max(1, int(p_summary.get("total_value_minor") or p_summary.get("total_market_value_minor") or 0))
     equity_mv = sum(
-        int(a.get("market_value_minor") or 0)
+        int(a.get("value_minor") or a.get("market_value_minor") or 0)
         for a in allocs
-        if a.get("asset_type") in ("us_equity", "intl_equity", "crypto")
+        if (a.get("key") or a.get("asset_type")) in ("us_etfs", "us_stocks", "us_equity", "intl_equity", "crypto")
     )
     eq_ratio = equity_mv / total_mv if total_mv > 1 else 0.70
     sigma = max(0.06, min(0.20, 0.05 + 0.12 * eq_ratio))

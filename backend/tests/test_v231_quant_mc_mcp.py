@@ -173,7 +173,7 @@ def test_monte_carlo_forecast_monotonicity_and_endpoint(tmp_path: Path) -> None:
     app = create_app(Settings(data_dir=tmp_path / "vault", secure_cookies=False))
     with TestClient(app, base_url="http://127.0.0.1:8420") as c:
         csrf = init_and_get_csrf(c, email="alex@example.com", passphrase="passphrase123456")
-        c.post(
+        acc_id = c.post(
             "/api/v1/accounts/manual",
             headers={"X-CSRF-Token": csrf},
             json={
@@ -185,7 +185,7 @@ def test_monte_carlo_forecast_monotonicity_and_endpoint(tmp_path: Path) -> None:
                 "current_balance_minor": 25_000_000,
                 "visibility": "household",
             },
-        )
+        ).json()["id"]
 
         res = c.get("/api/v1/projections/monte-carlo", params={"scope": "household", "years": 20})
         assert res.status_code == 200
@@ -197,6 +197,36 @@ def test_monte_carlo_forecast_monotonicity_and_endpoint(tmp_path: Path) -> None:
         for b in data["bands"]:
             assert b["p10_minor"] <= b["p25_minor"] <= b["p50_minor"] <= b["p75_minor"] <= b["p90_minor"]
         assert data["final_p10_minor"] <= data["final_p50_minor"] <= data["final_p90_minor"]
+
+        # Verify allocation_by_asset_type (key/value_minor) calibrates higher volatility for 100% equities vs 100% bonds
+        from app.services.projection_service import compute_monte_carlo_forecast
+
+        with Session(app.state.vault_runtime.engine) as db:
+            user = db.scalar(select(User).where(User.email == "alex@example.com"))
+            assert user is not None
+            vctx = ViewerContext(user_id=user.id, household_id=user.household_id, session_id="s-mc")
+            eq_sec = Security(symbol="QQQ", name="Synthetic Tech ETF", asset_class="us_equity")
+            bond_sec = Security(symbol="BND", name="Synthetic Bond ETF", asset_class="fixed_income")
+            db.add_all([eq_sec, bond_sec])
+            db.flush()
+            h_mc = Holding(
+                account_id=acc_id,
+                security_id=eq_sec.id,
+                quantity_decimal="1000",
+                unit_price_decimal="250.00",
+                market_value_minor=25_000_000,
+                quote_source="manual",
+            )
+            db.add(h_mc)
+            db.commit()
+            mc_eq = compute_monte_carlo_forecast(db, vctx, "household", years=20)
+
+            h_mc.security_id = bond_sec.id
+            db.commit()
+            mc_bond = compute_monte_carlo_forecast(db, vctx, "household", years=20)
+            assert (mc_eq["final_p90_minor"] - mc_eq["final_p10_minor"]) > (
+                mc_bond["final_p90_minor"] - mc_bond["final_p10_minor"]
+            )
 
 
 def test_mcp_server_and_ollama_synthesis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
