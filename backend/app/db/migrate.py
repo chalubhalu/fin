@@ -138,6 +138,7 @@ def ensure_schema(engine: Engine) -> list[str]:
         tx_col_ddls = {
             "parent_transaction_id": "VARCHAR(36)",
             "tags_json": "TEXT NOT NULL DEFAULT '[]'",
+            "receipt_document_id": "VARCHAR(36)",
         }
         for col_name, col_ddl in tx_col_ddls.items():
             if col_name not in existing_tx_cols:

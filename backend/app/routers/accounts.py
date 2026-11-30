@@ -691,3 +691,39 @@ def delete_account_snapshot(
     )
     db.commit()
     return {"deleted": True, "id": snapshot_id}
+
+
+@router.get("/accounts/{account_id}/amortization")
+def get_account_amortization(
+    account_id: str,
+    apr_bps: int | None = Query(default=None, ge=0, le=5000),
+    term_months: int = Query(default=360, ge=1, le=600),
+    extra_monthly_minor: int = Query(default=0, ge=0, le=100_000_000),
+    monthly_payment_minor: int | None = Query(default=None, ge=1, le=100_000_000),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict:
+    from app.services.portfolio_math import compute_loan_amortization
+
+    visible_accs = {a.id: a for a in db.scalars(scoped_accounts_stmt(ctx, "household"))}
+    acc = visible_accs.get(account_id)
+    if acc is None:
+        raise ApiError("NOT_FOUND", "Account not found.", status_code=404)
+
+    liab = db.scalar(select(AccountLiabilityDetail).where(AccountLiabilityDetail.account_id == acc.id))
+    eff_apr = apr_bps if apr_bps is not None else (int(liab.apr_bps) if liab and liab.apr_bps is not None else 625)
+    eff_pmt = monthly_payment_minor if monthly_payment_minor is not None else (
+        int(liab.min_payment_minor) if liab and liab.min_payment_minor and liab.min_payment_minor > 0 else None
+    )
+    principal = abs(int(acc.current_balance_minor or 0))
+    try:
+        res = compute_loan_amortization(
+            principal,
+            eff_apr,
+            term_months,
+            extra_monthly_minor=extra_monthly_minor,
+            monthly_payment_minor=eff_pmt,
+        )
+    except ValueError as exc:
+        raise ApiError("VALIDATION_ERROR", str(exc), status_code=422)
+    return {"account_id": acc.id, "account_name": acc.name, **res}

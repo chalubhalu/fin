@@ -15,6 +15,9 @@ from app.services.analytics.cashflow_sankey import (
     compute_cashflow_summary,
     compute_ledger_network,
 )
+from app.services.analytics.loan_amortization import (
+    compute_loan_amortization,
+)
 from app.services.analytics.net_worth import (
     _SNAPSHOT_SOURCE_PRIORITY,
     _build_range_dates,
@@ -121,6 +124,7 @@ __all__ = [
     "compute_cashflow_audit",
     "compute_cashflow_summary",
     "compute_ledger_network",
+    "compute_loan_amortization",
     "compute_market_value_minor",
     "compute_net_worth_date_breakdown",
     "compute_net_worth_history",

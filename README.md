@@ -4,7 +4,7 @@
 
 # Fin - Personal Wealth
 
-**Local-First Personal Wealth, Tax, Cashflow & First-Principles Finance OS**
+**Sure's UX. Beancount's Math. Zero Cloud. Built-In Tax & Quant Engine.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](https://www.python.org/)
@@ -12,7 +12,17 @@
 [![Storage: SQLCipher AES-256](https://img.shields.io/badge/Vault-SQLCipher%20AES--256-0F766E.svg)](SECURITY.md)
 [![Telemetry: Zero](https://img.shields.io/badge/Cloud%20Telemetry-Zero-16A34A.svg)](SECURITY.md)
 
-Fin is a privacy-first, mathematically audited personal and household wealth command center inspired by Monarch Money—built to run **100% locally** inside an **AES-256 SQLCipher encrypted vault** unlocked with **Argon2id** key envelopes. Track net worth history, multi-custodian investment portfolios, double-entry cashflow Sankeys, YTD paystub-driven financial models, smart rules, tax projections, and an offline BM25 document vault with **zero cloud telemetry** and **zero floating-point money math**.
+Fin is a privacy-first, mathematically audited personal and household wealth command center—combining **Sure/Monarch-grade UX** (customizable drag-and-drop dashboard, exact penny split transactions, bulk edit & tags, visual `IF/THEN` rules, encrypted receipts, local Naive Bayes auto-categorizer, and loan amortization simulator) with **Beancount-grade exact integer-cent math** inside a single **AES-256 SQLCipher encrypted vault** unlocked with **Argon2id** key envelopes.
+
+### What Fin Does That Sure Doesn't
+
+- **Single-File AES-256 SQLCipher Vault + Argon2id:** Your entire financial life—including uploaded PDFs, paystubs, receipts, and `.finbackup` archives—is encrypted at rest on your hardware (`0600`/`0700` permissions, zero cloud DB).
+- **Privacy Egress Monitor & Strict Offline Mode:** Inspect every outbound network call in real time against a strict allowlist, or flip **Strict Offline Mode** to block all external sockets before they open.
+- **Privacy-Masked Monetary Inputs:** One-click Privacy Mode masks both displayed balances (`SensitiveValue`) and live typed monetary inputs (`CurrencyInput`).
+- **41+ Form Tax Packet Sub-Document Parser & 2025 Linking:** Drop a multi-form Federal + CA tax packet PDF and get sub-document page citations, 110% safe harbor calculation, and automatic prior-year tax linking.
+- **Quantitative Portfolio & Cross-Partner Wash-Sale TLH:** Exact `Decimal` TWRR/XIRR, `SPY`/`VTI` benchmarks, and Household Tax-Loss Harvesting that scans **both partners' IRAs/401(k)s** for 30-day wash-sale risks.
+- **500-Path Monte Carlo + Balanced Double-Entry Sankey:** Probabilistic P10/P50/P90 stress testing and 4-level Cashflow Sankeys with a built-in 13-check Finance System Audit.
+- **Local `fin-mcp` Server & Zero-Server GitHub Pages Demo:** Read-only `127.0.0.1` MCP server for local AI assistants, plus a 100% synthetic zero-download browser demo.
 
 ---
 

@@ -28,7 +28,7 @@ VALID_CATEGORIES = (
     "other",
 )
 VALID_DIRECTIVE_TAGS = ("general", "tax_hint", "cashflow_hint", "forecast_hint", "ignore_item")
-ALLOWED_DOC_EXTS = {".pdf", ".txt", ".md", ".csv", ".xlsx", ".ofx", ".qfx"}
+ALLOWED_DOC_EXTS = {".pdf", ".txt", ".md", ".csv", ".xlsx", ".ofx", ".qfx", ".png", ".jpg", ".jpeg", ".webp"}
 MAX_BATCH_UPLOAD_FILES = 20
 
 _TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
@@ -131,6 +131,8 @@ def extract_document_text(filename: str, content: bytes) -> str:
         from app.services.xlsx_parser import extract_xlsx_text
 
         return extract_xlsx_text(content)
+    if ext in {".png", ".jpg", ".jpeg", ".webp"}:
+        return ""
     try:
         return content.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -1019,6 +1021,12 @@ def _mime_type_for_ext(file_ext: str) -> str:
         return "text/csv; charset=utf-8"
     if ext == ".xlsx":
         return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    if ext == ".png":
+        return "image/png"
+    if ext in (".jpg", ".jpeg"):
+        return "image/jpeg"
+    if ext == ".webp":
+        return "image/webp"
     return "text/plain; charset=utf-8"
 
 

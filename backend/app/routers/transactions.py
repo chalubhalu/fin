@@ -7,7 +7,7 @@ import json
 import secrets
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
@@ -21,12 +21,18 @@ from app.db.repository import (
 )
 from app.errors import ApiError
 from app.security.auth import get_db, get_viewer_context
+from app.services.bayes_categorizer import (
+    auto_categorize_transactions,
+    suggest_categories_for_uncategorized,
+)
+from app.services.pdf_parser import MAX_PDF_BYTES
 from app.services.portfolio_math import (
     _resolve_cashflow_window,
     compute_cashflow_audit,
     compute_cashflow_summary,
     compute_ledger_network,
 )
+from app.services.rag_service import get_visible_document_or_404, register_vault_document
 from app.services.transfer_matcher import deduplicate_transactions, match_internal_transfers
 
 router = APIRouter(prefix="/api/v1", tags=["transactions"])
@@ -40,6 +46,13 @@ class TransactionPatch(BaseModel):
     is_internal_transfer: bool | None = None
     is_reviewed: bool | None = None
     tags: list[str] | None = None
+    receipt_document_id: str | None = None
+
+
+class AutoCategorizeRequest(BaseModel):
+    scope: Literal["household", "mine", "partner"] = "household"
+    min_confidence_bps: int = Field(default=7500, ge=1000, le=10000)
+    dry_run: bool = False
 
 
 class SplitItemInput(BaseModel):
@@ -121,6 +134,7 @@ def _tx_dto(tx: Transaction, acc: Account | None = None) -> dict:
         "notes": tx.notes,
         "parent_transaction_id": getattr(tx, "parent_transaction_id", None),
         "tags": _parse_tags(getattr(tx, "tags_json", "[]")),
+        "receipt_document_id": getattr(tx, "receipt_document_id", None),
         "import_batch_id": tx.import_batch_id,
     }
 
@@ -194,6 +208,40 @@ def get_transactions(
     return {"items": [_tx_dto(tx, acc_map.get(tx.account_id)) for tx in rows], "total": total}
 
 
+@router.get("/transactions/suggest-categories")
+def get_suggest_categories(
+    scope: str = Query(default="household"),
+    limit: int = Query(default=100, ge=1, le=500),
+    min_confidence_bps: int = Query(default=6500, ge=1000, le=10000),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    valid_scope = validate_scope(scope)
+    suggestions = suggest_categories_for_uncategorized(
+        db,
+        ctx,
+        valid_scope,
+        limit=limit,
+        min_confidence_bps=min_confidence_bps,
+    )
+    return {"suggestions": suggestions}
+
+
+@router.post("/transactions/auto-categorize")
+def post_auto_categorize(
+    payload: AutoCategorizeRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return auto_categorize_transactions(
+        db,
+        ctx,
+        payload.scope,
+        min_confidence_bps=payload.min_confidence_bps,
+        dry_run=payload.dry_run,
+    )
+
+
 @router.patch("/transactions/{tx_id}")
 def patch_transaction(
     tx_id: str,
@@ -233,9 +281,75 @@ def patch_transaction(
         tx.is_reviewed = payload.is_reviewed
     if payload.tags is not None:
         tx.tags_json = json.dumps(_clean_tags(payload.tags))
+    if payload.receipt_document_id is not None:
+        if payload.receipt_document_id == "":
+            tx.receipt_document_id = None
+        else:
+            doc = get_visible_document_or_404(db, ctx, payload.receipt_document_id)
+            tx.receipt_document_id = doc.id
     db.commit()
     db.refresh(tx)
     return _tx_dto(tx, db.get(Account, tx.account_id))
+
+
+@router.post("/transactions/{tx_id}/receipt")
+async def attach_transaction_receipt(
+    tx_id: str,
+    request: Request,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    tx = get_visible_transaction_or_404(db, ctx, tx_id)
+    ct = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ct:
+        body = await request.json()
+        doc_id = str((body or {}).get("document_id") or "").strip()
+        if not doc_id:
+            raise ApiError("VALIDATION_ERROR", "document_id is required.", status_code=422)
+        doc = get_visible_document_or_404(db, ctx, doc_id)
+        tx.receipt_document_id = doc.id
+        db.commit()
+        db.refresh(tx)
+        return {"transaction": _tx_dto(tx, db.get(Account, tx.account_id)), "receipt_document_id": doc.id}
+
+    form = await request.form()
+    upload = form.get("file")
+    if upload is None or not hasattr(upload, "read"):
+        raise ApiError("VALIDATION_ERROR", "Receipt file or document_id is required.", status_code=422)
+    content = await upload.read(MAX_PDF_BYTES + 1)
+    if len(content) > MAX_PDF_BYTES:
+        raise ApiError("PAYLOAD_TOO_LARGE", "Receipt exceeds 10 MB limit.", status_code=413)
+    filename = getattr(upload, "filename", None) or "receipt.pdf"
+    merchant_lbl = tx.merchant_normalized or tx.merchant_raw or "Merchant"
+    res = register_vault_document(
+        db,
+        ctx,
+        filename=filename,
+        content_bytes=content,
+        category="other",
+        title=f"Receipt — {merchant_lbl} ({tx.posted_date.isoformat()})",
+        document_date=tx.posted_date.isoformat(),
+        auto_route=False,
+        allow_new_version=True,
+    )
+    doc_id = res["id"]
+    tx.receipt_document_id = doc_id
+    db.commit()
+    db.refresh(tx)
+    return {"transaction": _tx_dto(tx, db.get(Account, tx.account_id)), "receipt_document_id": doc_id}
+
+
+@router.delete("/transactions/{tx_id}/receipt")
+def detach_transaction_receipt(
+    tx_id: str,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    tx = get_visible_transaction_or_404(db, ctx, tx_id)
+    tx.receipt_document_id = None
+    db.commit()
+    db.refresh(tx)
+    return {"transaction": _tx_dto(tx, db.get(Account, tx.account_id)), "receipt_document_id": None}
 
 
 @router.post("/transactions/{tx_id}/split")

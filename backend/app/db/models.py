@@ -271,6 +271,7 @@ class Transaction(Base):
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
     parent_transaction_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     tags_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]", server_default=text("'[]'"))
+    receipt_document_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     import_batch_id: Mapped[str | None] = mapped_column(ForeignKey("import_batches.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
 
