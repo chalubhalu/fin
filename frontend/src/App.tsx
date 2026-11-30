@@ -6,7 +6,7 @@ import {
   enableBrowserDemoMode,
   isBrowserDemoMode,
   isDemoModeLocked,
-} from './lib/demo-api';
+} from './lib/demo-mode';
 import { prefetchRouteData } from './lib/route-prefetch';
 import { startSyncStream, stopSyncStream, type SseConnectionState } from './lib/sse';
 import {
@@ -19,9 +19,11 @@ import { useUiStore } from './stores/ui-store';
 import { VaultGate } from './features/vault/VaultGate';
 import { AppShell, resolveWorkspaceRoute, type NavRoute } from './components/layout/AppShell';
 import { ErrorBoundary, isChunkLoadError } from './components/ui/ErrorBoundary';
-import { OverviewPage } from './features/overview/OverviewPage';
-import { QuickAddModal } from './features/connections/QuickAddModal';
 
+const loadOverviewPage = () =>
+  import('./features/overview/OverviewPage').then((m) => ({ default: m.OverviewPage }));
+const loadQuickAddModal = () =>
+  import('./features/connections/QuickAddModal').then((m) => ({ default: m.QuickAddModal }));
 const loadAccountsPage = () =>
   import('./features/accounts/AccountsPage').then((m) => ({ default: m.AccountsPage }));
 const loadPortfolioPage = () =>
@@ -77,6 +79,8 @@ function lazyWithReload<T extends ComponentType<any>>(
   );
 }
 
+const OverviewPage = lazyWithReload(loadOverviewPage);
+const QuickAddModal = lazyWithReload(loadQuickAddModal);
 const AccountsPage = lazyWithReload(loadAccountsPage);
 const PortfolioPage = lazyWithReload(loadPortfolioPage);
 const CashflowPage = lazyWithReload(loadCashflowPage);
@@ -89,6 +93,9 @@ const SettingsPage = lazyWithReload(loadSettingsPage);
 
 function prefetchRoute(route: NavRoute): void {
   switch (route) {
+    case 'overview':
+      void loadOverviewPage();
+      break;
     case 'accounts':
       void loadAccountsPage();
       break;
@@ -314,6 +321,7 @@ function FinRoot() {
       });
       setHealth(h);
       if (h.vault_unlocked) {
+        void loadOverviewPage();
         try {
           const me = await apiRequest('/api/v1/auth/me', {
             schema: AuthMeResponseSchema,
@@ -505,6 +513,7 @@ function FinRoot() {
         vaultInitialized={health?.vault_initialized ?? true}
         onStartDemo={() => void handleStartDemo()}
         onUnlocked={(unlockedSession) => {
+          void loadOverviewPage();
           setSession(unlockedSession);
           setHealth((h) => (h ? { ...h, vault_initialized: true, vault_unlocked: true } : h));
         }}
@@ -628,7 +637,11 @@ function FinRoot() {
         </ErrorBoundary>
       </AppShell>
 
-      <QuickAddModal open={quickAddOpen} onClose={() => setQuickAddOpen(false)} />
+      {quickAddOpen && (
+        <Suspense fallback={null}>
+          <QuickAddModal open={quickAddOpen} onClose={() => setQuickAddOpen(false)} />
+        </Suspense>
+      )}
 
       {idleWarningSec !== null && (
         <div

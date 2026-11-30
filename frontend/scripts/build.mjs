@@ -1,12 +1,7 @@
 import { build } from 'vite';
-import react from '@vitejs/plugin-react';
+import viteConfig from '../vite.config.mjs';
 
 await build({
+  ...viteConfig,
   configFile: false,
-  base: process.env.VITE_BASE_PATH || '/',
-  plugins: [react()],
-  build: {
-    outDir: 'dist',
-    sourcemap: false,
-  },
 });

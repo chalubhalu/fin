@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { handleDemoApiRequest, isBrowserDemoMode } from './demo-api';
+import { isBrowserDemoMode } from './demo-mode';
 
 let inMemoryCsrfToken: string | null = null;
 let onUnauthorizedCallback: (() => void) | null = null;
@@ -53,6 +53,7 @@ export async function apiRequest<T>(
   },
 ): Promise<T> {
   if (isBrowserDemoMode()) {
+    const { handleDemoApiRequest } = await import('./demo-api');
     const demoJson = await handleDemoApiRequest(path, {
       ...(options?.method !== undefined ? { method: options.method } : {}),
       ...(options?.body !== undefined ? { body: options.body } : {}),

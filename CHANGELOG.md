@@ -2,6 +2,16 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.3.0] - 2026-11-30
+
+### Changed
+- **Deep Performance Overhaul, Code-Splitting, Composite SQLite Indexes, N+1 Elimination & Synthetic Benchmark Harness (`backend/app/db/models.py`, `backend/app/db/migrate.py`, `backend/app/services/analytics/net_worth.py`, `scripts/benchmark_fin.py`, `frontend/vite.config.mjs`, `frontend/scripts/build.mjs`, `frontend/src/lib/demo-mode.ts`, `frontend/src/App.tsx`)**:
+  - Added 4 composite SQLite indexes (`ix_tx_account_posted_status`, `ix_bsnap_account_date`, `ix_holding_account_sec`, `ix_tx_parent_id`) in ORM `__table_args__` and `ensure_schema`.
+  - Replaced per-account SQL queries in `_guarded_today_account_balances` with 2 batched `IN (acc_ids)` queries (`BalanceSnapshot` + `Transaction`), preserving 100% identical anomaly-detection math.
+  - Added executable 100% synthetic `scripts/benchmark_fin.py` (`--json` support) measuring Unlock+Boot and cold/warm latencies across 11 endpoints.
+  - Added Rollup `manualChunks` vendor splitting (`vendor-react`, `vendor-query`, `vendor-charts`, `vendor-icons`, `vendor-zod`), extracted `demo-mode.ts` (`<1 KB`) and dynamically imported `demo-api.ts` only when `isBrowserDemoMode()` is true, and lazy-loaded `OverviewPage` and `QuickAddModal` (`~91%` reduction in main `index-*.js` from `1,162,660 B` to `105,887 B`).
+- **Tests (`backend/tests/test_v330_perf_batching.py`)**: Verified batched `_guarded_today_account_balances` parity and composite indexes.
+
 ## [3.2.2] - 2026-11-30
 
 ### Fixed

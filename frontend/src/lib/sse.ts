@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { isBrowserDemoMode } from './demo-api';
+import { isBrowserDemoMode } from './demo-mode';
 
 export type SseConnectionState = 'connected' | 'reconnecting' | 'polling';
 
