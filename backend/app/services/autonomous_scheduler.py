@@ -56,7 +56,8 @@ def is_plaid_connection_due(conn: InstitutionConnection, now_utc: datetime | Non
     except Exception:
         return True
     inst = (conn.institution_id or "").lower()
-    if inst in NON_OAUTH_2FA_INSTITUTIONS:
+    label = f"{conn.display_name or ''} {getattr(conn, 'custom_institution_name', None) or ''}".lower()
+    if inst in NON_OAUTH_2FA_INSTITUTIONS or any(tok in label for tok in ("my529", "utah educational", "uesp")):
         return (now - last_dt) >= timedelta(days=_NON_OAUTH_COOLDOWN_DAYS)
     return (now - last_dt) >= timedelta(hours=_PLAID_INTERVAL_HOURS)
 
@@ -216,7 +217,7 @@ class AutonomousScheduler:
                     )
 
     def _sync_due_plaid_sync(self) -> None:
-        from app.services.plaid_service import PlaidItemLoginRequired, sync_plaid_connection
+        from app.services.plaid_service import DefaultPlaidTransport, PlaidItemLoginRequired, sync_plaid_connection
 
         runtime = self.app.state.vault_runtime
         if not runtime.is_unlocked or runtime.engine is None or runtime.dek is None:
@@ -229,19 +230,35 @@ class AutonomousScheduler:
             due = [c for c in conns if is_plaid_connection_due(c)]
             if not due:
                 return
-            transport = getattr(self.app.state, "plaid_transport", None)
+            transport = getattr(self.app.state, "plaid_transport", None) or DefaultPlaidTransport()
             broker = self.app.state.sse_broker
             for conn in due:
                 ctx = ViewerContext(user_id=conn.owner_user_id, household_id=conn.household_id, session_id="scheduler")
                 try:
-                    sync_plaid_connection(db, ctx, conn.id, bytes(runtime.dek), transport=transport)
-                    self.last_plaid_sync_at = datetime.now(timezone.utc).isoformat()
-                    if self._loop is not None:
-                        for u in users:
-                            asyncio.run_coroutine_threadsafe(
-                                broker.publish_to_user(u.id, "sync_completed", {"connection_id": conn.id}),
-                                self._loop,
-                            )
+                    res = sync_plaid_connection(
+                        db=db,
+                        ctx=ctx,
+                        dek=bytes(runtime.dek),
+                        transport=transport,
+                        conn=conn,
+                        is_batch_sync=True,
+                    )
+                    st = str(res.get("status") or "")
+                    if st == "needs_reauth":
+                        if self._loop is not None:
+                            for u in users:
+                                asyncio.run_coroutine_threadsafe(
+                                    broker.publish_to_user(u.id, "reauth_needed", {"connection_id": conn.id}),
+                                    self._loop,
+                                )
+                    elif st in ("success", "partial"):
+                        self.last_plaid_sync_at = datetime.now(timezone.utc).isoformat()
+                        if self._loop is not None:
+                            for u in users:
+                                asyncio.run_coroutine_threadsafe(
+                                    broker.publish_to_user(u.id, "sync_completed", {"connection_id": conn.id}),
+                                    self._loop,
+                                )
                 except PlaidItemLoginRequired:
                     if self._loop is not None:
                         for u in users:

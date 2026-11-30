@@ -155,3 +155,61 @@ def test_scheduler_status_market_hours_cooldows_and_lock_pause(tmp_path: Path) -
         # Lock vault -> scheduler auto-pauses
         c.post("/api/v1/vault/lock", headers={"X-CSRF-Token": csrf})
         assert sched.get_status()["state"] == "paused_locked"
+
+
+def test_scheduler_plaid_kwargs_reauth_and_display_name_cooldown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Scheduler passes keyword-only args + is_batch_sync=True to sync_plaid_connection and obeys label-based 7d cooldown."""
+    from sqlalchemy.orm import Session
+
+    from app.db.models import User
+
+    now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+    raw_ins_529 = InstitutionConnection(
+        household_id="h1",
+        owner_user_id="u1",
+        connector_type="plaid",
+        institution_id="ins_116535",
+        display_name="my529 College Savings",
+        status="healthy",
+        last_synced_at=(now - timedelta(days=3)).isoformat(),
+    )
+    assert is_plaid_connection_due(raw_ins_529, now) is False
+
+    app = create_app(Settings(data_dir=tmp_path / "vault", secure_cookies=False))
+    sched = AutonomousScheduler(app)
+    with TestClient(app, base_url="http://127.0.0.1:8420") as c:
+        init_and_get_csrf(c, email="alex@example.com", passphrase="passphrase123456")
+        with Session(app.state.vault_runtime.engine) as db:
+            user = db.query(User).filter(User.email == "alex@example.com").one()
+            db.add(
+                InstitutionConnection(
+                    household_id=user.household_id,
+                    owner_user_id=user.id,
+                    connector_type="plaid",
+                    institution_id="chase",
+                    display_name="Chase",
+                    encrypted_credentials_blob=b"synthetic-blob",
+                    nonce=b"123456789012",
+                    status="healthy",
+                    last_synced_at=(datetime.now(timezone.utc) - timedelta(hours=6)).isoformat(),
+                )
+            )
+            db.commit()
+
+        calls: list[dict] = []
+
+        def _fake_sync(*, db, ctx, dek, transport, conn, is_batch_sync=False):  # type: ignore[no-untyped-def]
+            calls.append({"conn_id": conn.id, "is_batch_sync": is_batch_sync, "has_transport": transport is not None})
+            return {"status": "needs_reauth" if len(calls) == 1 else "success"}
+
+        monkeypatch.setattr("app.services.plaid_service.sync_plaid_connection", _fake_sync)
+
+        sched._sync_due_plaid_sync()
+        assert len(calls) == 1
+        assert calls[0]["is_batch_sync"] is True
+        assert calls[0]["has_transport"] is True
+        assert sched.last_plaid_sync_at is None
+
+        sched._sync_due_plaid_sync()
+        assert len(calls) == 2
+        assert sched.last_plaid_sync_at is not None
