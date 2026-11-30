@@ -22,6 +22,21 @@ function scheduleInvalidate(queryClient: QueryClient, keys: string[]): void {
   }, 300);
 }
 
+const SSE_INVALIDATIONS: [string, string[]][] = [
+  ['sync.account.updated', ['accounts', 'connections', 'net-worth', 'transactions']],
+  ['sync.completed', ['accounts', 'connections', 'net-worth', 'portfolio', 'transactions', 'cashflow', 'budgets', 'system']],
+  ['sync_completed', ['accounts', 'connections', 'net-worth', 'portfolio', 'transactions', 'cashflow', 'budgets', 'system']],
+  ['quotes.updated', ['portfolio', 'net-worth', 'system']],
+  ['quotes_updated', ['portfolio', 'net-worth', 'system']],
+  ['net_worth_updated', ['net-worth', 'accounts', 'portfolio']],
+  ['connection.needs_reauth', ['connections', 'events']],
+  ['reauth_needed', ['connections', 'events']],
+  ['connection.consent_expiring_soon', ['connections', 'events']],
+  ['inbox.updated', ['inbox', 'system']],
+  ['inbox_file_detected', ['inbox', 'system']],
+  ['vault_updated', ['documents', 'tax', 'cashflow', 'portfolio', 'forecast', 'pending-actions', 'net-worth', 'transactions']],
+];
+
 export function startSyncStream(
   queryClient: QueryClient,
   onStateChange: (state: SseConnectionState) => void,
@@ -45,27 +60,9 @@ export function startSyncStream(
       onStateChange('connected');
     };
 
-    source.addEventListener('sync.account.updated', () =>
-      scheduleInvalidate(queryClient, ['accounts', 'connections', 'net-worth', 'transactions']),
-    );
-    source.addEventListener('sync.completed', () =>
-      scheduleInvalidate(queryClient, ['accounts', 'connections', 'net-worth', 'portfolio', 'transactions', 'cashflow', 'budgets']),
-    );
-    source.addEventListener('quotes.updated', () =>
-      scheduleInvalidate(queryClient, ['portfolio', 'net-worth']),
-    );
-    source.addEventListener('connection.needs_reauth', () =>
-      scheduleInvalidate(queryClient, ['connections', 'events']),
-    );
-    source.addEventListener('connection.consent_expiring_soon', () =>
-      scheduleInvalidate(queryClient, ['connections', 'events']),
-    );
-    source.addEventListener('inbox.updated', () =>
-      scheduleInvalidate(queryClient, ['inbox']),
-    );
-    source.addEventListener('vault_updated', () =>
-      scheduleInvalidate(queryClient, ['documents', 'tax', 'cashflow', 'portfolio', 'forecast', 'pending-actions', 'net-worth', 'transactions']),
-    );
+    for (const [eventName, keys] of SSE_INVALIDATIONS) {
+      source.addEventListener(eventName, () => scheduleInvalidate(queryClient, keys));
+    }
 
     source.onerror = () => {
       source.close();

@@ -2,6 +2,16 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [2.29.0] - 2026-11-29
+
+### Added
+- **Autonomous Daemon, Multi-Provider Market Data & Privacy Egress Monitor (`backend/app/services/egress_monitor.py`, `backend/app/services/autonomous_scheduler.py`, `backend/app/services/market_data.py`, `backend/app/routers/system.py`, `frontend/src/features/settings/SettingsPage.tsx`, `frontend/src/lib/sse.ts`)**:
+  - Added thread-safe `egress_monitor` (`deque(maxlen=200)`) enforcing an outbound allowlist (`*.plaid.com`, Yahoo Finance, `stooq.com`, `api.coingecko.com`, `127.0.0.1`, `localhost`) and persistent `strict_offline_mode` toggle (`GET/PUT /api/v1/system/privacy-egress`) wired into `market_data.py`, `plaid_service.py`, and `connectors.py`.
+  - Added `yfinance` -> Stooq CSV -> CoinGecko multi-provider quote fallback chain in `market_data.py`.
+  - Added `AutonomousScheduler` (`watchdog>=5.0.0`) wired into FastAPI `lifespan` (Market-Hours 60s quotes, 30m Plaid sync check respecting 7-day non-OAuth 2FA cooldown, `~/FinInbox` watchdog watcher, auto-pausing on vault lock, `GET /api/v1/system/scheduler-status`) and SSE cache invalidation in `sse.ts`.
+  - Added Settings **Privacy & Network Egress Monitor** and **Autonomous Background Daemon** cards (`SettingsPage.tsx`) plus demo-api handlers.
+- **Tests (`backend/tests/test_v229_autonomy_egress.py`, `frontend/src/features/settings/__tests__/SettingsPage.test.tsx`, `frontend/src/lib/__tests__/demo-api.test.ts`)**: Added backend and Vitest coverage.
+
 ## [2.28.0] - 2026-11-29
 
 ### Added

@@ -26,7 +26,9 @@ import {
   PendingActionsResponseSchema,
   PortfolioPerformanceResponseSchema,
   PortfolioSummarySchema,
+  PrivacyEgressResponseSchema,
   RealtimeNetWorthSchema,
+  SchedulerStatusResponseSchema,
   TaxEstimateResponseSchema,
   TaxProfileSchema,
   TransactionsListSchema,
@@ -141,5 +143,31 @@ describe('demo-api browser demo mode', () => {
     );
     expect(audit.score_pct).toBe(100);
     expect(audit.fail_count).toBe(0);
+
+    const egressInitial = PrivacyEgressResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/system/privacy-egress'),
+    );
+    expect(egressInitial.strict_offline_mode).toBe(false);
+    expect(egressInitial.allowlist).toContain('stooq.com');
+
+    const egressOffline = PrivacyEgressResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/system/privacy-egress', {
+        method: 'PUT',
+        body: { strict_offline_mode: true },
+      }),
+    );
+    expect(egressOffline.strict_offline_mode).toBe(true);
+    expect((egressOffline.blocked_count ?? 0)).toBeGreaterThan(0);
+
+    const schedulerPaused = SchedulerStatusResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/system/scheduler-status'),
+    );
+    expect(schedulerPaused.state).toBe('paused_locked');
+
+    // Restore demo strict_offline_mode back to false
+    await handleDemoApiRequest('/api/v1/system/privacy-egress', {
+      method: 'PUT',
+      body: { strict_offline_mode: false },
+    });
   });
 });

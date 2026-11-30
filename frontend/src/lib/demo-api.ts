@@ -14,6 +14,7 @@ import type {
   CreditSummaryResponse,
   DocumentAskResponse,
   DocumentPreviewResponse,
+  EgressLogEntry,
   EstateReadinessResponse,
   FlexBudgetResponse,
   ForecastResponse,
@@ -27,6 +28,8 @@ import type {
   PendingAction,
   PortfolioPerformanceResponse,
   PortfolioSummary,
+  PrivacyEgressResponse,
+  SchedulerStatusResponse,
   TaxEstimateResponse,
   TaxFiledReturn,
   TaxProfile,
@@ -1951,6 +1954,51 @@ function buildForecastResponse(scope: 'household' | 'mine' | 'partner'): Forecas
   };
 }
 
+const DEMO_EGRESS_ALLOWLIST = [
+  '*.plaid.com',
+  'query1.finance.yahoo.com',
+  'query2.finance.yahoo.com',
+  'fc.yahoo.com',
+  'stooq.com',
+  'api.coingecko.com',
+  '127.0.0.1',
+  'localhost',
+];
+
+let demoStrictOfflineMode = false;
+let demoEgressLogs: EgressLogEntry[] = [
+  {
+    timestamp: new Date(Date.now() - 120_000).toISOString(),
+    host: 'stooq.com',
+    provider: 'stooq',
+    method: 'GET',
+    status_code: 200,
+    allowed: true,
+    blocked_reason: null,
+    bytes_received: 642,
+  },
+  {
+    timestamp: new Date(Date.now() - 300_000).toISOString(),
+    host: 'query1.finance.yahoo.com',
+    provider: 'yfinance',
+    method: 'GET',
+    status_code: 200,
+    allowed: true,
+    blocked_reason: null,
+    bytes_received: 1840,
+  },
+  {
+    timestamp: new Date(Date.now() - 1_800_000).toISOString(),
+    host: 'production.plaid.com',
+    provider: 'plaid',
+    method: 'POST',
+    status_code: 200,
+    allowed: true,
+    blocked_reason: null,
+    bytes_received: 3120,
+  },
+];
+
 export async function handleDemoApiRequest(
   path: string,
   options?: {
@@ -2805,13 +2853,60 @@ export async function handleDemoApiRequest(
 
   if (pathname === '/api/v1/system/deployment-status') {
     return {
-      version: '2.28.0',
+      version: '2.29.0',
       deployment_mode: 'local',
       remote_proxy: 'none',
       public_origin: null,
       tls_active: false,
       idle_timeout_seconds: 900,
     };
+  }
+
+  if (pathname === '/api/v1/system/privacy-egress') {
+    if (method === 'PUT' && options?.body && typeof options.body === 'object') {
+      const incoming = options.body as { strict_offline_mode?: boolean };
+      demoStrictOfflineMode = Boolean(incoming.strict_offline_mode);
+      if (demoStrictOfflineMode) {
+        demoEgressLogs = [
+          {
+            timestamp: new Date().toISOString(),
+            host: 'query1.finance.yahoo.com',
+            provider: 'yfinance',
+            method: 'GET',
+            status_code: null,
+            allowed: false,
+            blocked_reason: 'strict_offline_mode',
+            bytes_received: 0,
+          },
+          ...demoEgressLogs,
+        ].slice(0, 200);
+      }
+    }
+    const res: PrivacyEgressResponse = {
+      strict_offline_mode: demoStrictOfflineMode,
+      allowlist: DEMO_EGRESS_ALLOWLIST,
+      recent_requests: demoEgressLogs,
+      total_recorded: demoEgressLogs.length,
+      blocked_count: demoEgressLogs.filter((entry) => !entry.allowed).length,
+    };
+    return res;
+  }
+
+  if (pathname === '/api/v1/system/scheduler-status') {
+    const res: SchedulerStatusResponse = {
+      state: demoStrictOfflineMode ? 'paused_locked' : 'active',
+      status: demoStrictOfflineMode ? 'paused_locked' : 'active',
+      active: !demoStrictOfflineMode,
+      market_hours_active: true,
+      quote_interval_seconds: 60,
+      plaid_interval_minutes: 30,
+      last_quote_sync_at: new Date(Date.now() - 60_000).toISOString(),
+      last_plaid_sync_at: new Date(Date.now() - 1_800_000).toISOString(),
+      watched_inbox_path: '~/FinInbox',
+      watchdog_active: true,
+      last_inbox_event_at: null,
+    };
+    return res;
   }
 
   if (pathname === '/api/v1/vault/backup/verify') {

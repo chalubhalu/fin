@@ -2195,3 +2195,53 @@ export const FinanceAuditResponseSchema = z
   })
   .passthrough();
 export type FinanceAuditResponse = z.infer<typeof FinanceAuditResponseSchema>;
+
+// --- v2.29.0 Autonomous Daemon & Privacy Egress Monitor ---
+
+export const EgressLogEntrySchema = z
+  .object({
+    timestamp: z.string(),
+    host: z.string(),
+    provider: z.string().default('external'),
+    method: z.string().default('GET'),
+    status_code: z.number().int().nullable().optional(),
+    allowed: z.boolean(),
+    blocked_reason: z.string().nullable().optional(),
+    bytes_received: z.number().int().default(0),
+  })
+  .passthrough();
+export type EgressLogEntry = z.infer<typeof EgressLogEntrySchema>;
+
+export const PrivacyEgressResponseSchema = z
+  .object({
+    strict_offline_mode: z.boolean().default(false),
+    allowlist: z.array(z.string()).default([]),
+    recent_requests: z.array(EgressLogEntrySchema).optional(),
+    entries: z.array(EgressLogEntrySchema).optional(),
+    events: z.array(EgressLogEntrySchema).optional(),
+    requests: z.array(EgressLogEntrySchema).optional(),
+    total_recorded: z.number().int().optional(),
+    blocked_count: z.number().int().optional(),
+  })
+  .passthrough();
+export type PrivacyEgressResponse = z.infer<typeof PrivacyEgressResponseSchema>;
+
+export const SchedulerStatusResponseSchema = z
+  .object({
+    state: z.enum(['active', 'paused_locked', 'disabled']).or(z.string()).optional(),
+    status: z.string().optional(),
+    active: z.boolean().optional(),
+    market_hours_active: z.boolean().optional(),
+    quote_interval_seconds: z.number().int().optional(),
+    plaid_interval_minutes: z.number().int().optional(),
+    last_quote_sync_at: z.string().nullable().optional(),
+    last_quote_sync: z.string().nullable().optional(),
+    last_plaid_sync_at: z.string().nullable().optional(),
+    last_plaid_sync: z.string().nullable().optional(),
+    watched_inbox_path: z.string().nullable().optional(),
+    inbox_watch_dir: z.string().nullable().optional(),
+    watchdog_active: z.boolean().optional(),
+    last_inbox_event_at: z.string().nullable().optional(),
+  })
+  .passthrough();
+export type SchedulerStatusResponse = z.infer<typeof SchedulerStatusResponseSchema>;
