@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.db.models import Transaction, User
+from app.db.models import AccountLiabilityDetail, Transaction, User
 from app.main import create_app
 from app.services.analytics.loan_amortization import compute_loan_amortization
 from tests.conftest import init_and_get_csrf
@@ -258,3 +258,25 @@ def test_loan_amortization_exact_math_extra_payment_and_endpoint(tmp_path: Path)
 
         bad_neg = c.get(f"/api/v1/accounts/{loan_id}/amortization", params={"apr_bps": 625, "monthly_payment_minor": 100})
         assert bad_neg.status_code == 422
+
+        # Regression: Plaid-synced AccountLiabilityDetail (even with tiny minimum_payment_minor)
+        # must not raise AttributeError on min_payment_minor or override term simulation.
+        with Session(app.state.vault_runtime.engine) as db:
+            user = db.scalar(select(User).where(User.email == "alex@example.com"))
+            assert user is not None
+            db.add(
+                AccountLiabilityDetail(
+                    household_id=user.household_id,
+                    account_id=loan_id,
+                    liability_type="mortgage",
+                    apr_bps=550,
+                    minimum_payment_minor=100,
+                )
+            )
+            db.commit()
+
+        liab_default = c.get(f"/api/v1/accounts/{loan_id}/amortization", params={"term_months": 180})
+        assert liab_default.status_code == 200, liab_default.text
+        assert liab_default.json()["apr_bps"] == 550
+        assert liab_default.json()["remaining_months"] == 180
+        assert liab_default.json()["schedule"][-1]["remaining_balance_minor"] == 0

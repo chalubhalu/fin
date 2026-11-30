@@ -712,9 +712,6 @@ def get_account_amortization(
 
     liab = db.scalar(select(AccountLiabilityDetail).where(AccountLiabilityDetail.account_id == acc.id))
     eff_apr = apr_bps if apr_bps is not None else (int(liab.apr_bps) if liab and liab.apr_bps is not None else 625)
-    eff_pmt = monthly_payment_minor if monthly_payment_minor is not None else (
-        int(liab.min_payment_minor) if liab and liab.min_payment_minor and liab.min_payment_minor > 0 else None
-    )
     principal = abs(int(acc.current_balance_minor or 0))
     try:
         res = compute_loan_amortization(
@@ -722,7 +719,7 @@ def get_account_amortization(
             eff_apr,
             term_months,
             extra_monthly_minor=extra_monthly_minor,
-            monthly_payment_minor=eff_pmt,
+            monthly_payment_minor=monthly_payment_minor,
         )
     except ValueError as exc:
         raise ApiError("VALIDATION_ERROR", str(exc), status_code=422)
