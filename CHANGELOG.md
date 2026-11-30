@@ -2,6 +2,15 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.2.2] - 2026-11-30
+
+### Fixed
+- **Real-World Whole-Dollar IRS Form 1040 / CA Form 540 Extraction, Cover-Letter Tax Year Bug & Auto Cache Upgrade (`backend/app/services/tax_packet_parser.py`, `backend/app/services/rag_service.py`, `backend/app/services/tax_service.py`, `backend/app/services/pending_actions_service.py`)**:
+  - Upgraded `tax_packet_parser.py` to `TAX_PACKET_PARSER_VERSION = 2` with `_extract_tax_line_money` (supporting whole-dollar comma-formatted integers and `.00` cents across up to 140-char dot-leaders and single-line wraps, while ignoring bare 4-digit years and 1–2 digit IRS/FTB line numbers) and IRS Form 1040 / CA Form 540 line-number patterns.
+  - Added `_resolve_tax_year` prioritizing Form 1040/540 sub-doc pages and tax filename/title years ahead of generic CPA cover-letter dates (`April 14, 2026`).
+  - Added automatic `v1 -> v2` cache upgrade in `ensure_tax_packet_parsed` (re-indexing `sub_document` chunks and syncing next-year safe harbors) and broadened `tax_service.py` / `pending_actions_service.py` document lookup to `category == "tax_returns"` or `tax`/`1040`/`540` title/filename.
+- **Tests (`backend/tests/test_v227_tax_packet_subdocs.py`)**: Added `test_whole_dollar_irs_1040_ca_540_cover_letter_and_v1_cache_upgrade`.
+
 ## [3.2.1] - 2026-11-29
 
 ### Fixed

@@ -1,6 +1,6 @@
 [project]
 name = "fin-backend"
-version = "3.2.1"
+version = "3.2.2"
 description = "Fin - Personal Wealth — Local-first personal wealth, portfolio, tax & cashflow platform"
 requires-python = ">=3.12"
 dependencies = [
