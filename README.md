@@ -99,6 +99,7 @@ Useful flags:
 - `./start.sh --no-browser` — start the server without launching a browser window
 - `./start.sh --port 8430` — bind to a custom local port
 - `make run` — build frontend via `pnpm` and run `uvicorn`
+- See [`docs/DESKTOP_BUILD.md`](docs/DESKTOP_BUILD.md) for packaging the native macOS `.app` / `.dmg` (`./scripts/build_macos_app.sh`).
 
 ### Docker Alternative (Tailscale Serve / Containerized)
 

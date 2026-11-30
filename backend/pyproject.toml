@@ -28,6 +28,7 @@ browser = [
 
 [project.scripts]
 fin-mcp = "app.mcp_server:main"
+fin-desktop = "app.desktop:main"
 
 [dependency-groups]
 dev = [

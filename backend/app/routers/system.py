@@ -10,7 +10,14 @@ from app.config import Settings, get_app_settings
 from app.db.repository import ScopeType, ViewerContext
 from app.errors import ApiError
 from app.security.auth import get_db, get_viewer_context
-from app.services.backup_service import create_encrypted_backup, verify_encrypted_backup
+from app.services.backup_service import (
+    create_encrypted_backup,
+    create_sync_encrypted_backup,
+    list_sync_backups,
+    set_backup_dir,
+    verify_encrypted_backup,
+    verify_sync_encrypted_backup,
+)
 from app.services.egress_monitor import egress_monitor
 from app.services.finance_audit_service import run_first_principles_audit
 
@@ -19,6 +26,14 @@ router = APIRouter(prefix="/api/v1", tags=["system"])
 
 class PrivacyEgressUpdateRequest(BaseModel):
     strict_offline_mode: bool
+
+
+class BackupDirUpdateRequest(BaseModel):
+    backup_dir: str
+
+
+class BackupVerifyPathRequest(BaseModel):
+    path: str
 
 
 @router.get("/system/deployment-status")
@@ -119,3 +134,43 @@ def get_scheduler_status(
             "watched_inbox_path": None,
         }
     return scheduler.get_status()
+
+
+@router.get("/system/backups")
+def get_system_backups(
+    _ctx: ViewerContext = Depends(get_viewer_context),
+    settings: Settings = Depends(get_app_settings),
+) -> dict:
+    return list_sync_backups(settings)
+
+
+@router.put("/system/backups/settings")
+def put_system_backups_settings(
+    payload: BackupDirUpdateRequest,
+    _ctx: ViewerContext = Depends(get_viewer_context),
+    settings: Settings = Depends(get_app_settings),
+) -> dict:
+    set_backup_dir(settings, payload.backup_dir)
+    return list_sync_backups(settings)
+
+
+@router.post("/system/backups", status_code=201)
+def post_system_backups(
+    request: Request,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> dict:
+    runtime = request.app.state.vault_runtime
+    if not runtime.is_unlocked or runtime.dek is None:
+        raise ApiError("VAULT_LOCKED", "Vault is locked.", status_code=401)
+    return create_sync_encrypted_backup(db, ctx, settings)
+
+
+@router.post("/system/backups/verify")
+def post_system_backups_verify(
+    payload: BackupVerifyPathRequest,
+    _ctx: ViewerContext = Depends(get_viewer_context),
+    settings: Settings = Depends(get_app_settings),
+) -> dict:
+    return verify_sync_encrypted_backup(payload.path, settings)
