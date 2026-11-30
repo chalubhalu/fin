@@ -16,6 +16,7 @@ Fin is a privacy-first, mathematically audited personal and household wealth com
 
 ### What Fin Does That Sure Doesn't
 
+- **First-Class Couple & Partner Architecture (`Household | Mine | Partner`):** Unlike Sure's flat shared-household pool (where invited members see everything and ownership attribution / partner privacy walls remain open feature requests), Fin gives each partner **their own Argon2id passphrase & key envelope**, instant **`Household | Mine | Partner`** scoping across every screen, **Private vs. Shared visibility walls** + custom **joint split %**, **MFJ joint tax & age-aware retirement limit modeling**, **cross-partner 30-day IRA/401(k) wash-sale harvesting detection**, and **per-partner Action Checklists**.
 - **Single-File AES-256 SQLCipher Vault + Argon2id:** Your entire financial life—including uploaded PDFs, paystubs, receipts, and `.finbackup` archives—is encrypted at rest on your hardware (`0600`/`0700` permissions, zero cloud DB).
 - **Privacy Egress Monitor & Strict Offline Mode:** Inspect every outbound network call in real time against a strict allowlist, or flip **Strict Offline Mode** to block all external sockets before they open.
 - **Privacy-Masked Monetary Inputs:** One-click Privacy Mode masks both displayed balances (`SensitiveValue`) and live typed monetary inputs (`CurrencyInput`).
@@ -55,7 +56,7 @@ Fin is a privacy-first, mathematically audited personal and household wealth com
 - **Exact Integer Minor-Unit Math:** Every monetary calculation uses integer cents and `decimal.Decimal` (`ROUND_HALF_EVEN`)—zero IEEE-754 floating-point drift.
 - **Plaid BYOK + Universal Statement Drop + Manual Entry:** Read-only **Plaid Link** (`transactions`, `investments`, `liabilities`) as the primary automated bank/brokerage connection, paired with first-class **Universal Statement Drop** (`.pdf`, `.xlsx`, `.csv`, `.ofx`, `.qfx`) and **Manual Entry**.
 - **Double-Entry Cashflow & Ledger Network:** Canonical transaction classification (`tx_classifier.py`), automatic internal transfer pairing (`transfer_matcher.py`), 4-level Cashflow Sankey, and 6-check Cashflow Data Health verification.
-- **First-Principles Finance System Audit:** Built-in 12-check deterministic audit (`Settings → Run Finance Audit`) proving mathematical parity across Net Worth, Portfolio, Cashflow, and Annual Goals.
+- **First-Principles Finance System Audit:** Built-in 13-check deterministic audit (`Settings → Run Finance Audit`) proving mathematical parity across Net Worth, Portfolio, Cashflow, and Annual Goals.
 
 ---
 
@@ -72,6 +73,7 @@ Want to explore Fin immediately without cloning, installing Python/Node, or crea
 
 | Capability | **Fin** | Maybe / Sure | Actual Budget | Wealthfolio | Ghostfolio | Firefly III |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Couple / Partner Scopes & Private Walls** | **Yes** (`Mine/Partner/Household + Split %`) | Flat pool only | No | No | No | No |
 | **AES-256 SQLCipher Encrypted Vault** | **Yes** | No | No | No | No | No |
 | **Exact Integer-Cent / Decimal Math** | **Yes** | Partial | Yes | Partial | Partial | Partial |
 | **Built-In 13-Check Finance Audit** | **Yes** | No | No | No | No | No |
@@ -79,7 +81,7 @@ Want to explore Fin immediately without cloning, installing Python/Node, or crea
 | **Universal `.pdf/.xlsx/.csv/.ofx` Drop** | **Yes** | CSV only | CSV/OFX | CSV | CSV | CSV |
 | **Multi-Form Tax Packet Parser & 2025 Linking** | **Yes** | No | No | No | No | No |
 | **Double-Entry Cashflow Sankey & Paystub Model** | **Yes** | Basic | No | No | No | Basic |
-| **Zero-Download Browser Demo** | **Yes** | No | Demo | No | Demo | Demo |
+| **Zero-Server Static Browser Demo** | **Yes** | Hosted server | Demo | No | Demo | Demo |
 
 ---
 
