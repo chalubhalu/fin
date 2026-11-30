@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
-from typing import Callable
+from typing import Any, Callable
 
+import httpx
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import BalanceSnapshot, Holding, Security, SecurityQuote
 from app.db.repository import ViewerContext, scoped_accounts_stmt
+from app.services.egress_monitor import egress_monitor
 from app.services.portfolio_math import compute_market_value_minor
 
 QuoteFetcher = Callable[[list[str]], dict[str, tuple[str, str] | tuple[str, str, str | None]]]
@@ -21,12 +25,149 @@ IntradayFetcher = Callable[[list[str], str], dict[str, list[tuple[str, Decimal]]
 _INTRADAY_CACHE_TTL_SECONDS = 300.0
 _INTRADAY_CACHE: dict[tuple[str, ...], tuple[float, dict[str, list[tuple[datetime, Decimal]]]]] = {}
 
+_COINGECKO_IDS: dict[str, str] = {
+    "BTC": "bitcoin",
+    "ETH": "ethereum",
+    "SOL": "solana",
+    "ADA": "cardano",
+    "DOGE": "dogecoin",
+    "AVAX": "avalanche-2",
+    "DOT": "polkadot",
+    "MATIC": "matic-network",
+    "LINK": "chainlink",
+    "XRP": "ripple",
+    "LTC": "litecoin",
+    "BCH": "bitcoin-cash",
+    "UNI": "uniswap",
+    "ATOM": "cosmos",
+}
+
+
+def _normalize_crypto_base(symbol: str) -> str | None:
+    s = (symbol or "").strip().upper()
+    if s.endswith("-USD"):
+        s = s[:-4]
+    return s if s in _COINGECKO_IDS else None
+
+
+def _fetch_stooq_quotes(
+    symbols: list[str],
+    http_get: Callable[[str], httpx.Response] | None = None,
+) -> dict[str, tuple[str, str, str | None]]:
+    """Fetch US equity/ETF closing/last quotes from Stooq CSV endpoint."""
+    results: dict[str, tuple[str, str, str | None]] = {}
+    for sym in symbols:
+        if _normalize_crypto_base(sym) is not None:
+            continue
+        clean = sym.strip().lower().replace(".", "-")
+        if not clean:
+            continue
+        url = f"https://stooq.com/q/l/?s={clean}.us&f=sd2t2ohlcv&h&e=csv"
+        allowed, _reason = egress_monitor.check_outbound(url, provider="stooq", method="GET")
+        if not allowed:
+            break
+        try:
+            if http_get is not None:
+                resp = http_get(url)
+            else:
+                with httpx.Client(timeout=8.0, follow_redirects=False) as client:
+                    resp = client.get(url)
+            egress_monitor.record_allowed(
+                url,
+                provider="stooq",
+                method="GET",
+                status_code=resp.status_code,
+                bytes_received=len(resp.content or b""),
+            )
+            if resp.status_code != 200:
+                continue
+            reader = csv.DictReader(io.StringIO(resp.text))
+            for row in reader:
+                close_raw = (row.get("Close") or "").strip()
+                open_raw = (row.get("Open") or "").strip()
+                if not close_raw or close_raw.upper() == "N/D":
+                    continue
+                px = Decimal(close_raw).quantize(Decimal("0.0001"))
+                if px > 0:
+                    prev_dec = None
+                    if open_raw and open_raw.upper() != "N/D":
+                        try:
+                            opx = Decimal(open_raw).quantize(Decimal("0.0001"))
+                            if opx > 0:
+                                prev_dec = str(opx)
+                        except Exception:
+                            pass
+                    results[sym] = (str(px), "stooq", prev_dec)
+                    break
+        except Exception:
+            continue
+    return results
+
+
+def _fetch_coingecko_quotes(
+    symbols: list[str],
+    http_get: Callable[[str], httpx.Response] | None = None,
+) -> dict[str, tuple[str, str, str | None]]:
+    """Fetch crypto USD prices + 24h change via CoinGecko free API."""
+    sym_to_id: dict[str, str] = {}
+    for sym in symbols:
+        base = _normalize_crypto_base(sym)
+        if base is not None:
+            sym_to_id[sym] = _COINGECKO_IDS[base]
+    if not sym_to_id:
+        return {}
+    ids_param = ",".join(sorted(set(sym_to_id.values())))
+    url = f"https://api.coingecko.com/api/v3/simple/price?ids={ids_param}&vs_currencies=usd&include_24hr_change=true"
+    allowed, _reason = egress_monitor.check_outbound(url, provider="coingecko", method="GET")
+    if not allowed:
+        return {}
+    results: dict[str, tuple[str, str, str | None]] = {}
+    try:
+        if http_get is not None:
+            resp = http_get(url)
+        else:
+            with httpx.Client(timeout=8.0, follow_redirects=False) as client:
+                resp = client.get(url)
+        egress_monitor.record_allowed(
+            url,
+            provider="coingecko",
+            method="GET",
+            status_code=resp.status_code,
+            bytes_received=len(resp.content or b""),
+        )
+        if resp.status_code != 200:
+            return {}
+        data: dict[str, Any] = resp.json()
+        for sym, cid in sym_to_id.items():
+            entry = data.get(cid)
+            if not isinstance(entry, dict) or entry.get("usd") is None:
+                continue
+            px = Decimal(str(entry["usd"])).quantize(Decimal("0.0001"))
+            if px <= 0:
+                continue
+            prev_dec: str | None = None
+            chg_pct = entry.get("usd_24h_change")
+            if chg_pct is not None:
+                try:
+                    denom = Decimal("1") + (Decimal(str(chg_pct)) / Decimal("100"))
+                    if denom > 0:
+                        prev_dec = str((px / denom).quantize(Decimal("0.0001")))
+                except Exception:
+                    prev_dec = None
+            results[sym] = (str(px), "coingecko", prev_dec)
+    except Exception:
+        return {}
+    return results
+
 
 def default_quote_fetcher(symbols: list[str]) -> dict[str, tuple[str, str, str | None]]:
-    """Fetch latest quotes + previousClose via yfinance in batch; returns {symbol: (price_decimal, source, previous_close_decimal)}."""
+    """Fetch latest quotes via yfinance -> Stooq CSV -> CoinGecko, respecting egress_monitor."""
     if not symbols:
         return {}
     results: dict[str, tuple[str, str, str | None]] = {}
+    allowed, _reason = egress_monitor.check_outbound("https://query1.finance.yahoo.com", provider="yfinance", method="GET")
+    if not allowed:
+        return {}
     try:
         import yfinance as yf  # type: ignore[import-untyped]
 
@@ -48,8 +189,17 @@ def default_quote_fetcher(symbols: list[str]) -> dict[str, tuple[str, str, str |
                     results[sym] = (str(Decimal(str(last_price)).quantize(Decimal("0.0001"))), "yfinance", prev_dec)
             except Exception:
                 continue
+        if results:
+            egress_monitor.record_allowed("https://query1.finance.yahoo.com", provider="yfinance", method="GET", status_code=200)
     except Exception:
         pass
+
+    missing = [s for s in symbols if s not in results]
+    if missing:
+        results.update(_fetch_stooq_quotes(missing))
+    missing = [s for s in symbols if s not in results]
+    if missing:
+        results.update(_fetch_coingecko_quotes(missing))
     return results
 
 
@@ -148,6 +298,9 @@ def default_history_fetcher(symbols: list[str], start_date: date, end_date: date
     """Fetch weekly historical closing prices via yfinance; returns {symbol: {date: close_price}}."""
     if not symbols:
         return {}
+    allowed, _reason = egress_monitor.check_outbound("https://query1.finance.yahoo.com", provider="yfinance", method="GET")
+    if not allowed:
+        return {}
     out: dict[str, dict[date, Decimal]] = {}
     try:
         import yfinance as yf  # type: ignore[import-untyped]
@@ -200,6 +353,9 @@ def default_intraday_fetcher(symbols: list[str], range_key: str) -> dict[str, li
     if cached is not None and (now_mono - cached[0]) < _INTRADAY_CACHE_TTL_SECONDS:
         raw_bars = cached[1]
     else:
+        allowed, _reason = egress_monitor.check_outbound("https://query1.finance.yahoo.com", provider="yfinance", method="GET")
+        if not allowed:
+            return {}
         raw_bars = {}
         try:
             import yfinance as yf  # type: ignore[import-untyped]

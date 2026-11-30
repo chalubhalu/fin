@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -16,7 +17,9 @@ from app.errors import register_exception_handlers
 from app.routers import accounts, advisor, auth, budgets, cashflow, connections, connectors, credit, documents, events, health, household, inbox, imports, net_worth, plaid, planning, portfolio, projections, quotes, rules, statements, system, tax, transactions
 from app.security.logging import configure_logging
 from app.security.rate_limit import SlidingWindowRateLimiter
+from app.services.autonomous_scheduler import AutonomousScheduler
 from app.services.connectors import DefaultConnectorTransport
+from app.services.egress_monitor import egress_monitor
 from app.services.import_service import ImportPreviewStore
 from app.services.plaid_service import DefaultPlaidTransport
 from app.services.sse_broker import SseBroker
@@ -41,8 +44,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or get_settings()
     cfg.validate_remote_config()
     configure_logging()
+    egress_monitor.configure_storage(cfg.data_dir)
 
-    app = FastAPI(title="Fin - Personal Wealth API", version=cfg.app_version, docs_url="/api/docs", openapi_url="/api/openapi.json")
+    @asynccontextmanager
+    async def lifespan(fastapi_app: FastAPI):  # type: ignore[no-untyped-def]
+        scheduler = fastapi_app.state.autonomous_scheduler
+        await scheduler.start()
+        try:
+            yield
+        finally:
+            await scheduler.stop()
+
+    app = FastAPI(
+        title="Fin - Personal Wealth API",
+        version=cfg.app_version,
+        docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
+        lifespan=lifespan,
+    )
     app.state.settings = cfg
     app.state.vault_runtime = VaultRuntime()
     app.state.import_store = ImportPreviewStore()
@@ -57,6 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         window_seconds=cfg.unlock_rate_limit_window_seconds,
     )
     app.state.cf_jwt_verifier = None
+    app.state.autonomous_scheduler = AutonomousScheduler(app)
 
     register_exception_handlers(app)
     app.add_middleware(_SSESafeGZipMiddleware, minimum_size=1024)

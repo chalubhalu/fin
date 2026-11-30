@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_app_settings
@@ -10,9 +11,14 @@ from app.db.repository import ScopeType, ViewerContext
 from app.errors import ApiError
 from app.security.auth import get_db, get_viewer_context
 from app.services.backup_service import create_encrypted_backup, verify_encrypted_backup
+from app.services.egress_monitor import egress_monitor
 from app.services.finance_audit_service import run_first_principles_audit
 
 router = APIRouter(prefix="/api/v1", tags=["system"])
+
+
+class PrivacyEgressUpdateRequest(BaseModel):
+    strict_offline_mode: bool
 
 
 @router.get("/system/deployment-status")
@@ -78,3 +84,38 @@ def get_system_finance_audit(
     db: Session = Depends(get_db),
 ) -> dict:
     return run_first_principles_audit(db, ctx, scope=scope, month=month)
+
+
+@router.get("/system/privacy-egress")
+def get_privacy_egress(
+    _ctx: ViewerContext = Depends(get_viewer_context),
+) -> dict:
+    return egress_monitor.get_status()
+
+
+@router.put("/system/privacy-egress")
+def put_privacy_egress(
+    payload: PrivacyEgressUpdateRequest,
+    _ctx: ViewerContext = Depends(get_viewer_context),
+) -> dict:
+    egress_monitor.set_strict_offline_mode(payload.strict_offline_mode)
+    return egress_monitor.get_status()
+
+
+@router.get("/system/scheduler-status")
+def get_scheduler_status(
+    request: Request,
+    _ctx: ViewerContext = Depends(get_viewer_context),
+) -> dict:
+    scheduler = getattr(request.app.state, "autonomous_scheduler", None)
+    if scheduler is None:
+        return {
+            "state": "disabled",
+            "enabled": False,
+            "market_open": False,
+            "last_quote_sync_at": None,
+            "last_plaid_sync_at": None,
+            "last_inbox_event_at": None,
+            "watched_inbox_path": None,
+        }
+    return scheduler.get_status()

@@ -79,20 +79,44 @@ class DefaultConnectorTransport:
         self.login_timeout_seconds = login_timeout_seconds
 
     def claim_simplefin_token(self, claim_url: str) -> str:
+        from app.services.egress_monitor import egress_monitor
+
         safe_url = validate_https_url_and_resolve(claim_url)
+        allowed, reason = egress_monitor.check_outbound(safe_url, provider="simplefin", method="POST")
+        if not allowed:
+            raise ApiError("EGRESS_BLOCKED", f"Outbound connector request blocked ({reason}).", status_code=403)
         with httpx.Client(timeout=15.0, follow_redirects=False) as client:
             resp = client.post(safe_url)
+        egress_monitor.record_allowed(
+            safe_url,
+            provider="simplefin",
+            method="POST",
+            status_code=resp.status_code,
+            bytes_received=len(resp.content or b""),
+        )
         if resp.status_code != 200 or not resp.text.strip().startswith("https://"):
             raise ApiError("VALIDATION_ERROR", "Failed to claim SimpleFIN Setup Token.", status_code=422)
         return validate_https_url_and_resolve(resp.text.strip())
 
     def fetch_simplefin_accounts(self, access_url: str) -> dict[str, Any]:
+        from app.services.egress_monitor import egress_monitor
+
         safe_url = validate_https_url_and_resolve(access_url)
         parsed = urlparse(safe_url)
         base_url = f"https://{parsed.hostname}" + (f":{parsed.port}" if parsed.port else "") + parsed.path.rstrip("/") + "/accounts"
+        allowed, reason = egress_monitor.check_outbound(base_url, provider="simplefin", method="GET")
+        if not allowed:
+            raise ApiError("EGRESS_BLOCKED", f"Outbound connector request blocked ({reason}).", status_code=403)
         auth = (parsed.username, parsed.password) if parsed.username and parsed.password else None
         with httpx.Client(timeout=20.0, follow_redirects=False) as client:
             resp = client.get(base_url, params={"version": "2"}, auth=auth)
+        egress_monitor.record_allowed(
+            base_url,
+            provider="simplefin",
+            method="GET",
+            status_code=resp.status_code,
+            bytes_received=len(resp.content or b""),
+        )
         if resp.status_code in (401, 403):
             raise ApiError("UNAUTHORIZED", "SimpleFIN access token rejected or expired.", status_code=401)
         if resp.status_code == 429:

@@ -242,11 +242,23 @@ class DefaultPlaidTransport:
         parsed = urlparse(url)
         if parsed.scheme != "https" or parsed.hostname not in ALLOWED_PLAID_HOSTS:
             raise ApiError("FORBIDDEN", "Disallowed Plaid endpoint host.", status_code=403)
+        from app.services.egress_monitor import egress_monitor
+
+        allowed, reason = egress_monitor.check_outbound(url, provider="plaid", method="POST")
+        if not allowed:
+            raise ApiError("EGRESS_BLOCKED", f"Outbound Plaid request blocked ({reason}).", status_code=403)
         try:
             with httpx.Client(timeout=20.0, follow_redirects=False) as client:
                 resp = client.post(url, json=payload, headers={"Content-Type": "application/json"})
         except httpx.HTTPError as exc:
             raise ApiError("CONNECTOR_ERROR", f"Plaid network error: {type(exc).__name__}", status_code=502)
+        egress_monitor.record_allowed(
+            url,
+            provider="plaid",
+            method="POST",
+            status_code=resp.status_code,
+            bytes_received=len(resp.content or b""),
+        )
 
         try:
             data = resp.json()
