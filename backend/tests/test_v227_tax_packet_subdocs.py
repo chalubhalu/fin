@@ -286,6 +286,8 @@ def test_whole_dollar_irs_1040_ca_540_cover_letter_and_v1_cache_upgrade(tmp_path
                     "24 Total tax .......................................................... 86,420",
                     "25d Federal income tax withheld ....................................... 92,100",
                     "34 Overpaid ........................................................... 5,680",
+                    "37 Amount you owe .....................................................",
+                    "38 Estimated tax penalty .............................................. $1,200",
                 ],
                 # Page 3: CA Form 540 whole dollars with dot leaders and line numbers (NO .00)
                 [
@@ -295,6 +297,7 @@ def test_whole_dollar_irs_1040_ca_540_cover_letter_and_v1_cache_upgrade(tmp_path
                     "64 Total tax .......................................................... 34,200",
                     "71 CA income tax withheld ............................................. 35,000",
                     "97 Overpaid tax ....................................................... 800",
+                    "111 Amount you owe .................................................... 1,450",
                 ],
             ]
         )
@@ -319,6 +322,9 @@ def test_whole_dollar_irs_1040_ca_540_cover_letter_and_v1_cache_upgrade(tmp_path
         assert edata["projected_fed_withheld_minor"] == 9_210_000
         assert edata["projected_ca_withheld_minor"] == 3_500_000
         assert edata["filed_return"]["tax_year"] == 2025
+        assert edata["filed_return"]["actuals"]["fed_refund_minor"] == 568_000
+        assert edata["filed_return"]["actuals"]["fed_owed_minor"] == 0
+        assert edata["filed_return"]["actuals"]["ca_owed_minor"] == 145_000
 
         # Simulate pre-existing v1 cached packet tagged 2026 with zeroed actuals -> must auto-upgrade to v2 on read!
         with Session(app.state.vault_runtime.engine) as db:

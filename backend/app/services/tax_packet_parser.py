@@ -192,7 +192,11 @@ def _classify_page_form(page_text: str) -> dict[str, str]:
 def _extract_tax_line_money(text: str, prefixes: list[str]) -> int:
     """Extract whole-dollar (e.g. 425,180 or $5,680) or .00 cents across dot-leaders or single-line wraps."""
     for prefix in prefixes:
-        pat = rf"(?:{prefix})[^\n]{{0,140}}?(?:\n[^\n]{{0,60}}?)?({_TAX_MONEY_TOKEN})"
+        pat = (
+            rf"(?:{prefix})[^\n]{{0,140}}?"
+            rf"(?:\n(?!\s*(?:line\s*\d+|\d{{1,3}}[a-z]?\s+[A-Za-z]))[^\n]{{0,60}}?)?"
+            rf"({_TAX_MONEY_TOKEN})"
+        )
         for m in re.finditer(pat, text, re.IGNORECASE):
             raw = (m.group(1) or "").strip()
             # Ignore bare 4-digit years like 2025 unless explicitly $-prefixed or .dd
@@ -438,8 +442,13 @@ def parse_tax_packet(
     fed_total_tax = _from_forms(("Form 1040",), "total_tax_minor") or _extract_tax_line_money(joined_text, [r"total\s+tax", r"prior\s*year\s*fed(?:eral)?\s*tax", r"form\s*1040[^\n]*tax"])
     fed_withheld = _from_forms(("Form 1040",), "withheld_minor") or _from_forms(("Form W-2",), "fed_withheld_minor") or _extract_tax_line_money(joined_text, [r"federal\s+income\s+tax\s+withheld"])
     fed_est_paid = _from_forms(("Form 1040",), "estimated_paid_minor") or _extract_tax_line_money(joined_text, [r"estimated\s+tax\s+payments"])
-    fed_refund = _from_forms(("Form 1040",), "refund_minor") or _extract_tax_line_money(joined_text, [r"federal\s+refund", r"overpaid"])
-    fed_owed = _from_forms(("Form 1040",), "owed_minor") or _extract_tax_line_money(joined_text, [r"federal\s+tax\s+owed", r"amount\s+you\s+owe"])
+    has_1040 = bool(sub_by_form.get("Form 1040"))
+    fed_refund = _from_forms(("Form 1040",), "refund_minor") or _extract_tax_line_money(
+        joined_text, [r"federal\s+refund"] if has_1040 else [r"federal\s+refund", r"overpaid"]
+    )
+    fed_owed = _from_forms(("Form 1040",), "owed_minor") or _extract_tax_line_money(
+        joined_text, [r"federal\s+tax\s+owed"] if has_1040 else [r"federal\s+tax\s+owed", r"amount\s+you\s+owe"]
+    )
 
     ca_agi = _from_forms(("CA Form 540",), "ca_agi_minor") or _extract_tax_line_money(joined_text, [r"ca\s+adjusted\s+gross\s+income", r"california\s+agi"])
     ca_taxable = _from_forms(("CA Form 540",), "ca_taxable_income_minor") or _extract_tax_line_money(joined_text, [r"ca\s+taxable\s+income"])
