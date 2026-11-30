@@ -19,12 +19,14 @@ import {
   HealthResponseSchema,
   HoldingsListSchema,
   HouseholdSummaryResponseSchema,
+  MonteCarloResponseSchema,
   NetWorthBreakdownResponseSchema,
   NetWorthHistoryResponseSchema,
   NetWorthSummarySchema,
   PaystubsListResponseSchema,
   PendingActionsResponseSchema,
   PortfolioPerformanceResponseSchema,
+  PortfolioQuantAnalyticsSchema,
   PortfolioSummarySchema,
   PrivacyEgressResponseSchema,
   RealtimeNetWorthSchema,
@@ -169,5 +171,22 @@ describe('demo-api browser demo mode', () => {
       method: 'PUT',
       body: { strict_offline_mode: false },
     });
+
+    const quant = PortfolioQuantAnalyticsSchema.parse(
+      await handleDemoApiRequest('/api/v1/portfolio/analytics?scope=household'),
+    );
+    expect(quant.has_sufficient_history).toBe(true);
+    expect(quant.tlh_opportunities.length).toBeGreaterThan(0);
+
+    const mc = MonteCarloResponseSchema.parse(
+      await handleDemoApiRequest('/api/v1/projections/monte-carlo?scope=household&years=20'),
+    );
+    expect(mc.bands.length).toBe(21);
+    for (const band of mc.bands) {
+      expect(band.p10_minor).toBeLessThanOrEqual(band.p25_minor);
+      expect(band.p25_minor).toBeLessThanOrEqual(band.p50_minor);
+      expect(band.p50_minor).toBeLessThanOrEqual(band.p75_minor);
+      expect(band.p75_minor).toBeLessThanOrEqual(band.p90_minor);
+    }
   });
 });

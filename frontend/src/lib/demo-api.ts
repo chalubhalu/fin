@@ -27,8 +27,10 @@ import type {
   PaystubSnapshotDTO,
   PendingAction,
   PortfolioPerformanceResponse,
+  PortfolioQuantAnalytics,
   PortfolioSummary,
   PrivacyEgressResponse,
+  MonteCarloResponse,
   SchedulerStatusResponse,
   TaxEstimateResponse,
   TaxFiledReturn,
@@ -2351,6 +2353,40 @@ export async function handleDemoApiRequest(
     };
   }
 
+  if (pathname === '/api/v1/portfolio/analytics') {
+    const res: PortfolioQuantAnalytics = {
+      scope,
+      twrr_bps: 1485,
+      xirr_bps: 1542,
+      has_sufficient_history: true,
+      spy_return_bps: demoStrictOfflineMode ? null : 1410,
+      vti_return_bps: demoStrictOfflineMode ? null : 1395,
+      projected_annual_dividend_minor: 1_965_000,
+      portfolio_yield_bps: 155,
+      tlh_opportunities: [
+        {
+          symbol: 'VXUS',
+          account_id: 'demo-acc-taxable',
+          account_name: 'Schwab Joint Brokerage',
+          unrealized_loss_minor: 245_000,
+          est_tax_savings_minor: 90_650,
+          wash_sale_risk: false,
+          wash_sale_reason: null,
+        },
+        {
+          symbol: 'BND',
+          account_id: 'demo-acc-taxable',
+          account_name: 'Schwab Joint Brokerage',
+          unrealized_loss_minor: 168_000,
+          est_tax_savings_minor: 62_160,
+          wash_sale_risk: true,
+          wash_sale_reason: 'Recent purchase in Vanguard 401(k) — Jordan within 30-day wash-sale window',
+        },
+      ],
+    };
+    return res;
+  }
+
   if (pathname === '/api/v1/cashflow/summary') {
     const month = params.get('month') ?? currentMonthKey();
     const months = Number(params.get('months') ?? '1') || 1;
@@ -2761,6 +2797,43 @@ export async function handleDemoApiRequest(
 
   if (pathname === '/api/v1/projections/forecast' || pathname === '/api/v1/projections/simulate') {
     return buildForecastResponse(scope);
+  }
+
+  if (pathname === '/api/v1/projections/monte-carlo') {
+    const years = Math.min(40, Math.max(5, Number(params.get('years') ?? '20') || 20));
+    const { nw } = getScopeTotals(scope);
+    const baseYear = new Date().getFullYear();
+    const bands = [];
+    for (let i = 0; i <= years; i += 1) {
+      const p50 = Math.round(nw * Math.pow(1.072, i) + i * 11_520_000 * Math.pow(1.03, i * 0.5));
+      const spread = i === 0 ? 0 : Math.sqrt(i) * 0.14;
+      const p10 = i === 0 ? nw : Math.round(p50 * Math.max(0.45, 1 - spread * 1.6));
+      const p25 = i === 0 ? nw : Math.round(p50 * Math.max(0.65, 1 - spread * 0.85));
+      const p75 = i === 0 ? nw : Math.round(p50 * (1 + spread * 0.95));
+      const p90 = i === 0 ? nw : Math.round(p50 * (1 + spread * 1.9));
+      bands.push({
+        year: baseYear + i,
+        p10_minor: p10,
+        p25_minor: Math.max(p10, p25),
+        p50_minor: Math.max(p25, p50),
+        p75_minor: Math.max(p50, p75),
+        p90_minor: Math.max(p75, p90),
+      });
+    }
+    const last = bands[bands.length - 1]!;
+    const res: MonteCarloResponse = {
+      scope,
+      years,
+      simulations: 500,
+      starting_net_worth_minor: nw,
+      target_net_worth_minor: 480_000_000,
+      probability_of_success_bps: 9140,
+      final_p10_minor: last.p10_minor,
+      final_p50_minor: last.p50_minor,
+      final_p90_minor: last.p90_minor,
+      bands,
+    };
+    return res;
   }
 
   if (pathname === '/api/v1/projections/assumptions') {

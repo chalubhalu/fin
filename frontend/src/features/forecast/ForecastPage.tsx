@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Area,
   AreaChart,
@@ -10,14 +10,16 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ChevronDown, Flag, Pencil, Sliders, Table, Trash2, TrendingUp, Users } from 'lucide-react';
+import { ChevronDown, Flag, Pencil, ShieldCheck, Sliders, Table, Trash2, TrendingUp, Users } from 'lucide-react';
 import { apiRequest } from '../../lib/api-client';
 import {
   ForecastResponseSchema,
   MilestonesListResponseSchema,
+  MonteCarloResponseSchema,
   ProjectionAssumptionsResponseSchema,
   type ForecastPoint,
   type ForecastResponse,
+  type MonteCarloBand,
 } from '../../types/api';
 import { useUiStore } from '../../stores/ui-store';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
@@ -127,6 +129,16 @@ export function ForecastPage({
     queryFn: () =>
       apiRequest('/api/v1/projections/milestones', {
         schema: MilestonesListResponseSchema,
+      }),
+  });
+
+  const monteCarloYears = Math.min(40, Math.max(5, Number(horizonYears) || 20));
+  const monteCarloQuery = useQuery({
+    queryKey: ['projections', 'monte-carlo', scope, monteCarloYears],
+    placeholderData: keepPreviousData,
+    queryFn: () =>
+      apiRequest(`/api/v1/projections/monte-carlo?scope=${scope}&years=${monteCarloYears}`, {
+        schema: MonteCarloResponseSchema,
       }),
   });
 
@@ -787,6 +799,166 @@ export function ForecastPage({
           </div>
         )}
       </section>
+
+      {/* Monte Carlo Probabilistic Simulation (P10 / P50 / P90) (v2.31.0) */}
+      {monteCarloQuery.data && monteCarloQuery.data.bands.length > 0 && (
+        <section
+          data-testid="monte-carlo-card"
+          className="rounded-[14px] border p-5 space-y-4"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
+              <div>
+                <h3 className="text-sm font-semibold">
+                  Monte Carlo Probabilistic Simulation (P10 / P50 / P90)
+                </h3>
+                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  {monteCarloQuery.data.simulations} stochastic market paths over {monteCarloQuery.data.years} years
+                </p>
+              </div>
+            </div>
+            <span
+              data-testid="mc-success-prob"
+              className="rounded-full px-3 py-0.5 text-xs font-semibold tabular-nums"
+              style={{
+                backgroundColor:
+                  monteCarloQuery.data.probability_of_success_bps >= 7500
+                    ? 'var(--status-fresh-bg)'
+                    : 'var(--status-stale-bg)',
+                color:
+                  monteCarloQuery.data.probability_of_success_bps >= 7500
+                    ? 'var(--status-fresh)'
+                    : 'var(--status-stale)',
+              }}
+            >
+              {formatBpsPercent(monteCarloQuery.data.probability_of_success_bps)} Success Probability
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div
+              className="rounded-xl border p-3"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+            >
+              <div style={{ color: 'var(--text-muted)' }}>Conservative (P10)</div>
+              <div className="text-lg font-semibold mt-0.5" data-testid="mc-final-p10">
+                <SensitiveValue
+                  kind="money"
+                  amountMinor={monteCarloQuery.data.final_p10_minor}
+                  showCents={false}
+                />
+              </div>
+            </div>
+            <div
+              className="rounded-xl border p-3"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+            >
+              <div style={{ color: 'var(--text-muted)' }}>Median (P50)</div>
+              <div
+                className="text-lg font-semibold mt-0.5"
+                data-testid="mc-final-p50"
+                style={{ color: 'var(--brand-primary)' }}
+              >
+                <SensitiveValue
+                  kind="money"
+                  amountMinor={monteCarloQuery.data.final_p50_minor}
+                  showCents={false}
+                />
+              </div>
+            </div>
+            <div
+              className="rounded-xl border p-3"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+            >
+              <div style={{ color: 'var(--text-muted)' }}>Upside (P90)</div>
+              <div
+                className="text-lg font-semibold mt-0.5"
+                data-testid="mc-final-p90"
+                style={{ color: 'var(--fin-gain)' }}
+              >
+                <SensitiveValue
+                  kind="money"
+                  amountMinor={monteCarloQuery.data.final_p90_minor}
+                  showCents={false}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div
+            role="img"
+            aria-label={privacyMode ? 'Monte Carlo simulation fan chart (hidden)' : 'Monte Carlo simulation fan chart'}
+            className="h-[240px] w-full"
+          >
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart
+                data={monteCarloQuery.data.bands}
+                margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
+                <XAxis dataKey="year" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
+                <YAxis
+                  orientation="right"
+                  width={60}
+                  tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                  tickFormatter={(v: number) => (privacyMode ? '$•••' : formatMinorCompact(v))}
+                />
+                <Tooltip
+                  content={({ active, payload }) => {
+                    if (!active || !payload?.length) return null;
+                    const b = payload[0]?.payload as MonteCarloBand | undefined;
+                    if (!b) return null;
+                    return (
+                      <div
+                        className="rounded-xl border p-3 text-xs space-y-1 tabular-nums"
+                        style={{
+                          backgroundColor: 'var(--bg-surface-elevated)',
+                          borderColor: 'var(--border-strong)',
+                          boxShadow: 'var(--shadow-popover)',
+                        }}
+                      >
+                        <div className="font-semibold">{b.year}</div>
+                        <div>P90: {privacyMode ? '$•••,•••' : formatMinorMoney(b.p90_minor, 'USD', { showCents: false })}</div>
+                        <div>P50: {privacyMode ? '$•••,•••' : formatMinorMoney(b.p50_minor, 'USD', { showCents: false })}</div>
+                        <div>P10: {privacyMode ? '$•••,•••' : formatMinorMoney(b.p10_minor, 'USD', { showCents: false })}</div>
+                      </div>
+                    );
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="p90_minor"
+                  stroke="#10B981"
+                  strokeWidth={1.5}
+                  fill="#10B981"
+                  fillOpacity={0.12}
+                  isAnimationActive={false}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="p50_minor"
+                  stroke="var(--brand-primary)"
+                  strokeWidth={2}
+                  fill="var(--brand-primary)"
+                  fillOpacity={0.15}
+                  isAnimationActive={false}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="p10_minor"
+                  stroke="#F59E0B"
+                  strokeWidth={1.5}
+                  fill="#F59E0B"
+                  fillOpacity={0.08}
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
+      )}
 
       {/* Milestones & Assumptions */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">

@@ -2245,3 +2245,61 @@ export const SchedulerStatusResponseSchema = z
   })
   .passthrough();
 export type SchedulerStatusResponse = z.infer<typeof SchedulerStatusResponseSchema>;
+
+// --- v2.31.0 Quantitative Portfolio Analytics & Monte Carlo Simulation ---
+
+export const PortfolioTlhOpportunitySchema = z
+  .object({
+    symbol: z.string(),
+    account_id: z.string(),
+    account_name: z.string(),
+    unrealized_loss_minor: z.number().int(),
+    est_tax_savings_minor: z.number().int(),
+    wash_sale_risk: z.boolean().default(false),
+    wash_sale_reason: z.string().nullable().optional(),
+  })
+  .passthrough();
+export type PortfolioTlhOpportunity = z.infer<typeof PortfolioTlhOpportunitySchema>;
+
+export const PortfolioQuantAnalyticsSchema = z
+  .object({
+    scope: ViewScopeSchema.optional(),
+    twrr_bps: z.number().int().nullable().optional(),
+    xirr_bps: z.number().int().nullable().optional(),
+    has_sufficient_history: z.boolean().default(false),
+    spy_return_bps: z.number().int().nullable().optional(),
+    vti_return_bps: z.number().int().nullable().optional(),
+    projected_annual_dividend_minor: z.number().int().default(0),
+    portfolio_yield_bps: z.number().int().default(0),
+    tlh_opportunities: z.array(PortfolioTlhOpportunitySchema).default([]),
+  })
+  .passthrough();
+export type PortfolioQuantAnalytics = z.infer<typeof PortfolioQuantAnalyticsSchema>;
+
+export const MonteCarloBandSchema = z
+  .object({
+    year: z.number().int(),
+    p10_minor: z.number().int(),
+    p25_minor: z.number().int(),
+    p50_minor: z.number().int(),
+    p75_minor: z.number().int(),
+    p90_minor: z.number().int(),
+  })
+  .passthrough();
+export type MonteCarloBand = z.infer<typeof MonteCarloBandSchema>;
+
+export const MonteCarloResponseSchema = z
+  .object({
+    scope: ViewScopeSchema.optional(),
+    years: z.number().int(),
+    simulations: z.number().int(),
+    starting_net_worth_minor: z.number().int(),
+    target_net_worth_minor: z.number().int().default(0),
+    probability_of_success_bps: z.number().int().default(0),
+    final_p10_minor: z.number().int(),
+    final_p50_minor: z.number().int(),
+    final_p90_minor: z.number().int(),
+    bands: z.array(MonteCarloBandSchema).default([]),
+  })
+  .passthrough();
+export type MonteCarloResponse = z.infer<typeof MonteCarloResponseSchema>;

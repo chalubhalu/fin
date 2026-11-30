@@ -2,6 +2,15 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [2.31.0] - 2026-11-29
+
+### Added
+- **Quantitative Portfolio Analytics, Household TLH/Wash-Sale Guard, Monte Carlo Fan Chart & Local MCP Server (`backend/app/services/analytics/portfolio_quant.py`, `backend/app/routers/portfolio.py`, `backend/app/services/projection_service.py`, `backend/app/routers/projections.py`, `backend/app/mcp_server.py`, `backend/app/services/rag_service.py`, `frontend/src/features/portfolio/PortfolioPage.tsx`, `frontend/src/features/forecast/ForecastPage.tsx`)**:
+  - Added `compute_portfolio_quant_analytics` and `GET /api/v1/portfolio/analytics` with exact `Decimal` TWRR, bounded Newton-Raphson XIRR, `SPY`/`VTI` benchmark comparison (respecting `strict_offline_mode`), projected annual dividends & yield, and Household TLH scanning taxable equity losses `>= $100` against all household accounts (Mine + Partner, including IRA/401k/Roth/Taxable) for +/-30-day buys/vests.
+  - Added `compute_monte_carlo_forecast` (`random.Random(42)`, 500 log-normal paths, monotonic `p10 <= p25 <= p50 <= p75 <= p90`) and `GET /api/v1/projections/monte-carlo`, plus Recharts P10/P50/P90 fan chart in `ForecastPage.tsx`.
+  - Added stdlib JSON-RPC 2.0 stdio MCP server (`backend/app/mcp_server.py`, `fin-mcp` script, strictly `127.0.0.1:8420` read-only tools) and optional localhost-only `FIN_OLLAMA_MODEL` synthesis in `ask_documents` with deterministic BM25 fallback.
+- **Tests (`backend/tests/test_v231_quant_mc_mcp.py`, `frontend/src/features/portfolio/__tests__/PortfolioPage.test.tsx`, `frontend/src/features/forecast/__tests__/ForecastPage.test.tsx`, `frontend/src/lib/__tests__/demo-api.test.ts`)**: Added backend and Vitest coverage.
+
 ## [2.30.0] - 2026-11-29
 
 ### Added
