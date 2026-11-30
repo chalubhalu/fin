@@ -170,7 +170,10 @@ class AccountOwner(Base):
 
 class BalanceSnapshot(Base):
     __tablename__ = "balance_snapshots"
-    __table_args__ = (UniqueConstraint("account_id", "snapshot_date", name="uq_account_snapshot_date"),)
+    __table_args__ = (
+        UniqueConstraint("account_id", "snapshot_date", name="uq_account_snapshot_date"),
+        Index("ix_bsnap_account_date", "account_id", "snapshot_date"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -203,7 +206,10 @@ class SecurityQuote(Base):
 
 class Holding(Base):
     __tablename__ = "holdings"
-    __table_args__ = (UniqueConstraint("account_id", "security_id", name="uq_account_security_holding"),)
+    __table_args__ = (
+        UniqueConstraint("account_id", "security_id", name="uq_account_security_holding"),
+        Index("ix_holding_account_sec", "account_id", "security_id"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -247,6 +253,8 @@ class Transaction(Base):
     __tablename__ = "transactions"
     __table_args__ = (
         Index("ix_tx_account_date", "account_id", "posted_date"),
+        Index("ix_tx_account_posted_status", "account_id", "posted_date", "status"),
+        Index("ix_tx_parent_id", "parent_transaction_id"),
         UniqueConstraint("account_id", "external_tx_id", name="uq_tx_account_external_id"),
     )
 
@@ -269,7 +277,7 @@ class Transaction(Base):
     is_quarantined: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_reviewed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    parent_transaction_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    parent_transaction_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     tags_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]", server_default=text("'[]'"))
     receipt_document_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     import_batch_id: Mapped[str | None] = mapped_column(ForeignKey("import_batches.id", ondelete="SET NULL"), nullable=True)

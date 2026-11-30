@@ -165,6 +165,13 @@ def ensure_schema(engine: Engine) -> list[str]:
         consolidate_similar_categories(conn)
         deduplicate_existing_transactions(conn)
         unexclude_explicit_rent_and_housing_txns(conn)
+        for idx_sql in (
+            "CREATE INDEX IF NOT EXISTS ix_tx_account_posted_status ON transactions(account_id, posted_date, status)",
+            "CREATE INDEX IF NOT EXISTS ix_bsnap_account_date ON balance_snapshots(account_id, snapshot_date)",
+            "CREATE INDEX IF NOT EXISTS ix_holding_account_sec ON holdings(account_id, security_id)",
+            "CREATE INDEX IF NOT EXISTS ix_tx_parent_id ON transactions(parent_transaction_id)",
+        ):
+            conn.execute(text(idx_sql))
     return changes
 
 

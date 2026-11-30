@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -79,61 +79,88 @@ def _guarded_today_account_balances(
     """Hold prior verified balance when an unexplained >=15% (>$10k) asset drop or >=50% (>$10k) liability spike occurs."""
     eff_bal_by_acc: dict[str, int] = {}
     anomalies: list[dict] = []
+    if not active_accounts:
+        return eff_bal_by_acc, anomalies
+
     today_dt = date.today()
     min_prior_dt = today_dt - timedelta(days=30)
+    snap_floor_dt = today_dt - timedelta(days=65)
     cutoff_tx_dt = today_dt - timedelta(days=7)
+    acc_ids = [a.id for a in active_accounts]
+
+    # Batch 1: load all relevant BalanceSnapshots across all active accounts in one query
+    snaps = list(
+        db.scalars(
+            select(BalanceSnapshot)
+            .where(
+                and_(
+                    BalanceSnapshot.account_id.in_(acc_ids),
+                    BalanceSnapshot.snapshot_date >= snap_floor_dt,
+                    or_(
+                        and_(
+                            BalanceSnapshot.snapshot_date == today_dt,
+                            BalanceSnapshot.source == "manual_verified",
+                        ),
+                        and_(
+                            BalanceSnapshot.snapshot_date < today_dt,
+                            BalanceSnapshot.balance_minor > 0,
+                        ),
+                    ),
+                )
+            )
+            .order_by(BalanceSnapshot.account_id.asc(), BalanceSnapshot.snapshot_date.desc())
+        )
+    )
+    manual_today_by_acc: dict[str, BalanceSnapshot] = {}
+    prior_snaps_by_acc: dict[str, list[BalanceSnapshot]] = defaultdict(list)
+    for s in snaps:
+        if s.snapshot_date == today_dt and s.source == "manual_verified":
+            if s.account_id not in manual_today_by_acc:
+                manual_today_by_acc[s.account_id] = s
+        elif s.snapshot_date < today_dt:
+            prior_snaps_by_acc[s.account_id].append(s)
+
+    # Batch 2: load qualifying recent transaction amounts across all active accounts in one query
+    tx_rows = db.execute(
+        select(Transaction.account_id, Transaction.amount_minor).where(
+            and_(
+                Transaction.account_id.in_(acc_ids),
+                Transaction.posted_date >= cutoff_tx_dt,
+                Transaction.status.notin_(("removed", "split_parent")),
+            )
+        )
+    ).all()
+    recent_tx_amts_by_acc: dict[str, list[int]] = defaultdict(list)
+    for aid, amt in tx_rows:
+        recent_tx_amts_by_acc[aid].append(int(amt))
 
     for acc in active_accounts:
         cur_bal = _effective_account_balance_minor(acc, holdings_sums.get(acc.id, 0))
         eff_bal_by_acc[acc.id] = cur_bal
 
-        manual_today = db.scalar(
-            select(BalanceSnapshot)
-            .where(
-                and_(
-                    BalanceSnapshot.account_id == acc.id,
-                    BalanceSnapshot.snapshot_date == today_dt,
-                    BalanceSnapshot.source == "manual_verified",
-                )
-            )
-            .limit(1)
-        )
+        manual_today = manual_today_by_acc.get(acc.id)
         if manual_today is not None:
             eff_bal_by_acc[acc.id] = manual_today.balance_minor
             continue
 
-        prev_snap = db.scalar(
-            select(BalanceSnapshot)
-            .where(
-                and_(
-                    BalanceSnapshot.account_id == acc.id,
-                    BalanceSnapshot.snapshot_date < today_dt,
-                    BalanceSnapshot.snapshot_date >= min_prior_dt,
-                    BalanceSnapshot.balance_minor > 0,
-                )
-            )
-            .order_by(BalanceSnapshot.snapshot_date.desc())
-            .limit(1)
-        )
+        prior_list = prior_snaps_by_acc.get(acc.id, [])
+        prev_snap = next((s for s in prior_list if s.snapshot_date >= min_prior_dt and s.balance_minor > 0), None)
         if prev_snap is None or prev_snap.balance_minor <= 0:
             continue
 
         prev_bal = prev_snap.balance_minor
+        recent_amts = recent_tx_amts_by_acc.get(acc.id, [])
         if not acc.is_liability:
             drop_minor = prev_bal - cur_bal
             if drop_minor > 1_000_000 and drop_minor * 100 >= prev_bal * 15:
-                prior_before_prev = db.scalar(
-                    select(BalanceSnapshot)
-                    .where(
-                        and_(
-                            BalanceSnapshot.account_id == acc.id,
-                            BalanceSnapshot.snapshot_date < prev_snap.snapshot_date,
-                            BalanceSnapshot.snapshot_date >= prev_snap.snapshot_date - timedelta(days=30),
-                            BalanceSnapshot.balance_minor > 0,
-                        )
-                    )
-                    .order_by(BalanceSnapshot.snapshot_date.desc())
-                    .limit(1)
+                prior_floor = prev_snap.snapshot_date - timedelta(days=30)
+                prior_before_prev = next(
+                    (
+                        s
+                        for s in prior_list
+                        if prior_floor <= s.snapshot_date < prev_snap.snapshot_date and s.balance_minor > 0
+                    ),
+                    None,
                 )
                 if (
                     prior_before_prev is not None
@@ -141,19 +168,8 @@ def _guarded_today_account_balances(
                     and cur_bal <= prior_before_prev.balance_minor * 2
                 ):
                     continue
-                has_matching_outflow = db.scalar(
-                    select(Transaction.id)
-                    .where(
-                        and_(
-                            Transaction.account_id == acc.id,
-                            Transaction.amount_minor <= -(drop_minor // 2),
-                            Transaction.posted_date >= cutoff_tx_dt,
-                            Transaction.status.notin_(("removed", "split_parent")),
-                        )
-                    )
-                    .limit(1)
-                )
-                if has_matching_outflow is None:
+                half_drop = -(drop_minor // 2)
+                if not any(amt <= half_drop for amt in recent_amts):
                     eff_bal_by_acc[acc.id] = prev_bal
                     drop_bps = int(
                         (Decimal(drop_minor) * Decimal("10000") / Decimal(prev_bal)).quantize(
@@ -180,19 +196,8 @@ def _guarded_today_account_balances(
         else:
             spike_minor = cur_bal - prev_bal
             if spike_minor > 1_000_000 and spike_minor * 100 >= prev_bal * 50:
-                has_matching_tx = db.scalar(
-                    select(Transaction.id)
-                    .where(
-                        and_(
-                            Transaction.account_id == acc.id,
-                            Transaction.amount_minor >= (spike_minor // 2),
-                            Transaction.posted_date >= cutoff_tx_dt,
-                            Transaction.status.notin_(("removed", "split_parent")),
-                        )
-                    )
-                    .limit(1)
-                )
-                if has_matching_tx is None:
+                half_spike = spike_minor // 2
+                if not any(amt >= half_spike for amt in recent_amts):
                     eff_bal_by_acc[acc.id] = prev_bal
                     spike_bps = int(
                         (Decimal(spike_minor) * Decimal("10000") / Decimal(prev_bal)).quantize(
