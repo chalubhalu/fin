@@ -150,6 +150,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response.headers["Cache-Control"] = "no-store"
         elif request.url.path.startswith("/assets/"):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         return response
 
     for router_mod in (health, auth, household, system, tax, projections, advisor, budgets, cashflow, connectors, connections, plaid, accounts, net_worth, portfolio, quotes, transactions, rules, imports, statements, inbox, documents, planning, events, credit):

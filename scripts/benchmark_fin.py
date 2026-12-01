@@ -185,14 +185,20 @@ def run_benchmark() -> dict:
             month_str = date.today().strftime("%Y-%m")
             endpoints = [
                 ("net_worth_summary", "/api/v1/net-worth/summary", {}),
+                ("net_worth_realtime", "/api/v1/net-worth/summary", {"realtime": "true"}),
                 ("net_worth_history_1d", "/api/v1/net-worth/history", {"range": "1D"}),
                 ("net_worth_history_1y", "/api/v1/net-worth/history", {"range": "1Y"}),
                 ("accounts", "/api/v1/accounts", {}),
                 ("portfolio_summary", "/api/v1/portfolio/summary", {}),
                 ("portfolio_analytics", "/api/v1/portfolio/analytics", {}),
-                ("cashflow_summary", "/api/v1/cashflow/summary", {"month": month_str}),
                 ("transactions", "/api/v1/transactions", {"limit": 50}),
+                ("cashflow_summary", "/api/v1/cashflow/summary", {"month": month_str}),
                 ("tax_estimate_2025", "/api/v1/tax/estimate", {"tax_year": 2025}),
+                ("documents_list", "/api/v1/documents", {}),
+                ("projections_forecast", "/api/v1/projections/forecast", {}),
+                ("projections_monte_carlo", "/api/v1/projections/monte-carlo", {}),
+                ("projections_assumptions", "/api/v1/projections/assumptions", {}),
+                ("projections_milestones", "/api/v1/projections/milestones", {}),
                 ("checklist", "/api/v1/checklist", {}),
                 ("finance_audit", "/api/v1/system/finance-audit", {}),
             ]
@@ -213,9 +219,51 @@ def run_benchmark() -> dict:
             return {"unlock_and_boot_ms": unlock_boot_ms, "endpoints": timings}
 
 
+LATENCY_SLOS_MS: dict[str, tuple[float, float]] = {
+    "unlock_and_boot": (2500.0, 2500.0),
+    "net_worth_summary": (150.0, 25.0),
+    "net_worth_realtime": (250.0, 40.0),
+    "net_worth_history_1d": (150.0, 25.0),
+    "net_worth_history_1y": (350.0, 60.0),
+    "accounts": (100.0, 30.0),
+    "portfolio_summary": (150.0, 30.0),
+    "portfolio_analytics": (250.0, 40.0),
+    "transactions": (100.0, 30.0),
+    "cashflow_summary": (250.0, 25.0),
+    "tax_estimate_2025": (200.0, 50.0),
+    "documents_list": (100.0, 30.0),
+    "projections_forecast": (300.0, 25.0),
+    "projections_monte_carlo": (500.0, 25.0),
+    "projections_assumptions": (100.0, 30.0),
+    "projections_milestones": (100.0, 30.0),
+    "checklist": (200.0, 50.0),
+    "finance_audit": (400.0, 350.0),
+}
+
+
+def check_slos(result: dict) -> list[str]:
+    violations: list[str] = []
+    boot_limit = LATENCY_SLOS_MS["unlock_and_boot"][0]
+    if result["unlock_and_boot_ms"] > boot_limit:
+        violations.append(f"unlock_and_boot: {result['unlock_and_boot_ms']}ms > {boot_limit}ms")
+    for name, (cold_limit, warm_limit) in LATENCY_SLOS_MS.items():
+        if name == "unlock_and_boot":
+            continue
+        metrics = result["endpoints"].get(name)
+        if not metrics:
+            violations.append(f"{name}: missing from benchmark output")
+            continue
+        if metrics["cold_ms"] > cold_limit:
+            violations.append(f"{name} cold: {metrics['cold_ms']}ms > {cold_limit}ms")
+        if metrics["warm_ms"] > warm_limit:
+            violations.append(f"{name} warm: {metrics['warm_ms']}ms > {warm_limit}ms")
+    return violations
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Fin synthetic backend benchmark.")
     parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    parser.add_argument("--check-slos", action="store_true", help="Fail if any view exceeds LATENCY_SLOS_MS.")
     args = parser.parse_args()
     result = run_benchmark()
     if args.json:
@@ -224,6 +272,11 @@ def main() -> None:
         print(f"Unlock + Boot: {result['unlock_and_boot_ms']} ms")
         for k, v in result["endpoints"].items():
             print(f"  {k:24s} cold={v['cold_ms']:7.2f} ms  warm={v['warm_ms']:7.2f} ms")
+    if args.check_slos:
+        violations = check_slos(result)
+        if violations:
+            print("SLO VIOLATIONS:\n" + "\n".join(f"  - {v}" for v in violations), file=sys.stderr)
+            sys.exit(1)
 
 
 if __name__ == "__main__":

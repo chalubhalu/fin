@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
@@ -24,6 +25,22 @@ IntradayFetcher = Callable[[list[str], str], dict[str, list[tuple[str, Decimal]]
 
 _INTRADAY_CACHE_TTL_SECONDS = 300.0
 _INTRADAY_CACHE: dict[tuple[str, ...], tuple[float, dict[str, list[tuple[datetime, Decimal]]]]] = {}
+_INTRADAY_CACHE_LOCK = threading.Lock()
+_INTRADAY_IN_FLIGHT: set[tuple[str, ...]] = set()
+
+_NON_MARKET_TICKERS = {"MY529-PLAN"}
+_KNOWN_INDEX_TICKERS = {"^GSPC", "^DJI", "^IXIC", "^RUT", "^VIX"}
+
+
+def _is_market_ticker(sym: str) -> bool:
+    s = (sym or "").strip().upper()
+    if not s or any(ch.isspace() for ch in s):
+        return False
+    if ":" in s or s in _NON_MARKET_TICKERS:
+        return False
+    if s.count(".") >= 2 and len(s) > 8 and s not in _KNOWN_INDEX_TICKERS:
+        return False
+    return True
 
 _COINGECKO_IDS: dict[str, str] = {
     "BTC": "bitcoin",
@@ -162,7 +179,8 @@ def _fetch_coingecko_quotes(
 
 def default_quote_fetcher(symbols: list[str]) -> dict[str, tuple[str, str, str | None]]:
     """Fetch latest quotes via yfinance -> Stooq CSV -> CoinGecko, respecting egress_monitor."""
-    if not symbols:
+    clean_symbols = [s for s in symbols if _is_market_ticker(s)]
+    if not clean_symbols:
         return {}
     results: dict[str, tuple[str, str, str | None]] = {}
     allowed, _reason = egress_monitor.check_outbound("https://query1.finance.yahoo.com", provider="yfinance", method="GET")
@@ -171,8 +189,8 @@ def default_quote_fetcher(symbols: list[str]) -> dict[str, tuple[str, str, str |
     try:
         import yfinance as yf  # type: ignore[import-untyped]
 
-        tickers = yf.Tickers(" ".join(symbols))
-        for sym in symbols:
+        tickers = yf.Tickers(" ".join(clean_symbols))
+        for sym in clean_symbols:
             try:
                 t = tickers.tickers.get(sym)
                 if t is None:
@@ -227,6 +245,8 @@ def refresh_portfolio_quotes(
 
     symbols = sorted({sec.symbol for _h, sec in rows})
     fetcher = quote_fetcher or default_quote_fetcher
+    if not db.new and not db.dirty and not db.deleted:
+        db.rollback()
     fetched = fetcher(symbols)
 
     updated_count = 0
@@ -339,60 +359,59 @@ def default_history_fetcher(symbols: list[str], start_date: date, end_date: date
     return out
 
 
-def default_intraday_fetcher(symbols: list[str], range_key: str) -> dict[str, list[tuple[str, Decimal]]]:
-    """Fetch 5d/5m intraday bars once via yfinance (300s TTL cache) and slice/downsample for 1D (5m) or 1W (15m)."""
-    if not symbols or range_key not in ("1D", "1W"):
-        return {}
+def _fetch_intraday_raw_bars(clean_syms: tuple[str, ...]) -> dict[str, list[tuple[datetime, Decimal]]]:
+    """Fetch 5d/5m intraday bars synchronously and update _INTRADAY_CACHE."""
+    raw_bars: dict[str, list[tuple[datetime, Decimal]]] = {}
+    try:
+        import yfinance as yf  # type: ignore[import-untyped]
 
-    clean_syms = tuple(sorted({s.strip().upper() for s in symbols if s and s.strip()}))
-    if not clean_syms:
-        return {}
+        df = yf.download(
+            tickers=list(clean_syms),
+            period="5d",
+            interval="5m",
+            progress=False,
+            group_by="ticker",
+        )
+        if df is not None and not df.empty:
+            for sym in clean_syms:
+                series = None
+                if len(clean_syms) == 1 and "Close" in df:
+                    series = df["Close"]
+                elif sym in df and "Close" in df[sym]:
+                    series = df[sym]["Close"]
+                if series is None:
+                    continue
 
-    now_mono = time.monotonic()
-    cached = _INTRADAY_CACHE.get(clean_syms)
-    if cached is not None and (now_mono - cached[0]) < _INTRADAY_CACHE_TTL_SECONDS:
-        raw_bars = cached[1]
-    else:
-        allowed, _reason = egress_monitor.check_outbound("https://query1.finance.yahoo.com", provider="yfinance", method="GET")
-        if not allowed:
-            return {}
-        raw_bars = {}
-        try:
-            import yfinance as yf  # type: ignore[import-untyped]
-
-            df = yf.download(
-                tickers=list(clean_syms),
-                period="5d",
-                interval="5m",
-                progress=False,
-                group_by="ticker",
-            )
-            if df is not None and not df.empty:
-                for sym in clean_syms:
-                    series = None
-                    if len(clean_syms) == 1 and "Close" in df:
-                        series = df["Close"]
-                    elif sym in df and "Close" in df[sym]:
-                        series = df[sym]["Close"]
-                    if series is None:
+                bars: list[tuple[datetime, Decimal]] = []
+                for idx, val in series.dropna().items():
+                    try:
+                        dt = idx.to_pydatetime() if hasattr(idx, "to_pydatetime") else datetime.fromisoformat(str(idx)[:19])
+                        price = Decimal(str(float(val)))
+                        if price > 0:
+                            bars.append((dt, price))
+                    except Exception:
                         continue
+                if bars:
+                    bars.sort(key=lambda b: b[0])
+                    raw_bars[sym] = bars
+    except Exception:
+        return {}
 
-                    bars: list[tuple[datetime, Decimal]] = []
-                    for idx, val in series.dropna().items():
-                        try:
-                            dt = idx.to_pydatetime() if hasattr(idx, "to_pydatetime") else datetime.fromisoformat(str(idx)[:19])
-                            price = Decimal(str(float(val)))
-                            if price > 0:
-                                bars.append((dt, price))
-                        except Exception:
-                            continue
-                    if bars:
-                        bars.sort(key=lambda b: b[0])
-                        raw_bars[sym] = bars
-        except Exception:
-            return {}
-        _INTRADAY_CACHE[clean_syms] = (now_mono, raw_bars)
+    with _INTRADAY_CACHE_LOCK:
+        _INTRADAY_CACHE[clean_syms] = (time.monotonic(), raw_bars)
+    try:
+        from app.services.analytics import net_worth as nw_mod
 
+        nw_mod._HISTORY_CACHE.clear()
+    except Exception:
+        pass
+    return raw_bars
+
+
+def _slice_intraday_bars(
+    raw_bars: dict[str, list[tuple[datetime, Decimal]]],
+    range_key: str,
+) -> dict[str, list[tuple[str, Decimal]]]:
     out: dict[str, list[tuple[str, Decimal]]] = {}
     for sym, bars in raw_bars.items():
         if not bars:
@@ -406,6 +425,51 @@ def default_intraday_fetcher(symbols: list[str], range_key: str) -> dict[str, li
                 sel.append(bars[-1])
         out[sym] = [(b[0].strftime("%Y-%m-%dT%H:%M:%S"), b[1]) for b in sel]
     return out
+
+
+def default_intraday_fetcher(
+    symbols: list[str],
+    range_key: str,
+    *,
+    allow_blocking: bool = False,
+) -> dict[str, list[tuple[str, Decimal]]]:
+    """Fetch 5d/5m intraday bars via yfinance (300s TTL SWR cache) and slice for 1D (5m) or 1W (15m)."""
+    if not symbols or range_key not in ("1D", "1W"):
+        return {}
+
+    clean_syms = tuple(sorted({s.strip().upper() for s in symbols if _is_market_ticker(s)}))
+    if not clean_syms:
+        return {}
+
+    now_mono = time.monotonic()
+    with _INTRADAY_CACHE_LOCK:
+        cached = _INTRADAY_CACHE.get(clean_syms)
+    if cached is not None and (now_mono - cached[0]) < _INTRADAY_CACHE_TTL_SECONDS:
+        return _slice_intraday_bars(cached[1], range_key)
+
+    allowed, _reason = egress_monitor.check_outbound("https://query1.finance.yahoo.com", provider="yfinance", method="GET")
+    if not allow_blocking:
+        if allowed:
+            should_spawn = False
+            with _INTRADAY_CACHE_LOCK:
+                if clean_syms not in _INTRADAY_IN_FLIGHT:
+                    _INTRADAY_IN_FLIGHT.add(clean_syms)
+                    should_spawn = True
+            if should_spawn:
+                def _bg_refresh() -> None:
+                    try:
+                        _fetch_intraday_raw_bars(clean_syms)
+                    finally:
+                        with _INTRADAY_CACHE_LOCK:
+                            _INTRADAY_IN_FLIGHT.discard(clean_syms)
+
+                threading.Thread(target=_bg_refresh, daemon=True).start()
+        return _slice_intraday_bars(cached[1], range_key) if cached is not None else {}
+
+    if not allowed:
+        return _slice_intraday_bars(cached[1], range_key) if cached is not None else {}
+    raw_bars = _fetch_intraday_raw_bars(clean_syms)
+    return _slice_intraday_bars(raw_bars, range_key)
 
 
 def backfill_portfolio_history(

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import copy
 import re
+import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
-from sqlalchemy import and_, select
+from sqlalchemy import Integer, and_, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -262,6 +264,7 @@ def _build_plan_cashflow_summary(
     hub_amt = max(inflow_total, gross_m, net_m, expense_m)
     if inflow_total <= 0 and hub_amt > 0:
         inflow_total = hub_amt
+    tapped = 0
 
     if hub_amt > 0:
         if inflow_total > 0:
@@ -375,6 +378,17 @@ def _build_plan_cashflow_summary(
                 )
                 sankey_links.append({"source": "out-savings", "target": ch["id"], "amount_minor": ch["amount_minor"]})
 
+    if hub_amt > 0:
+        sankey_total_inflow = max(1, (inflow_total if inflow_total > 0 else hub_amt) + tapped + employer_match_total)
+    else:
+        sankey_total_inflow = max(1, net_m)
+    for node in sankey_nodes:
+        node["pct_of_income_bps"] = int(
+            (Decimal(node["amount_minor"]) * Decimal("10000") / Decimal(sankey_total_inflow)).quantize(
+                Decimal("1"), rounding=ROUND_HALF_EVEN
+            )
+        )
+
     year_s, mon_s = month.split("-")
     year_i, mon_i = int(year_s), int(mon_s)
     p_start = date(year_i, mon_i, 1)
@@ -388,7 +402,7 @@ def _build_plan_cashflow_summary(
         "include_transfers": include_transfers,
         "income_minor": net_m,
         "expense_minor": expense_m,
-        "income_total_minor": net_m,
+        "income_total_minor": sankey_total_inflow,
         "expense_total_minor": expense_m,
         "net_cashflow_minor": surplus_m,
         "savings_rate_bps": savings_rate_bps,
@@ -396,6 +410,51 @@ def _build_plan_cashflow_summary(
         "sankey_nodes": sankey_nodes,
         "sankey_links": sankey_links,
     }
+
+
+_CASHFLOW_SUMMARY_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_CASHFLOW_SUMMARY_TTL_SECONDS = 15.0
+_CASHFLOW_SUMMARY_CACHE_MAX = 64
+
+
+def _cashflow_state_stamp(db: Session, ctx: ViewerContext) -> tuple[Any, ...]:
+    tx_row = db.execute(
+        select(
+            func.count(Transaction.id),
+            func.max(Transaction.created_at),
+            func.coalesce(func.sum(Transaction.amount_minor), 0),
+            func.coalesce(func.sum(cast(Transaction.is_internal_transfer, Integer)), 0),
+            func.coalesce(func.sum(cast(Transaction.is_excluded_from_cashflow, Integer)), 0),
+            func.count(Transaction.category_id),
+            func.max(Transaction.category_id),
+            func.min(Transaction.category_id),
+        ).where(Transaction.household_id == ctx.household_id)
+    ).one()
+    acc_row = db.execute(
+        select(
+            func.count(Account.id),
+            func.max(Account.created_at),
+            func.coalesce(func.sum(Account.current_balance_minor), 0),
+            func.coalesce(func.sum(cast(Account.is_active, Integer)), 0),
+            func.coalesce(func.sum(cast(Account.is_hidden, Integer)), 0),
+        ).where(Account.household_id == ctx.household_id)
+    ).one()
+    return (
+        int(tx_row[0] or 0),
+        tx_row[1],
+        int(tx_row[2] or 0),
+        int(tx_row[3] or 0),
+        int(tx_row[4] or 0),
+        int(tx_row[5] or 0),
+        tx_row[6],
+        tx_row[7],
+        int(acc_row[0] or 0),
+        acc_row[1],
+        int(acc_row[2] or 0),
+        int(acc_row[3] or 0),
+        int(acc_row[4] or 0),
+    )
+
 
 def compute_cashflow_summary(
     db: Session,
@@ -411,6 +470,25 @@ def compute_cashflow_summary(
 
     if source == "plan":
         return _build_plan_cashflow_summary(db, ctx, scope, month, include_transfers)
+
+    stamp = _cashflow_state_stamp(db, ctx)
+    cache_key = (
+        id(db.get_bind()),
+        ctx.household_id,
+        ctx.user_id,
+        scope,
+        month,
+        months,
+        include_transfers,
+        source,
+        *stamp,
+    )
+    now_ts = time.monotonic()
+    cached_entry = _CASHFLOW_SUMMARY_CACHE.get(cache_key)
+    if cached_entry is not None:
+        cached_ts, cached_val = cached_entry
+        if (now_ts - cached_ts) < _CASHFLOW_SUMMARY_TTL_SECONDS:
+            return copy.deepcopy(cached_val)
 
     accounts = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
     acc_map = {a.id: a for a in accounts}
@@ -1067,7 +1145,7 @@ def compute_cashflow_summary(
 
     account_flow_nodes, account_flow_links = compute_account_flow_graph(db, ctx, scope, start, end)
 
-    return {
+    result = {
         "month": month,
         "period_start": start.isoformat(),
         "period_end": (end - timedelta(days=1)).isoformat(),
@@ -1085,6 +1163,11 @@ def compute_cashflow_summary(
         "account_flow_nodes": account_flow_nodes,
         "account_flow_links": account_flow_links,
     }
+    if len(_CASHFLOW_SUMMARY_CACHE) >= _CASHFLOW_SUMMARY_CACHE_MAX:
+        oldest_key = min(_CASHFLOW_SUMMARY_CACHE, key=lambda k: _CASHFLOW_SUMMARY_CACHE[k][0])
+        _CASHFLOW_SUMMARY_CACHE.pop(oldest_key, None)
+    _CASHFLOW_SUMMARY_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
+    return result
 
 
 def _slugify_flow_key(text: str) -> str:

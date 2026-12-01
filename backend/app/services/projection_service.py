@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import copy
+import json
+import time
 from datetime import date
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.db.models import (
+    Account,
     AccountProjectionAssumption,
+    CashflowModelRecord,
+    Holding,
     HouseholdDependent,
     ProjectionMilestone,
     ProjectionSettings,
@@ -231,6 +237,85 @@ def upsert_assumptions(
     return get_assumptions_payload(db, ctx)
 
 
+_PROJECTION_CACHE_TTL_SECONDS = 15.0
+_PROJECTION_CACHE_MAX = 64
+_FORECAST_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_MONTE_CARLO_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+
+
+def _projection_state_stamp(
+    db: Session,
+    household_id: str,
+    *,
+    include_holdings: bool = False,
+) -> tuple[Any, ...]:
+    acc_row = db.execute(
+        select(func.count(Account.id), func.coalesce(func.sum(Account.current_balance_minor), 0)).where(
+            Account.household_id == household_id
+        )
+    ).one()
+    ps_row = db.execute(
+        select(
+            ProjectionSettings.inflation_bps,
+            ProjectionSettings.horizon_years,
+            ProjectionSettings.use_cashflow_savings,
+            ProjectionSettings.cashflow_scenario,
+            ProjectionSettings.use_unified_return,
+            ProjectionSettings.unified_return_bps,
+            ProjectionSettings.wealth_start_date,
+            ProjectionSettings.starting_net_worth_minor,
+        ).where(ProjectionSettings.household_id == household_id)
+    ).first()
+    ps_stamp = tuple(ps_row) if ps_row is not None else None
+    apa_row = db.execute(
+        select(
+            func.count(AccountProjectionAssumption.id),
+            func.coalesce(func.sum(AccountProjectionAssumption.expected_annual_return_bps), 0),
+        ).where(AccountProjectionAssumption.household_id == household_id)
+    ).one()
+    ms_row = db.execute(
+        select(
+            func.count(ProjectionMilestone.id),
+            func.max(ProjectionMilestone.created_at),
+            func.coalesce(func.sum(ProjectionMilestone.target_amount_minor), 0),
+        ).where(ProjectionMilestone.household_id == household_id)
+    ).one()
+    cf_upd = db.scalar(
+        select(func.max(CashflowModelRecord.updated_at)).where(CashflowModelRecord.household_id == household_id)
+    )
+    base: tuple[Any, ...] = (
+        int(acc_row[0] or 0),
+        int(acc_row[1] or 0),
+        ps_stamp,
+        int(apa_row[0] or 0),
+        int(apa_row[1] or 0),
+        int(ms_row[0] or 0),
+        ms_row[1],
+        int(ms_row[2] or 0),
+        cf_upd,
+    )
+    if include_holdings:
+        h_row = db.execute(
+            select(
+                func.count(Holding.id),
+                func.coalesce(func.sum(Holding.market_value_minor), 0),
+                func.max(Holding.security_id),
+                func.min(Holding.security_id),
+            )
+            .join(Account, Holding.account_id == Account.id)
+            .where(Account.household_id == household_id)
+        ).one()
+        return (*base, int(h_row[0] or 0), int(h_row[1] or 0), h_row[2], h_row[3])
+    return base
+
+
+def _cache_put(cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]], key: tuple[Any, ...], val: dict[str, Any]) -> None:
+    if len(cache) >= _PROJECTION_CACHE_MAX:
+        oldest_key = min(cache, key=lambda k: cache[k][0])
+        cache.pop(oldest_key, None)
+    cache[key] = (time.monotonic(), copy.deepcopy(val))
+
+
 def simulate_forecast(
     db: Session,
     ctx: ViewerContext,
@@ -245,6 +330,28 @@ def simulate_forecast(
     override_unified_return_bps: int | None = None,
     override_monthly_savings_minor: int | None = None,
 ) -> dict[str, Any]:
+    override_acc_key = json.dumps(override_accounts, sort_keys=True) if override_accounts is not None else None
+    key_prefix = (
+        id(db.get_bind()),
+        ctx.household_id,
+        ctx.user_id,
+        scope,
+        override_inflation_bps,
+        override_horizon_years,
+        override_acc_key,
+        override_use_cashflow_savings,
+        override_cashflow_scenario,
+        override_use_unified_return,
+        override_unified_return_bps,
+        override_monthly_savings_minor,
+    )
+    stamp = _projection_state_stamp(db, ctx.household_id)
+    cache_key = (*key_prefix, *stamp)
+    now_ts = time.monotonic()
+    cached = _FORECAST_CACHE.get(cache_key)
+    if cached is not None and (now_ts - cached[0]) < _PROJECTION_CACHE_TTL_SECONDS:
+        return copy.deepcopy(cached[1])
+
     ps = get_or_create_projection_settings(db, ctx.household_id)
     inflation_bps = override_inflation_bps if override_inflation_bps is not None else ps.inflation_bps
     horizon_years = override_horizon_years if override_horizon_years is not None else ps.horizon_years
@@ -484,7 +591,7 @@ def simulate_forecast(
     if not accounts:
         missing.append("accounts")
 
-    return {
+    result = {
         "status": "needs_setup" if missing else "ready",
         "missing": missing,
         "scope": scope,
@@ -510,6 +617,9 @@ def simulate_forecast(
         "milestones_summary": milestones_summary,
         "points": points,
     }
+    post_stamp = _projection_state_stamp(db, ctx.household_id)
+    _cache_put(_FORECAST_CACHE, (*key_prefix, *post_stamp), result)
+    return result
 
 
 def compute_monte_carlo_forecast(
@@ -527,6 +637,13 @@ def compute_monte_carlo_forecast(
 
     horizon = max(1, min(60, int(years)))
     n_sims = max(50, min(2000, int(simulations)))
+    stamp = _projection_state_stamp(db, ctx.household_id, include_holdings=True)
+    mc_key = (id(db.get_bind()), ctx.household_id, ctx.user_id, scope, horizon, n_sims, seed, *stamp)
+    now_ts = time.monotonic()
+    cached_mc = _MONTE_CARLO_CACHE.get(mc_key)
+    if cached_mc is not None and (now_ts - cached_mc[0]) < _PROJECTION_CACHE_TTL_SECONDS:
+        return copy.deepcopy(cached_mc[1])
+
     sim = simulate_forecast(db, ctx, scope, override_horizon_years=horizon)
     starting_nw = max(0, int(sim["starting_net_worth_minor"]))
     monthly_savings = int(sim["assumptions_summary"]["effective_monthly_savings_minor"])
@@ -592,7 +709,7 @@ def compute_monte_carlo_forecast(
     successes = sum(1 for v in final_vals if v >= target_nw)
     prob_bps = int(round(successes * 10000 / n_sims))
 
-    return {
+    result = {
         "scope": scope,
         "years": horizon,
         "simulations": n_sims,
@@ -604,3 +721,10 @@ def compute_monte_carlo_forecast(
         "final_p90_minor": bands[-1]["p90_minor"],
         "bands": bands,
     }
+    post_mc_stamp = _projection_state_stamp(db, ctx.household_id, include_holdings=True)
+    _cache_put(
+        _MONTE_CARLO_CACHE,
+        (id(db.get_bind()), ctx.household_id, ctx.user_id, scope, horizon, n_sims, seed, *post_mc_stamp),
+        result,
+    )
+    return result

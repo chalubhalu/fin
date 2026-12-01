@@ -26,12 +26,12 @@ def create_sqlcipher_engine(db_path: Path, dek: bytes) -> Engine:
     os.chmod(db_path.parent, 0o700)
 
     def _connect() -> sqlcipher3.Connection:
-        conn = sqlcipher3.connect(str(db_path), check_same_thread=False, timeout=5.0)
+        conn = sqlcipher3.connect(str(db_path), check_same_thread=False, timeout=15.0)
         conn.execute(f"PRAGMA key = \"x'{hex_key}'\"")
         conn.execute("PRAGMA cipher_memory_security = ON")
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA busy_timeout = 15000")
         conn.execute("PRAGMA synchronous = NORMAL")
         conn.execute("PRAGMA cache_size = -16000")
         conn.execute("PRAGMA temp_store = MEMORY")
