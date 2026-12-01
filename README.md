@@ -109,7 +109,15 @@ cd fin
 - `./start.sh --port 8430` — run on a different port
 - See [`docs/DESKTOP_BUILD.md`](docs/DESKTOP_BUILD.md) if you'd like to package Fin as a native macOS `.app` / `.dmg` (`./scripts/build_macos_app.sh`).
 
-### Docker Option (Optional)
+### One-Click Private Cloud Deploy (Render)
+
+Want your own managed HTTPS instance with an encrypted persistent SSD disk for `vault.sqlcipher` without keeping a home computer turned on?
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/chalubhalu/fin)
+
+Using [`render.yaml`](render.yaml), Render builds directly from this repository's non-root `Dockerfile`, attaches a persistent `2 GB` disk at `/data`, configures HTTPS origin protection automatically (`FIN_REMOTE_PROXY=render`), and uses Render's **Starter** plan (`$7/month` for persistent disk support). *(Running on your own Mac/Linux via `./start.sh` and the browser demo remain completely free.)*
+
+### Docker Option (Self-Hosted / Home Server)
 
 If you prefer Docker (for example, behind private Tailscale HTTPS on a home server):
 

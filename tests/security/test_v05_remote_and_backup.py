@@ -60,6 +60,30 @@ def test_v05_remote_mode_fail_closed_and_hsts(tmp_path: Path) -> None:
         assert "max-age=31536000" in ok.headers.get("strict-transport-security", "")
 
 
+def test_render_remote_proxy_uses_external_url_and_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FIN_REMOTE_PROXY=render auto-resolves HTTPS RENDER_EXTERNAL_URL and fails closed when missing/non-HTTPS."""
+    if not _v05_available():
+        pytest.skip("v0.5 Settings.public_origin not yet implemented")
+    from app.config import Settings  # type: ignore[import-not-found]
+    from app.main import create_app  # type: ignore[import-not-found]
+
+    monkeypatch.delenv("RENDER_EXTERNAL_URL", raising=False)
+    with pytest.raises(RuntimeError):
+        create_app(Settings(data_dir=tmp_path / "render_missing", deployment_mode="remote", remote_proxy="render"))
+
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "http://insecure.onrender.com")
+    with pytest.raises(RuntimeError):
+        create_app(Settings(data_dir=tmp_path / "render_http", deployment_mode="remote", remote_proxy="render"))
+
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://fin-vault.onrender.com/")
+    app = create_app(Settings(data_dir=tmp_path / "render_ok", deployment_mode="remote", remote_proxy="render"))
+    with TestClient(app, base_url="https://fin-vault.onrender.com") as client:
+        assert client.get("/api/v1/health", headers={"Host": "evil.com"}).status_code == 403
+        ok = client.get("/api/v1/health", headers={"Host": "fin-vault.onrender.com"})
+        assert ok.status_code == 200
+        assert "max-age=31536000" in ok.headers.get("strict-transport-security", "")
+
+
 def test_v05_unlock_rate_limit_and_encrypted_backup_verify(tmp_path: Path) -> None:
     """SEC-31, SEC-34: Brute-force unlock returns 429; encrypted .finbackup verifies cleanly and rejects tampering."""
     if not _v05_available():

@@ -1,0 +1,28 @@
+# Render Blueprint — 1-Click Private Cloud Deploy for Fin
+# Runs the non-root SQLCipher Docker image with an encrypted persistent SSD (/data).
+services:
+  - type: web
+    name: fin-personal-wealth
+    runtime: docker
+    plan: starter
+    autoDeployTrigger: off
+    healthCheckPath: /api/v1/health
+    disk:
+      name: fin-vault-data
+      mountPath: /data
+      sizeGB: 2
+    envVars:
+      - key: PORT
+        value: "8420"
+      - key: FIN_PORT
+        value: "8420"
+      - key: FIN_HOST
+        value: "0.0.0.0"
+      - key: FIN_DATA_DIR
+        value: "/data"
+      - key: FIN_DEPLOYMENT_MODE
+        value: "remote"
+      - key: FIN_REMOTE_PROXY
+        value: "render"
+      - key: FIN_IDLE_TIMEOUT_SECONDS
+        value: "900"

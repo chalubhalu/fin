@@ -20,7 +20,7 @@ class Settings(BaseSettings):
 
     app_version: str = "3.3.1"
     deployment_mode: str = "local"  # local | remote
-    remote_proxy: str = "none"  # none | tailscale_serve | cloudflare_access
+    remote_proxy: str = "none"  # none | tailscale_serve | cloudflare_access | render
     public_origin: str | None = None
     cf_access_team_domain: str | None = None
     cf_access_aud: str | None = None
@@ -89,10 +89,14 @@ class Settings(BaseSettings):
         if self.deployment_mode not in ("local", "remote"):
             raise RuntimeError(f"Invalid FIN_DEPLOYMENT_MODE: {self.deployment_mode!r}")
         if self.deployment_mode == "remote":
+            if self.remote_proxy not in ("tailscale_serve", "cloudflare_access", "render"):
+                raise RuntimeError("FIN_REMOTE_PROXY must be 'tailscale_serve', 'cloudflare_access', or 'render' in remote mode")
+            if self.remote_proxy == "render" and not self.public_origin:
+                render_url = os.environ.get("RENDER_EXTERNAL_URL", "").strip()
+                if render_url:
+                    self.public_origin = render_url.rstrip("/")
             if not self.public_origin or not self.public_origin.startswith("https://"):
                 raise RuntimeError("FIN_PUBLIC_ORIGIN must be set to an https:// URL when FIN_DEPLOYMENT_MODE=remote")
-            if self.remote_proxy not in ("tailscale_serve", "cloudflare_access"):
-                raise RuntimeError("FIN_REMOTE_PROXY must be 'tailscale_serve' or 'cloudflare_access' in remote mode")
             if self.remote_proxy == "cloudflare_access" and (not self.cf_access_team_domain or not self.cf_access_aud):
                 raise RuntimeError("FIN_CF_ACCESS_TEAM_DOMAIN and FIN_CF_ACCESS_AUD are required for cloudflare_access")
 
@@ -100,7 +104,7 @@ class Settings(BaseSettings):
     def effective_allowed_hosts(self) -> tuple[str, ...]:
         if self.deployment_mode == "remote" and self.public_origin:
             netloc = urlparse(self.public_origin).netloc.lower()
-            return (netloc, "127.0.0.1:8420", "testserver")
+            return tuple(dict.fromkeys((netloc, f"127.0.0.1:{self.port}", f"localhost:{self.port}", "127.0.0.1:8420", "testserver")))
         if self.deployment_mode == "local" and self.host == "0.0.0.0":
             lan_hosts = tuple(
                 f"{addr}:{p}"
