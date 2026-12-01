@@ -695,12 +695,17 @@ function CashflowSankeyImpl({
         rawNodes = rawNodes.filter((n) => subIds.has(n.id));
         rawLinks = subLinks;
       }
+      const safeDenom = Math.max(
+        1,
+        hubIncomeMinor,
+        rawNodes.reduce((m, n) => Math.max(m, n.amount_minor), 0),
+      );
       const idToIndex = new Map<string, number>();
       const nodes: SankeyNodeDatum[] = rawNodes.map((n, idx) => {
         idToIndex.set(n.id, idx);
         const computedBps =
           n.pct_of_income_bps ??
-          (hubIncomeMinor > 0 ? Math.round((n.amount_minor / hubIncomeMinor) * 10000) : null);
+          (safeDenom > 0 ? Math.round((n.amount_minor / safeDenom) * 10000) : null);
         return {
           id: n.id,
           name: n.label,
@@ -798,6 +803,11 @@ function CashflowSankeyImpl({
         }
       }
 
+      const safeDenom = Math.max(
+        1,
+        hubIncomeMinor,
+        rawNodes.reduce((m, n) => Math.max(m, n.amount_minor), 0),
+      );
       const filteredRawNodes = zoomedNodeId
         ? rawNodes
         : rawNodes.filter((n) => n.level <= 2 || visibleChildIds.has(n.id));
@@ -806,7 +816,7 @@ function CashflowSankeyImpl({
         idToIndex.set(n.id, idx);
         const computedBps =
           n.pct_of_income_bps ??
-          (hubIncomeMinor > 0 ? Math.round((n.amount_minor / hubIncomeMinor) * 10000) : null);
+          (safeDenom > 0 ? Math.round((n.amount_minor / safeDenom) * 10000) : null);
         return {
           id: n.id,
           name: n.label,

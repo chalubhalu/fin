@@ -577,7 +577,22 @@ function FinRoot() {
         user={session.user}
       >
         <ErrorBoundary key={resolveWorkspaceRoute(route)} label={resolveWorkspaceRoute(route)}>
-          <Suspense fallback={<div className="min-h-[420px]" aria-busy="true" />}>
+          <Suspense
+            fallback={
+              <div
+                data-testid="workspace-loading-fallback"
+                className="min-h-[420px] flex items-center justify-center gap-2.5 text-xs font-medium"
+                aria-busy="true"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <span
+                  className="h-4 w-4 rounded-full border-2 border-current border-t-transparent animate-spin"
+                  aria-hidden="true"
+                />
+                <span>Loading workspace…</span>
+              </div>
+            }
+          >
             {route === 'overview' && <OverviewPage onNavigate={navigate} />}
             {route === 'accounts' && (
               <AccountsPage

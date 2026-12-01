@@ -7,8 +7,8 @@ import { SegmentedControl } from './SegmentedControl';
 
 const NUMERIC_CELL_RE = /^[+-]?\$?[\d,]+(?:\.\d+)?%?$/;
 
-/** Parse RFC-4180 CSV text into rows of cells, handling quoted commas, escaped quotes, and CRLF/LF. */
-export function parseCsvRows(raw: string): string[][] {
+/** Parse RFC-4180 CSV/TSV text into rows of cells, handling BOM, quoted delimiters, escaped quotes, and CRLF/LF. */
+export function parseCsvRows(raw: string, delimiter = ','): string[][] {
   const input = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
   const rows: string[][] = [];
   let row: string[] = [];
@@ -33,7 +33,7 @@ export function parseCsvRows(raw: string): string[][] {
 
     if (ch === '"') {
       inQuotes = true;
-    } else if (ch === ',') {
+    } else if (ch === delimiter) {
       row.push(cell);
       cell = '';
     } else if (ch === '\r' || ch === '\n') {
@@ -86,10 +86,23 @@ export function DocumentPreviewModal({
   });
 
   const doc = query.data;
-  const ext = doc?.file_ext.toLowerCase() ?? '';
+  const rawExt = (doc?.file_ext ?? '').trim().toLowerCase();
+  const ext = rawExt && !rawExt.startsWith('.') ? `.${rawExt}` : rawExt;
   const mime = (doc?.mime_type ?? '').toLowerCase();
   const isPdf = ext === '.pdf' || mime === 'application/pdf';
-  const isCsv = ext === '.csv' || mime.includes('text/csv');
+  const isImage =
+    ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp'].includes(ext) ||
+    mime.startsWith('image/');
+  const isBinaryOffice =
+    ['.xlsx', '.xls', '.docx', '.pptx', '.zip', '.heic'].includes(ext) ||
+    mime.startsWith('application/vnd.openxmlformats') ||
+    mime === 'application/msword' ||
+    mime === 'application/vnd.ms-excel' ||
+    mime === 'application/zip';
+  const isTsv = ext === '.tsv' || mime.includes('tab-separated-values');
+  const isCsv = ext === '.csv' || mime.includes('text/csv') || isTsv;
+  const isJson = ext === '.json' || mime === 'application/json' || mime.endsWith('+json');
+  const isHtml = ext === '.html' || ext === '.htm' || mime.includes('text/html');
   const contentUrl = documentId ? `/api/v1/documents/${documentId}/content` : '';
 
   const textContentQuery = useQuery({
@@ -101,7 +114,7 @@ export function DocumentPreviewModal({
       }
       return res.text();
     },
-    enabled: !!documentId && !!doc?.has_raw_file && !isPdf,
+    enabled: !!documentId && !!doc?.has_raw_file && !isPdf && !isImage && !isBinaryOffice,
   });
 
   const fallbackChunksText = useMemo(() => {
@@ -114,9 +127,17 @@ export function DocumentPreviewModal({
   }, [doc]);
 
   const resolvedText = doc?.has_raw_file ? (textContentQuery.data ?? '') : fallbackChunksText;
+  const prettyJsonText = useMemo(() => {
+    if (!isJson || !resolvedText) return '';
+    try {
+      return JSON.stringify(JSON.parse(resolvedText), null, 2);
+    } catch {
+      return resolvedText;
+    }
+  }, [isJson, resolvedText]);
   const csvRows = useMemo(
-    () => (isCsv && resolvedText ? parseCsvRows(resolvedText) : []),
-    [isCsv, resolvedText],
+    () => (isCsv && resolvedText ? parseCsvRows(resolvedText, isTsv ? '\t' : ',') : []),
+    [isCsv, isTsv, resolvedText],
   );
   const csvHeaders = csvRows[0] ?? [];
   const csvBodyRows = csvRows.slice(1);
@@ -259,6 +280,45 @@ export function DocumentPreviewModal({
                       </pre>
                     </div>
                   )
+                ) : isImage ? (
+                  doc.has_raw_file ? (
+                    <div className="flex justify-center">
+                      <img
+                        src={contentUrl}
+                        alt={doc.title}
+                        data-testid="image-preview-img"
+                        className="max-h-[65vh] mx-auto rounded-xl object-contain border"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      />
+                    </div>
+                  ) : (
+                    <pre
+                      className="whitespace-pre-wrap rounded-xl border p-4 text-xs font-mono leading-relaxed"
+                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+                    >
+                      {fallbackChunksText || 'No image preview available.'}
+                    </pre>
+                  )
+                ) : isBinaryOffice ? (
+                  <div className="space-y-3">
+                    <div
+                      className="rounded-lg px-3 py-2 text-xs"
+                      style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
+                    >
+                      Showing extracted text preview — click Download for the original file.
+                    </div>
+                    <pre
+                      data-testid="binary-fallback-pre"
+                      className="whitespace-pre-wrap rounded-xl border p-4 text-xs font-mono leading-relaxed max-h-[60vh] overflow-auto"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-surface-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      {fallbackChunksText || 'No text extracted — click Download to open the original file.'}
+                    </pre>
+                  </div>
                 ) : doc.has_raw_file && textContentQuery.isLoading ? (
                   <div className="h-[360px] flex items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
                     Decrypting document content…
@@ -407,6 +467,27 @@ export function DocumentPreviewModal({
                       </div>
                     </div>
                   )
+                ) : isHtml ? (
+                  <iframe
+                    sandbox=""
+                    srcDoc={resolvedText}
+                    title={doc.title}
+                    data-testid="html-preview-iframe"
+                    className="w-full h-[65vh] rounded-xl border bg-white"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  />
+                ) : isJson ? (
+                  <pre
+                    className="whitespace-pre-wrap rounded-xl border p-4 text-xs font-mono leading-relaxed max-h-[60vh] overflow-auto"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-surface-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                    data-testid="json-preview-pre"
+                  >
+                    {prettyJsonText || 'No JSON content.'}
+                  </pre>
                 ) : (
                   <pre
                     className="whitespace-pre-wrap rounded-xl border p-4 text-xs font-mono leading-relaxed max-h-[60vh] overflow-auto"

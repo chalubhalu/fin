@@ -2,6 +2,15 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.3.1] - 2026-11-30
+
+### Fixed
+- **Performance Optimizations, Latency SLOs, Monthly Plan Cashflow % Fix, SQLite Lock & Stale-Chunk Fixes, and Non-PDF Preview Fix (`backend/app/services/analytics/cashflow_sankey.py`, `backend/app/services/market_data.py`, `backend/app/db/engine.py`, `backend/app/main.py`, `backend/app/services/projection_service.py`, `scripts/benchmark_fin.py`, `frontend/src/components/charts/CashflowSankey.tsx`, `frontend/src/components/ui/DocumentPreviewModal.tsx`, `frontend/src/App.tsx`)**:
+  - Fixed Monthly Plan Sankey `pct_of_income_bps` & `income_total_minor` using `sankey_total_inflow` (`inflow_total + tapped + employer_match_total`) and `safeDenom` in `CashflowSankey.tsx` so no node exceeds `100.0%`.
+  - Added 15s state-stamped `_CASHFLOW_SUMMARY_CACHE`, `_FORECAST_CACHE`, and `_MONTE_CARLO_CACHE`, non-blocking SWR intraday fetching (`default_intraday_fetcher` with `_INTRADAY_CACHE_LOCK` / `_INTRADAY_IN_FLIGHT`), non-market ticker filtering (`CUR:USD`, `MY529-PLAN`, multi-dot trust codes), `db.rollback()` before quote network I/O, `timeout=15.0` / `PRAGMA busy_timeout = 15000`, `no-cache, no-store, must-revalidate` on SPA HTML, and 18-view `LATENCY_SLOS_MS` (`--check-slos`) in `scripts/benchmark_fin.py`.
+  - Fixed `DocumentPreviewModal.tsx` for images (`<img>`), binary office/archives (`.xlsx`/`.docx`/`.zip` extracted-text fallback without raw ZIP bytes), CSV/TSV (BOM + tab), pretty-printed JSON, sandboxed HTML `<iframe sandbox="" srcDoc>`, and added a visible Suspense loading indicator in `App.tsx`.
+- **Tests (`backend/tests/test_v331_perf_slos_and_plan_pct.py`, `frontend/src/components/ui/__tests__/DocumentPreviewModal.test.tsx`, `frontend/src/features/cashflow/__tests__/CashflowPage.test.tsx`)**: Added backend SLO/SWR/Plan-% tests and Vitest non-PDF preview & Monthly Plan fallback tests.
+
 ## [3.3.0] - 2026-11-30
 
 ### Changed

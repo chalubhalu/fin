@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { CashflowPage } from '../CashflowPage';
+import { CashflowSankey } from '../../../components/charts/CashflowSankey';
 import { useUiStore } from '../../../stores/ui-store';
 
 describe('v3.0.1 CashflowPage Category Bars Dark Mode Visibility', () => {
@@ -146,6 +147,83 @@ describe('v3.0.1 CashflowPage Category Bars Dark Mode Visibility', () => {
         useUiStore.setState({ privacyMode: true });
       });
       expect(row0).not.toHaveTextContent('$6,000');
+    } finally {
+      qc.clear();
+    }
+  });
+
+  it('v3.3.1: caps Monthly Plan CashflowSankey fallback percentages at <= 100% when hub exceeds income_minor', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const { container } = render(
+        <QueryClientProvider client={qc}>
+          <CashflowSankey
+            scope="household"
+            includeTransfers={false}
+            onNavigate={vi.fn()}
+            summary={{
+              month: 'plan',
+              data_source: 'plan',
+              income_minor: 1_500_000,
+              income_total_minor: 1_500_000,
+              expense_minor: -2_000_000,
+              net_cashflow_minor: -500_000,
+              savings_rate_bps: 0,
+              by_category: [],
+              sankey_nodes: [
+                {
+                  id: 'in-salary',
+                  label: 'Salary',
+                  level: 0,
+                  kind: 'income',
+                  amount_minor: 1_500_000,
+                  color: '#10B981',
+                },
+                {
+                  id: 'in-savings-tap',
+                  label: 'Savings Draw',
+                  level: 0,
+                  kind: 'income',
+                  amount_minor: 1_000_000,
+                  color: '#3B82F6',
+                },
+                {
+                  id: 'hub',
+                  label: 'Total Plan Pool',
+                  level: 1,
+                  kind: 'hub',
+                  amount_minor: 2_500_000,
+                  color: '#6366F1',
+                },
+                {
+                  id: 'out-housing',
+                  label: 'Housing',
+                  level: 2,
+                  kind: 'expense',
+                  amount_minor: 2_500_000,
+                  color: '#F59E0B',
+                },
+              ],
+              sankey_links: [
+                { source: 'in-salary', target: 'hub', amount_minor: 1_500_000 },
+                { source: 'in-savings-tap', target: 'hub', amount_minor: 1_000_000 },
+                { source: 'hub', target: 'out-housing', amount_minor: 2_500_000 },
+              ],
+            }}
+          />
+        </QueryClientProvider>,
+      );
+
+      const text = container.textContent ?? '';
+      const pctMatches = [...text.matchAll(/(\d+(?:\.\d+)?)%/g)].map((m) => Number(m[1]));
+      expect(pctMatches.length).toBeGreaterThan(0);
+      for (const pct of pctMatches) {
+        expect(pct).toBeLessThanOrEqual(100);
+      }
+      expect(text).toContain('100.0%');
+      expect(text).toContain('60.0%');
+      expect(text).toContain('40.0%');
+      expect(text).not.toContain('166.7%');
     } finally {
       qc.clear();
     }

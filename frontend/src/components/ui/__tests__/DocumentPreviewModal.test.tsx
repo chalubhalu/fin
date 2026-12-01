@@ -1,0 +1,220 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { DocumentPreviewModal } from '../DocumentPreviewModal';
+
+function makePreviewDoc(overrides: Record<string, unknown>) {
+  return {
+    id: 'doc-1',
+    title: 'Sample Document',
+    category: 'other',
+    document_date: '2026-11-30',
+    version_number: 1,
+    filename: 'sample.txt',
+    file_ext: '.txt',
+    byte_size: 1024,
+    visibility: 'household',
+    has_raw_file: true,
+    mime_type: 'text/plain',
+    structured_summary: null,
+    notes: [],
+    chunks: [],
+    ...overrides,
+  };
+}
+
+describe('v3.3.1 DocumentPreviewModal non-PDF document preview', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('renders image preview directly via <img> without fetching text content', async () => {
+    const contentTextFetches: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/preview')) {
+        return new Response(
+          JSON.stringify(
+            makePreviewDoc({
+              id: 'doc-img',
+              title: 'Costco Receipt Photo',
+              filename: 'receipt.png',
+              file_ext: '.png',
+              mime_type: 'image/png',
+            }),
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/content')) {
+        contentTextFetches.push(url);
+      }
+      return new Response('', { status: 200 });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <DocumentPreviewModal documentId="doc-img" onClose={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      const img = (await screen.findByTestId('image-preview-img')) as HTMLImageElement;
+      expect(img.getAttribute('src')).toBe('/api/v1/documents/doc-img/content');
+      expect(img.getAttribute('alt')).toBe('Costco Receipt Photo');
+      expect(contentTextFetches).toHaveLength(0);
+    } finally {
+      qc.clear();
+    }
+  });
+
+  it('shows extracted text banner for binary Office (.xlsx) without fetching raw ZIP bytes', async () => {
+    const contentTextFetches: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/preview')) {
+        return new Response(
+          JSON.stringify(
+            makePreviewDoc({
+              id: 'doc-xlsx',
+              title: '2026 Budget Workbook',
+              filename: 'budget.xlsx',
+              file_ext: '.xlsx',
+              mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              chunks: [
+                {
+                  chunk_index: 0,
+                  source_type: 'document_text',
+                  section_label: 'Sheet 1',
+                  content: 'Category\tMonthly\nGroceries\t1200',
+                },
+              ],
+            }),
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/content')) {
+        contentTextFetches.push(url);
+        return new Response('PK\x03\x04BINARY', { status: 200 });
+      }
+      return new Response('', { status: 200 });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <DocumentPreviewModal documentId="doc-xlsx" onClose={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      const pre = await screen.findByTestId('binary-fallback-pre');
+      expect(screen.getByText(/Showing extracted text preview/i)).toBeInTheDocument();
+      expect(pre).toHaveTextContent('Groceries');
+      expect(pre.textContent).not.toContain('PK');
+      expect(contentTextFetches).toHaveLength(0);
+    } finally {
+      qc.clear();
+    }
+  });
+
+  it('pretty-prints JSON, parses UTF-8 BOM TSV as a table, and sandboxes HTML iframes', async () => {
+    let activeMode: 'json' | 'tsv' | 'html' = 'json';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/preview')) {
+        if (activeMode === 'json') {
+          return new Response(
+            JSON.stringify(
+              makePreviewDoc({
+                id: 'doc-json',
+                title: 'Portfolio Export',
+                filename: 'portfolio.json',
+                file_ext: '.json',
+                mime_type: 'application/json',
+              }),
+            ),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (activeMode === 'tsv') {
+          return new Response(
+            JSON.stringify(
+              makePreviewDoc({
+                id: 'doc-tsv',
+                title: 'Holdings TSV',
+                filename: 'holdings.tsv',
+                file_ext: '.tsv',
+                mime_type: 'text/tab-separated-values',
+              }),
+            ),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify(
+            makePreviewDoc({
+              id: 'doc-html',
+              title: 'Statement HTML',
+              filename: 'statement.html',
+              file_ext: '.html',
+              mime_type: 'text/html',
+            }),
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/content')) {
+        if (activeMode === 'json') {
+          return new Response('{"account":"Checking","balance":1250}', { status: 200 });
+        }
+        if (activeMode === 'tsv') {
+          return new Response('\uFEFFSymbol\tShares\nVTI\t120\nVXUS\t85', { status: 200 });
+        }
+        return new Response('<h1>Synthetic Statement</h1>', { status: 200 });
+      }
+      return new Response('', { status: 200 });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const { rerender } = render(
+        <QueryClientProvider client={qc}>
+          <DocumentPreviewModal documentId="doc-json" onClose={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      const jsonPre = await screen.findByTestId('json-preview-pre');
+      await waitFor(() => {
+        expect(jsonPre.textContent).toContain('"account": "Checking"');
+      });
+
+      activeMode = 'tsv';
+      rerender(
+        <QueryClientProvider client={qc}>
+          <DocumentPreviewModal documentId="doc-tsv" onClose={vi.fn()} />
+        </QueryClientProvider>,
+      );
+      const tsvTable = await screen.findByTestId('csv-preview-table');
+      expect(tsvTable).toHaveTextContent('Symbol');
+      expect(tsvTable).toHaveTextContent('VTI');
+      expect(tsvTable).toHaveTextContent('120');
+
+      activeMode = 'html';
+      rerender(
+        <QueryClientProvider client={qc}>
+          <DocumentPreviewModal documentId="doc-html" onClose={vi.fn()} />
+        </QueryClientProvider>,
+      );
+      const htmlFrame = (await screen.findByTestId('html-preview-iframe')) as HTMLIFrameElement;
+      expect(htmlFrame.getAttribute('sandbox')).toBe('');
+      await waitFor(() => {
+        expect(htmlFrame.getAttribute('srcdoc')).toContain('Synthetic Statement');
+      });
+    } finally {
+      qc.clear();
+    }
+  });
+});
