@@ -7,10 +7,13 @@
 **Sure's UX. Beancount's Math. Zero Cloud. Built-In Tax & Quant Engine.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-0F766E.svg)](https://chalubhalu.github.io/fin/)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](https://www.python.org/)
 [![React 19 + TypeScript](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TS-61DAFB.svg)](frontend/package.json)
 [![Storage: SQLCipher AES-256](https://img.shields.io/badge/Vault-SQLCipher%20AES--256-0F766E.svg)](SECURITY.md)
 [![Telemetry: Zero](https://img.shields.io/badge/Cloud%20Telemetry-Zero-16A34A.svg)](SECURITY.md)
+
+> **Try it live (zero download):** [**Launch the interactive GitHub Pages Demo →**](https://chalubhalu.github.io/fin/) *(100% synthetic household data running in your browser)*
 
 Fin is a privacy-first, mathematically audited personal and household wealth command center—combining **Sure/Monarch-grade UX** (customizable drag-and-drop dashboard, exact penny split transactions, bulk edit & tags, visual `IF/THEN` rules, encrypted receipts, local Naive Bayes auto-categorizer, and loan amortization simulator) with **Beancount-grade exact integer-cent math** inside a single **AES-256 SQLCipher encrypted vault** unlocked with **Argon2id** key envelopes.
 
