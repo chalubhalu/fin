@@ -98,7 +98,13 @@ Fin encrypts its SQLite database with **SQLCipher AES-256**, so standard offline
 New to the codebase? These self-contained areas are great starting points:
 
 - **Institution Statement Parsers (`parser` / `good first issue`):** Add CSV, OFX/QFX, XLSX, or PDF presets in `backend/app/services/statement_scanner.py` or `import_service.py` with 100% synthetic golden fixtures under `tests/parsers/`. Use our [Institution Parser Request](.github/ISSUE_TEMPLATE/institution_parser.yml) template to propose one.
-- **Annual Tax Tables & State Refinements:** Add new federal IRS tax year JSON files under `backend/app/data/tax_tables/<year>.json` (following `2025.json` / `2026.json` with minor-unit integer thresholds and official IRS Rev. Proc. citations) or refine state brackets/deductions in `backend/app/services/tax_tables.py` with unit tests.
+- **Annual Tax Tables & State Refinements (Formal Source of Truth):**
+  - Federal brackets and standard deductions are sourced cleanly from [`PolicyEngine/policyengine-us`](https://github.com/PolicyEngine/policyengine-us) (`gov/irs/income/bracket.yaml` & `gov/irs/deductions/standard/amount.yaml`), which cross-references official **IRS Revenue Procedures** (`rp-24-40.pdf`, `rp-25-32.pdf`, `rp-26-35.pdf`).
+  - Run `cd backend && uv run python ../scripts/sync_tax_tables.py --years 2025 2026 2027` to regenerate or verify `backend/app/data/tax_tables/<year>.json`, or `--check` in CI.
+  - [`.github/workflows/sync-tax-tables.yml`](.github/workflows/sync-tax-tables.yml) automatically checks every **November 1** (and via manual `workflow_dispatch`) and opens a PR for reviewer sign-off against the published IRS Revenue Procedure PDFs.
+- **Optional Official Market Data APIs (`FIN_FINNHUB_API_KEY` / `FIN_TIINGO_API_KEY`):**
+  - Out of the box, Fin uses `yfinance` (guarded by a 3-failure / `600s` circuit breaker) → **Stooq CSV** → **CoinGecko** with zero keys.
+  - For higher availability and official REST endpoints without Yahoo scraping fragility, set optional free-tier keys (`FIN_FINNHUB_API_KEY` for `60 req/min` real-time US stock/ETF quotes via `finnhub.io`; `FIN_TIINGO_API_KEY` for `50 req/hr` batched IEX quotes & 30+ yr weekly history via `api.tiingo.com`), or override `FIN_QUOTE_PROVIDER` (`auto` | `finnhub` | `tiingo` | `stooq` | `offline`). Both hosts remain blocked when **Strict Offline Mode** is toggled on.
 - **Offline Merchant Badges:** Add curated offline merchant monogram/color rules to `frontend/src/components/ui/MerchantBadge.tsx` (zero external network calls).
 - **Mobile & PWA Polish:** Improve `360×800` / `390×844` responsive layouts, keyboard navigation, and dark-mode contrast across `frontend/src/features/`.
 - **Cross-Surface Accounting Invariants:** Add new invariant assertions under `tests/invariants/` verifying zero drift between Net Worth, Portfolio, Cashflow, and Ledger Network.

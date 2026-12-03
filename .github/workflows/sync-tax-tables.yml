@@ -1,0 +1,61 @@
+name: Sync Annual IRS Tax Tables
+
+on:
+  schedule:
+    # Runs annually on November 1 (shortly after October IRS Rev. Proc. inflation release)
+    - cron: "0 12 1 11 *"
+  workflow_dispatch:
+    inputs:
+      years:
+        description: "Space-separated tax years to sync (default: 2025 2026 2027)"
+        required: false
+        default: "2025 2026 2027"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-tax-tables:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Set up Python 3.12 & sync backend dependencies
+        working-directory: backend
+        run: |
+          uv python install 3.12
+          uv sync --frozen
+
+      - name: Sync IRS tax tables from PolicyEngine/policyengine-us
+        working-directory: backend
+        run: |
+          YEARS="${{ github.event.inputs.years || '2025 2026 2027' }}"
+          uv run python ../scripts/sync_tax_tables.py --years $YEARS
+
+      - name: Verify backend tax tests pass against synced JSON
+        working-directory: backend
+        run: uv run pytest -q tests/test_v350_multistate_tax_and_llm.py tests/test_v380_hardening.py tests/test_v07_demographics_tax_and_growth.py
+
+      - name: Create Pull Request if tax tables changed
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          commit-message: "chore(tax): sync IRS federal tax tables from PolicyEngine/policyengine-us"
+          branch: chore/sync-irs-tax-tables
+          delete-branch: true
+          title: "chore(tax): sync IRS federal tax tables from PolicyEngine/policyengine-us"
+          body: |
+            Automated annual sync from [`PolicyEngine/policyengine-us`](https://github.com/PolicyEngine/policyengine-us) IRS parameters (`bracket.yaml` + `deductions/standard/amount.yaml`).
+
+            ### Reviewer Verification Checklist
+            - [ ] Cross-check `standard_deduction_minor`, marginal `brackets`, and `source_url` against the published IRS Revenue Procedure PDF.
+            - [ ] Verify `hsa_limits_minor` against the corresponding IRS HSA Revenue Procedure (e.g. Rev. Proc. 2026-24 for 2027).
+            - [ ] Confirm `backend/tests/test_v380_hardening.py` and `test_v350_multistate_tax_and_llm.py` pass cleanly.

@@ -33,7 +33,7 @@ _INTRADAY_IN_FLIGHT: set[tuple[str, ...]] = set()
 _NON_MARKET_TICKERS = {"MY529-PLAN"}
 _KNOWN_INDEX_TICKERS = {"^GSPC", "^DJI", "^IXIC", "^RUT", "^VIX"}
 
-_VALID_QUOTE_PROVIDERS = {"auto", "stooq", "offline"}
+_VALID_QUOTE_PROVIDERS = {"auto", "finnhub", "tiingo", "stooq", "offline"}
 
 
 class _YfinanceCircuitBreaker:
@@ -82,9 +82,19 @@ _YFINANCE_BREAKER = _YfinanceCircuitBreaker()
 
 
 def get_configured_quote_provider() -> str:
-    """Return configured quote provider mode: 'auto', 'stooq', or 'offline'."""
+    """Return configured quote provider mode: 'auto', 'finnhub', 'tiingo', 'stooq', or 'offline'."""
     raw = os.environ.get("FIN_QUOTE_PROVIDER", "auto").strip().lower()
     return raw if raw in _VALID_QUOTE_PROVIDERS else "auto"
+
+
+def _get_finnhub_api_key() -> str | None:
+    val = os.environ.get("FIN_FINNHUB_API_KEY", "").strip()
+    return val or None
+
+
+def _get_tiingo_api_key() -> str | None:
+    val = os.environ.get("FIN_TIINGO_API_KEY", "").strip()
+    return val or None
 
 
 def _is_market_ticker(sym: str) -> bool:
@@ -288,8 +298,196 @@ def _fetch_stooq_history(
     return out
 
 
+def _fetch_finnhub_quotes(
+    symbols: list[str],
+    api_key: str,
+    http_get: Callable[[str, dict[str, str]], httpx.Response] | None = None,
+) -> dict[str, tuple[str, str, str | None]]:
+    """Fetch real-time US equity/ETF quotes from Finnhub REST API (`X-Finnhub-Token` header)."""
+    if not api_key:
+        return {}
+    results: dict[str, tuple[str, str, str | None]] = {}
+    headers = {"X-Finnhub-Token": api_key}
+    for sym in symbols:
+        if _normalize_crypto_base(sym) is not None or sym.strip().upper().startswith("^"):
+            continue
+        clean = sym.strip().upper()
+        if not clean:
+            continue
+        url = f"https://finnhub.io/api/v1/quote?symbol={clean}"
+        allowed, _reason = egress_monitor.check_outbound(url, provider="finnhub", method="GET")
+        if not allowed:
+            break
+        try:
+            if http_get is not None:
+                resp = http_get(url, headers)
+            else:
+                with httpx.Client(timeout=8.0, follow_redirects=False) as client:
+                    resp = client.get(url, headers=headers)
+            egress_monitor.record_allowed(
+                url,
+                provider="finnhub",
+                method="GET",
+                status_code=resp.status_code,
+                bytes_received=len(resp.content or b""),
+            )
+            if resp.status_code != 200:
+                continue
+            payload = resp.json()
+            if not isinstance(payload, dict):
+                continue
+            c_raw = payload.get("c")
+            if c_raw is None or Decimal(str(c_raw)) <= 0:
+                continue
+            px = Decimal(str(c_raw)).quantize(Decimal("0.0001"))
+            prev_dec: str | None = None
+            pc_raw = payload.get("pc")
+            if pc_raw is not None:
+                try:
+                    pc_val = Decimal(str(pc_raw)).quantize(Decimal("0.0001"))
+                    if pc_val > 0:
+                        prev_dec = str(pc_val)
+                except Exception:
+                    prev_dec = None
+            results[sym] = (str(px), "finnhub", prev_dec)
+        except Exception:
+            continue
+    return results
+
+
+def _fetch_tiingo_quotes(
+    symbols: list[str],
+    api_key: str,
+    http_get: Callable[[str, dict[str, str]], httpx.Response] | None = None,
+) -> dict[str, tuple[str, str, str | None]]:
+    """Fetch batched IEX/EOD stock & ETF quotes from Tiingo REST API (`Authorization: Token` header)."""
+    if not api_key:
+        return {}
+    equity_syms = [
+        s for s in symbols if _normalize_crypto_base(s) is None and not s.strip().upper().startswith("^")
+    ]
+    if not equity_syms:
+        return {}
+    clean_map = {s.strip().upper(): s for s in equity_syms if s.strip()}
+    if not clean_map:
+        return {}
+    tickers_param = ",".join(sorted(clean_map.keys()))
+    url = f"https://api.tiingo.com/iex/?tickers={tickers_param}"
+    allowed, _reason = egress_monitor.check_outbound(url, provider="tiingo", method="GET")
+    if not allowed:
+        return {}
+    headers = {"Authorization": f"Token {api_key}"}
+    results: dict[str, tuple[str, str, str | None]] = {}
+    try:
+        if http_get is not None:
+            resp = http_get(url, headers)
+        else:
+            with httpx.Client(timeout=8.0, follow_redirects=False) as client:
+                resp = client.get(url, headers=headers)
+        egress_monitor.record_allowed(
+            url,
+            provider="tiingo",
+            method="GET",
+            status_code=resp.status_code,
+            bytes_received=len(resp.content or b""),
+        )
+        if resp.status_code != 200:
+            return {}
+        data = resp.json()
+        if not isinstance(data, list):
+            return {}
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            ticker = str(item.get("ticker") or "").strip().upper()
+            orig_sym = clean_map.get(ticker)
+            if not orig_sym:
+                continue
+            raw_last = item.get("tngoLast") or item.get("last")
+            if raw_last is None or Decimal(str(raw_last)) <= 0:
+                continue
+            px = Decimal(str(raw_last)).quantize(Decimal("0.0001"))
+            prev_dec: str | None = None
+            raw_prev = item.get("prevClose")
+            if raw_prev is not None:
+                try:
+                    pc_val = Decimal(str(raw_prev)).quantize(Decimal("0.0001"))
+                    if pc_val > 0:
+                        prev_dec = str(pc_val)
+                except Exception:
+                    prev_dec = None
+            results[orig_sym] = (str(px), "tiingo", prev_dec)
+    except Exception:
+        return {}
+    return results
+
+
+def _fetch_tiingo_history(
+    symbols: list[str],
+    start_date: date,
+    end_date: date,
+    api_key: str,
+    http_get: Callable[[str, dict[str, str]], httpx.Response] | None = None,
+) -> dict[str, dict[date, Decimal]]:
+    """Fetch weekly adjusted/closing historical prices from Tiingo Daily API."""
+    if not api_key:
+        return {}
+    out: dict[str, dict[date, Decimal]] = {}
+    headers = {"Authorization": f"Token {api_key}"}
+    s_iso = start_date.isoformat()
+    e_iso = end_date.isoformat()
+    for sym in symbols:
+        if _normalize_crypto_base(sym) is not None or sym.strip().upper().startswith("^"):
+            continue
+        clean = sym.strip().upper()
+        if not clean:
+            continue
+        url = f"https://api.tiingo.com/tiingo/daily/{clean}/prices?startDate={s_iso}&endDate={e_iso}&resampleFreq=weekly"
+        allowed, _reason = egress_monitor.check_outbound(url, provider="tiingo", method="GET")
+        if not allowed:
+            break
+        try:
+            if http_get is not None:
+                resp = http_get(url, headers)
+            else:
+                with httpx.Client(timeout=8.0, follow_redirects=False) as client:
+                    resp = client.get(url, headers=headers)
+            egress_monitor.record_allowed(
+                url,
+                provider="tiingo",
+                method="GET",
+                status_code=resp.status_code,
+                bytes_received=len(resp.content or b""),
+            )
+            if resp.status_code != 200:
+                continue
+            rows = resp.json()
+            if not isinstance(rows, list):
+                continue
+            sym_map: dict[date, Decimal] = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                dt_raw = str(row.get("date") or "")[:10]
+                px_raw = row.get("adjClose") if row.get("adjClose") is not None else row.get("close")
+                if not dt_raw or px_raw is None:
+                    continue
+                try:
+                    dt = date.fromisoformat(dt_raw)
+                    px = Decimal(str(px_raw)).quantize(Decimal("0.0001"))
+                    if px > 0:
+                        sym_map[dt] = px
+                except Exception:
+                    continue
+            if sym_map:
+                out[sym] = sym_map
+        except Exception:
+            continue
+    return out
+
+
 def default_quote_fetcher(symbols: list[str]) -> dict[str, tuple[str, str, str | None]]:
-    """Fetch latest quotes via FIN_QUOTE_PROVIDER chain (yfinance w/ circuit breaker -> Stooq -> CoinGecko)."""
+    """Fetch latest quotes via FIN_QUOTE_PROVIDER chain (Finnhub -> Tiingo -> yfinance w/ breaker -> Stooq -> CoinGecko)."""
     clean_symbols = [s for s in symbols if _is_market_ticker(s)]
     if not clean_symbols:
         return {}
@@ -298,15 +496,27 @@ def default_quote_fetcher(symbols: list[str]) -> dict[str, tuple[str, str, str |
         return {}
 
     results: dict[str, tuple[str, str, str | None]] = {}
-    if mode == "auto" and _YFINANCE_BREAKER.allow():
+    fh_key = _get_finnhub_api_key()
+    ti_key = _get_tiingo_api_key()
+
+    if mode in ("auto", "finnhub") and fh_key:
+        results.update(_fetch_finnhub_quotes(clean_symbols, fh_key))
+
+    missing = [s for s in clean_symbols if s not in results]
+    if missing and mode in ("auto", "tiingo") and ti_key:
+        results.update(_fetch_tiingo_quotes(missing, ti_key))
+
+    missing = [s for s in clean_symbols if s not in results]
+    if missing and mode == "auto" and _YFINANCE_BREAKER.allow():
         allowed, _reason = egress_monitor.check_outbound("https://query1.finance.yahoo.com", provider="yfinance", method="GET")
         if not allowed:
             return {}
         try:
             import yfinance as yf  # type: ignore[import-untyped]
 
-            tickers = yf.Tickers(" ".join(clean_symbols))
-            for sym in clean_symbols:
+            tickers = yf.Tickers(" ".join(missing))
+            yf_found = 0
+            for sym in missing:
                 try:
                     t = tickers.tickers.get(sym)
                     if t is None:
@@ -321,9 +531,10 @@ def default_quote_fetcher(symbols: list[str]) -> dict[str, tuple[str, str, str |
                     )
                     if last_price is not None and float(last_price) > 0:
                         results[sym] = (str(Decimal(str(last_price)).quantize(Decimal("0.0001"))), "yfinance", prev_dec)
+                        yf_found += 1
                 except Exception:
                     continue
-            if results:
+            if yf_found > 0:
                 _YFINANCE_BREAKER.record_success()
                 egress_monitor.record_allowed("https://query1.finance.yahoo.com", provider="yfinance", method="GET", status_code=200)
             else:
@@ -332,7 +543,7 @@ def default_quote_fetcher(symbols: list[str]) -> dict[str, tuple[str, str, str |
             _YFINANCE_BREAKER.record_failure()
 
     missing = [s for s in clean_symbols if s not in results]
-    if missing:
+    if missing and mode in ("auto", "stooq"):
         results.update(_fetch_stooq_quotes(missing))
     missing = [s for s in clean_symbols if s not in results]
     if missing:
@@ -434,14 +645,19 @@ def refresh_portfolio_quotes(
 
 
 def default_history_fetcher(symbols: list[str], start_date: date, end_date: date) -> dict[str, dict[date, Decimal]]:
-    """Fetch weekly historical closing prices via yfinance (with circuit breaker) + Stooq fallback."""
+    """Fetch weekly historical closing prices via Tiingo -> yfinance (with circuit breaker) -> Stooq fallback."""
     if not symbols:
         return {}
     mode = get_configured_quote_provider()
     if mode == "offline":
         return {}
     out: dict[str, dict[date, Decimal]] = {}
-    if mode == "auto" and _YFINANCE_BREAKER.allow():
+    ti_key = _get_tiingo_api_key()
+    if mode in ("auto", "tiingo") and ti_key:
+        out.update(_fetch_tiingo_history(symbols, start_date, end_date, ti_key))
+
+    missing = [s for s in symbols if s not in out]
+    if missing and mode == "auto" and _YFINANCE_BREAKER.allow():
         allowed, _reason = egress_monitor.check_outbound("https://query1.finance.yahoo.com", provider="yfinance", method="GET")
         if not allowed:
             return {}
@@ -449,17 +665,18 @@ def default_history_fetcher(symbols: list[str], start_date: date, end_date: date
             import yfinance as yf  # type: ignore[import-untyped]
 
             df = yf.download(
-                tickers=symbols,
+                tickers=missing,
                 start=start_date.isoformat(),
                 end=(end_date + timedelta(days=1)).isoformat(),
                 interval="1wk",
                 progress=False,
                 group_by="ticker",
             )
+            yf_found = 0
             if df is not None and not df.empty:
-                for sym in symbols:
+                for sym in missing:
                     series = None
-                    if len(symbols) == 1 and "Close" in df:
+                    if len(missing) == 1 and "Close" in df:
                         series = df["Close"]
                     elif sym in df and "Close" in df[sym]:
                         series = df[sym]["Close"]
@@ -476,7 +693,8 @@ def default_history_fetcher(symbols: list[str], start_date: date, end_date: date
                             continue
                     if sym_map:
                         out[sym] = sym_map
-            if out:
+                        yf_found += 1
+            if yf_found > 0:
                 _YFINANCE_BREAKER.record_success()
             else:
                 _YFINANCE_BREAKER.record_failure()
@@ -484,7 +702,7 @@ def default_history_fetcher(symbols: list[str], start_date: date, end_date: date
             _YFINANCE_BREAKER.record_failure()
 
     missing = [s for s in symbols if s not in out]
-    if missing:
+    if missing and mode in ("auto", "stooq"):
         out.update(_fetch_stooq_history(missing, start_date, end_date))
     return out
 

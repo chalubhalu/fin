@@ -25,7 +25,9 @@ class Settings(BaseSettings):
     cf_access_team_domain: str | None = None
     cf_access_aud: str | None = None
     trusted_proxy_cidrs: str = ""
-    quote_provider: str = "auto"  # auto | stooq | offline
+    quote_provider: str = "auto"  # auto | finnhub | tiingo | stooq | offline
+    finnhub_api_key: str | None = None
+    tiingo_api_key: str | None = None
 
     host: str = "127.0.0.1"
     port: int = 8420

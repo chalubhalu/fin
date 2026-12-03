@@ -166,7 +166,7 @@ Fin/
 │       ├── main.py                       # FastAPI app, security headers, CSP, SPA serving
 │       ├── config.py                     # Settings & fail-closed remote perimeter checks
 │       ├── db/                           # SQLCipher AES-256 engine, models/ package, migrate.py, legacy_backfills.py, scoped queries
-│       ├── data/tax_tables/              # Year-versioned IRS federal tables (2025.json, 2026.json)
+│       ├── data/tax_tables/              # Year-versioned IRS tables synced from PolicyEngine/policyengine-us (2025–2027)
 │       ├── routers/                      # Versioned /api/v1/* endpoints
 │       └── services/
 │           ├── analytics/                # Net worth, portfolio, quant/TLH, loan amortization & Cashflow Sankey
@@ -174,8 +174,8 @@ Fin/
 │           ├── ingestion/                # Modular router, extractors & postprocess (facade: document_pipeline.py)
 │           ├── plaid/                    # Modular Plaid accounts/txns & holdings/liabilities (facade: plaid_service.py)
 │           ├── planning/                 # Modular calendar, goals & estate strategies (facade: planning_service.py)
-│           ├── market_data.py            # Quote/history fallback (yfinance + circuit breaker -> Stooq -> CoinGecko; FIN_QUOTE_PROVIDER)
-│           ├── tax_tables.py & tax_service.py   # 50 states + DC + Non-US, 5 filing statuses, JSON IRS brackets & tax packet parser
+│           ├── market_data.py            # Finnhub / Tiingo / yfinance (breaker) / Stooq / CoinGecko (`FIN_QUOTE_PROVIDER`)
+│           ├── tax_tables.py & tax_service.py   # 50 states + DC + Non-US, 5 filing statuses, PolicyEngine-synced IRS brackets
 │           ├── llm_provider.py           # Loopback-only Local LLM manager (Ollama auto-discovery & pull / LM Studio / llama.cpp / MLX)
 │           ├── rag_search.py & rag_service.py   # Encrypted Document Vault, preview & offline BM25 RAG
 │           ├── projection_service.py     # Deterministic forecast + 500-path Monte Carlo
@@ -209,7 +209,7 @@ cd backend && uv run python ../scripts/benchmark_fin.py --json --check-slos
 make security-scan
 ```
 
-- See [`CONTRIBUTING.md`](CONTRIBUTING.md) for engineering standards, Alembic migration workflow, and synthetic test rules.
+- See [`CONTRIBUTING.md`](CONTRIBUTING.md) for engineering standards, optional **Finnhub / Tiingo** market quote keys (`FIN_FINNHUB_API_KEY`, `FIN_TIINGO_API_KEY`, `FIN_QUOTE_PROVIDER`), automated **PolicyEngine / IRS tax table sync**, Alembic workflow, and synthetic test rules.
 - See [`SECURITY.md`](SECURITY.md) for cryptographic architecture details (Argon2id + SQLCipher AES-256).
 
 </details>
