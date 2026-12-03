@@ -20,7 +20,7 @@ export function SegmentedControl<T extends string>({
     <div
       role="radiogroup"
       aria-label={ariaLabel}
-      className="inline-flex flex-wrap rounded-[10px] p-1 border gap-0.5"
+      className="inline-flex max-w-full flex-wrap rounded-[10px] p-1 border gap-0.5"
       style={{
         backgroundColor: 'var(--bg-surface-subtle)',
         borderColor: 'var(--border-subtle)',
@@ -35,7 +35,7 @@ export function SegmentedControl<T extends string>({
             role="radio"
             aria-checked={active}
             onClick={() => onChange(opt.value)}
-            className="px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer"
+            className="min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer"
             style={
               active
                 ? {
