@@ -197,6 +197,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for router_mod in (health, auth, household, system, tax, projections, advisor, budgets, cashflow, connectors, connections, plaid, accounts, net_worth, portfolio, quotes, transactions, rules, imports, statements, inbox, documents, planning, events, credit):
         app.include_router(router_mod.router)
 
+    @app.api_route(
+        "/api/{rest:path}",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        include_in_schema=False,
+    )
+    async def api_not_found(rest: str) -> JSONResponse:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "code": "NOT_FOUND",
+                    "message": "API endpoint not found. If you recently upgraded Fin, restart the backend server.",
+                }
+            },
+        )
+
     # Serve static Vite SPA from frontend/dist when built (SEC-07 same-origin mode)
     dist_dir: Path = cfg.frontend_dist_dir
     if dist_dir.is_dir():

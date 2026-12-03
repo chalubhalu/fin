@@ -246,13 +246,32 @@ export const LlmSettingsResponseSchema = z.object({
 export type LlmSettingsResponse = z.infer<typeof LlmSettingsResponseSchema>;
 
 export const LlmTestResponseSchema = z.object({
-  reachable: z.boolean(),
-  provider: z.string(),
-  base_url: z.string(),
-  model: z.string(),
+  reachable: z.boolean().default(false),
+  provider: z.string().default('ollama'),
+  base_url: z.string().default('http://127.0.0.1:11434'),
+  model: z.string().default('gemma3:4b'),
   installed_models: z.array(z.string()).default([]),
   model_available: z.boolean().default(false),
   error: z.string().nullable().optional(),
   install_hint: z.string().nullable().optional(),
 });
 export type LlmTestResponse = z.infer<typeof LlmTestResponseSchema>;
+
+export const LlmDiscoverResponseSchema = z.object({
+  reachable: z.boolean().default(false),
+  detected_provider: z.string().nullable().default(null),
+  detected_base_url: z.string().nullable().default(null),
+  ollama_cli_installed: z.boolean().default(false),
+  installed_models: z.array(z.string()).default([]),
+  recommended_models: z.array(LlmRecommendedModelSchema).default([]),
+});
+export type LlmDiscoverResponse = z.infer<typeof LlmDiscoverResponseSchema>;
+
+export const LlmPullStatusResponseSchema = z.object({
+  status: z.enum(['idle', 'pulling', 'completed', 'error']).or(z.string()).default('idle'),
+  model: z.string().nullable().default(null),
+  progress_pct: z.number().default(0),
+  detail: z.string().default(''),
+  error: z.string().nullable().default(null),
+});
+export type LlmPullStatusResponse = z.infer<typeof LlmPullStatusResponseSchema>;

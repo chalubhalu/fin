@@ -5,6 +5,8 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
+import shutil
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +30,18 @@ DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 DEFAULT_OPENAI_COMPAT_BASE_URL = "http://127.0.0.1:1234/v1"
 
 _LOOPBACK_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,80}$")
+
+
+def validate_model_name(raw_model: str | None) -> str:
+    clean = (raw_model or DEFAULT_LLM_MODEL).strip() or DEFAULT_LLM_MODEL
+    if not _MODEL_NAME_RE.match(clean):
+        raise ApiError(
+            "VALIDATION_ERROR",
+            "Invalid model identifier. Use only letters, numbers, and . _ : / - characters.",
+            status_code=422,
+        )
+    return clean
 
 
 def validate_loopback_base_url(raw_url: str, *, provider: str) -> str:
@@ -71,6 +85,13 @@ class LocalLlmManager:
         self._lock = threading.Lock()
         self._state_file: Path | None = None
         self._settings = LlmSettings()
+        self._pull_state: dict[str, Any] = {
+            "status": "idle",  # idle | pulling | completed | error
+            "model": None,
+            "progress_pct": 0,
+            "detail": "",
+            "error": None,
+        }
 
     def configure_storage(self, data_dir: Path) -> None:
         with self._lock:
@@ -152,7 +173,7 @@ class LocalLlmManager:
             raise ApiError("VALIDATION_ERROR", f"Unsupported LLM provider: {provider!r}", status_code=422)
         default_url = DEFAULT_OPENAI_COMPAT_BASE_URL if prov == "openai_compat" else DEFAULT_OLLAMA_BASE_URL
         clean_url = validate_loopback_base_url(base_url or default_url, provider=prov)
-        clean_model = (model or DEFAULT_LLM_MODEL).strip() or DEFAULT_LLM_MODEL
+        clean_model = validate_model_name(model)
         clean_timeout = max(2.0, min(60.0, float(timeout_seconds)))
 
         new_cfg = LlmSettings(
@@ -265,6 +286,139 @@ class LocalLlmManager:
                 "error": str(exc) or "Could not connect to loopback LLM server.",
                 "install_hint": f"ollama pull {clean_model}" if prov == "ollama" else f"Start local server on {clean_url}",
             }
+
+    def discover_local_runtimes(self) -> dict[str, Any]:
+        """Auto-detect local Ollama or LM Studio/OpenAI-compatible runtimes on loopback."""
+        ollama_cli = shutil.which("ollama") is not None
+        candidates: tuple[tuple[str, str], ...] = (
+            ("ollama", DEFAULT_OLLAMA_BASE_URL),
+            ("openai_compat", DEFAULT_OPENAI_COMPAT_BASE_URL),
+        )
+        for prov, base_url in candidates:
+            probe = self.test_connection(provider=prov, base_url=base_url, model=DEFAULT_LLM_MODEL)
+            if probe["reachable"]:
+                return {
+                    "reachable": True,
+                    "detected_provider": prov,
+                    "detected_base_url": base_url,
+                    "ollama_cli_installed": ollama_cli,
+                    "installed_models": probe["installed_models"],
+                    "recommended_models": list(RECOMMENDED_LOCAL_MODELS),
+                }
+        return {
+            "reachable": False,
+            "detected_provider": None,
+            "detected_base_url": None,
+            "ollama_cli_installed": ollama_cli,
+            "installed_models": [],
+            "recommended_models": list(RECOMMENDED_LOCAL_MODELS),
+        }
+
+    def get_pull_status(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._pull_state)
+
+    def _run_ollama_pull(self, endpoint: str, model: str) -> None:
+        try:
+            with httpx.Client(timeout=300.0, follow_redirects=False) as client:
+                with client.stream("POST", endpoint, json={"name": model, "stream": True}) as resp:
+                    egress_monitor.record_allowed(
+                        endpoint,
+                        provider="ollama",
+                        method="POST",
+                        status_code=resp.status_code,
+                        bytes_received=0,
+                    )
+                    if resp.status_code != 200:
+                        with self._lock:
+                            self._pull_state = {
+                                "status": "error",
+                                "model": model,
+                                "progress_pct": 0,
+                                "detail": "",
+                                "error": f"Ollama returned HTTP {resp.status_code} while pulling {model}.",
+                            }
+                        return
+                    for line in resp.iter_lines():
+                        if not line:
+                            continue
+                        try:
+                            evt = json.loads(line)
+                        except Exception:
+                            continue
+                        if evt.get("error"):
+                            with self._lock:
+                                self._pull_state = {
+                                    "status": "error",
+                                    "model": model,
+                                    "progress_pct": 0,
+                                    "detail": "",
+                                    "error": str(evt["error"]),
+                                }
+                            return
+                        status_txt = str(evt.get("status") or "downloading")
+                        total = int(evt.get("total") or 0)
+                        completed = int(evt.get("completed") or 0)
+                        pct = int(min(99, round((completed / total) * 100))) if total > 0 else 5
+                        if status_txt.lower() == "success":
+                            pct = 100
+                        with self._lock:
+                            self._pull_state = {
+                                "status": "completed" if pct == 100 else "pulling",
+                                "model": model,
+                                "progress_pct": pct,
+                                "detail": status_txt,
+                                "error": None,
+                            }
+            with self._lock:
+                if self._pull_state.get("status") == "pulling":
+                    self._pull_state = {
+                        "status": "completed",
+                        "model": model,
+                        "progress_pct": 100,
+                        "detail": "Ready",
+                        "error": None,
+                    }
+        except Exception as exc:
+            with self._lock:
+                self._pull_state = {
+                    "status": "error",
+                    "model": model,
+                    "progress_pct": 0,
+                    "detail": "",
+                    "error": str(exc) or "Could not download model from local Ollama server.",
+                }
+
+    def start_model_pull(self, *, model: str, base_url: str | None = None, background: bool = True) -> dict[str, Any]:
+        """Pull an Ollama model over loopback `/api/pull` with live progress tracking."""
+        clean_model = validate_model_name(model)
+        eff, _ = self._effective_settings()
+        clean_url = validate_loopback_base_url(
+            base_url or (eff.base_url if eff.provider == "ollama" else DEFAULT_OLLAMA_BASE_URL),
+            provider="ollama",
+        )
+        endpoint = f"{clean_url.rstrip('/')}/api/pull"
+        allowed, reason = egress_monitor.check_outbound(endpoint, provider="ollama", method="POST")
+        if not allowed:
+            raise ApiError("FORBIDDEN", f"Blocked by privacy gate: {reason}", status_code=403)
+
+        with self._lock:
+            if self._pull_state.get("status") == "pulling":
+                return dict(self._pull_state)
+            self._pull_state = {
+                "status": "pulling",
+                "model": clean_model,
+                "progress_pct": 0,
+                "detail": "Starting download…",
+                "error": None,
+            }
+
+        if background:
+            t = threading.Thread(target=self._run_ollama_pull, args=(endpoint, clean_model), daemon=True)
+            t.start()
+        else:
+            self._run_ollama_pull(endpoint, clean_model)
+        return self.get_pull_status()
 
     def generate_rag_answer(self, *, query: str, citations: list[dict[str, Any]]) -> str | None:
         """Synthesize a concise local RAG answer from excerpts when a local LLM is configured."""

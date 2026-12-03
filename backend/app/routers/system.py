@@ -50,6 +50,11 @@ class LlmTestRequest(BaseModel):
     model: str | None = None
 
 
+class LlmPullRequest(BaseModel):
+    model: str = DEFAULT_LLM_MODEL
+    base_url: str | None = None
+
+
 @router.get("/system/deployment-status")
 def get_deployment_status(
     request: Request,
@@ -221,3 +226,26 @@ def post_system_llm_test(
         base_url=req.base_url,
         model=req.model,
     )
+
+
+@router.get("/system/llm/discover")
+def get_system_llm_discover(
+    _ctx: ViewerContext = Depends(get_viewer_context),
+) -> dict:
+    return llm_manager.discover_local_runtimes()
+
+
+@router.post("/system/llm/pull", status_code=202)
+def post_system_llm_pull(
+    payload: LlmPullRequest | None = None,
+    _ctx: ViewerContext = Depends(get_viewer_context),
+) -> dict:
+    req = payload or LlmPullRequest()
+    return llm_manager.start_model_pull(model=req.model, base_url=req.base_url)
+
+
+@router.get("/system/llm/pull-status")
+def get_system_llm_pull_status(
+    _ctx: ViewerContext = Depends(get_viewer_context),
+) -> dict:
+    return llm_manager.get_pull_status()

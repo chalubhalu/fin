@@ -271,3 +271,67 @@ def test_local_llm_gemma3_default_ssrf_and_providers(tmp_path: Path, monkeypatch
             ans_offline = ask_documents(db, vctx, query="emergency reserve")
             assert ans_offline["answer"].startswith("Based on ")
             egress_monitor.set_strict_offline_mode(False)
+
+        # 4) Unknown /api/* PUT routes return 404 JSON (never 405 from SPA fallback)
+        missing_api = c.put("/api/v1/does-not-exist", headers={"X-CSRF-Token": csrf}, json={})
+        assert missing_api.status_code == 404
+        assert missing_api.json()["error"]["code"] == "NOT_FOUND"
+
+        # 5) Discover & 1-click Ollama pull endpoints + model identifier validation
+        bad_pull = c.post(
+            "/api/v1/system/llm/pull",
+            headers={"X-CSRF-Token": csrf},
+            json={"model": "gemma3:4b; rm -rf /"},
+        )
+        assert bad_pull.status_code == 422
+
+        class _FakeOllamaPullClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def get(self, url, **kwargs):
+                if "11434/api/tags" in url:
+                    return httpx.Response(200, json={"models": [{"name": "gemma3:4b"}]})
+                return httpx.Response(404)
+
+            def stream(self, method, url, **kwargs):
+                assert method == "POST"
+                assert url == "http://127.0.0.1:11434/api/pull"
+                assert kwargs["json"]["name"] == "gemma4:4b"
+
+                class _FakeStreamResp:
+                    status_code = 200
+
+                    def __enter__(self_inner):
+                        return self_inner
+
+                    def __exit__(self_inner, *args):
+                        return False
+
+                    def iter_lines(self_inner):
+                        yield '{"status":"pulling manifest"}'
+                        yield '{"status":"downloading","completed":50,"total":100}'
+                        yield '{"status":"success","completed":100,"total":100}'
+
+                return _FakeStreamResp()
+
+        monkeypatch.setattr(httpx, "Client", _FakeOllamaPullClient)
+        disc = c.get("/api/v1/system/llm/discover")
+        assert disc.status_code == 200
+        assert disc.json()["reachable"] is True
+        assert disc.json()["detected_provider"] == "ollama"
+
+        from app.services.llm_provider import llm_manager
+
+        pull_res = llm_manager.start_model_pull(model="gemma4:4b", background=False)
+        assert pull_res["status"] == "completed"
+        assert pull_res["progress_pct"] == 100
+        ps = c.get("/api/v1/system/llm/pull-status")
+        assert ps.status_code == 200
+        assert ps.json()["status"] == "completed"

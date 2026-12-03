@@ -246,6 +246,38 @@ export function handleAuthAndSystemDemoRoute(ctx: DemoRouteContext): unknown {
     return res;
   }
 
+  if (pathname === '/api/v1/system/llm/discover') {
+    return {
+      reachable: false,
+      detected_provider: null,
+      detected_base_url: null,
+      ollama_cli_installed: false,
+      installed_models: [],
+      recommended_models: demoState.llmSettings.recommended_models,
+    };
+  }
+
+  if (pathname === '/api/v1/system/llm/pull' && method === 'POST') {
+    const b = (options?.body as { model?: string }) ?? {};
+    return {
+      status: 'error',
+      model: b.model ?? demoState.llmSettings.model,
+      progress_pct: 0,
+      detail: '',
+      error: 'Browser Demo runs offline without a local Ollama daemon.',
+    };
+  }
+
+  if (pathname === '/api/v1/system/llm/pull-status') {
+    return {
+      status: 'idle',
+      model: null,
+      progress_pct: 0,
+      detail: '',
+      error: null,
+    };
+  }
+
   if (pathname === '/api/v1/system/llm') {
     if (method === 'PUT' && options?.body && typeof options.body === 'object') {
       const b = options.body as { provider?: string; base_url?: string; model?: string };
