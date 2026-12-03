@@ -2,6 +2,21 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.7.0] - 2026-12-03
+
+### Added
+- **Community & Organic Discovery Scaffolding (`.github/ISSUE_TEMPLATE/`, `.github/PULL_REQUEST_TEMPLATE.md`, `CODE_OF_CONDUCT.md`, `docs/marketing/github-discovery-playbook.md`):**
+  - Added synthetic-only YAML issue forms (`bug_report.yml`, `feature_request.yml`, `institution_parser.yml`), PR verification template, Contributor Covenant v2.1, updated `CONTRIBUTING.md`, and zero-spam GitHub discovery playbook; enabled GitHub Discussions and expanded repo topics.
+- **Evolved `README.md`:**
+  - Updated product story covering 50 US states + DC + Non-US and 5 filing statuses, optional loopback-only Local AI (**Gemma 3 4B** default), installable PWA (`no-store` API isolation), SQLCipher Alembic migrations, and updated modular layout.
+
+### Changed
+- **Backend & Frontend Modularization + Progressive-Disclosure Local AI UX:**
+  - Split `rag_service.py` (`1,402 -> 81`-line facade) into `rag_documents.py` and `rag_preview.py`.
+  - Split `planning_service.py` (`995 -> 53`-line facade) into `planning/{__init__,calendar,goals,estate_strategies}.py`.
+  - Split `SettingsPage.tsx` (`1,418 -> 211` lines) into `TaxDefaultsCard`, `LocalLlmCard` (simplified **Off / On** switch, plain-English model picker, collapsed **Advanced Server Settings** drawer), `BackupSyncCard`, `PrivacyEgressCard`, and `FinanceAuditCard`.
+  - Extracted `YtdModelSuggestionsPanel`, `CashflowWaterfallStrip`, and `InvestmentAllocationsCard` from `CashflowModeler.tsx` (`1,526 -> 1,099` lines).
+
 ## [3.6.0] - 2026-12-02
 
 ### Added
