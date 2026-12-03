@@ -799,7 +799,7 @@ export function DocumentsPage({ currentUserId }: { currentUserId: string }) {
                   </div>
                   <div className="text-xs flex flex-wrap gap-2" style={{ color: 'var(--text-muted)' }}>
                     <span>{latest.document_date}</span>
-                    <span>· {latest.filename}</span>
+                    <span className="break-all">· {latest.filename}</span>
                     {latest.owner_display_name && <span>· {latest.owner_display_name}</span>}
                     <span>· {latest.raw_text_char_count.toLocaleString()} chars indexed</span>
                   </div>

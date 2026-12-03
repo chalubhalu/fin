@@ -295,8 +295,8 @@ export function TransactionsPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
-          <div className="relative flex-1 min-w-[200px] max-w-md">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0 w-full lg:w-auto">
+          <div className="relative flex-1 min-w-[160px] w-full sm:w-auto max-w-md">
             <Search
               className="h-4 w-4 absolute left-3 top-2.5"
               style={{ color: 'var(--text-muted)' }}
@@ -313,7 +313,7 @@ export function TransactionsPage() {
               }}
             />
           </div>
-          <div className="w-52">
+          <div className="w-full sm:w-52">
             <Select
               compact
               aria-label="Filter by account"
@@ -329,7 +329,7 @@ export function TransactionsPage() {
               ))}
             </Select>
           </div>
-          <div className="w-48">
+          <div className="w-full sm:w-48">
             <Select
               compact
               data-testid="tx-category-filter"
@@ -346,7 +346,7 @@ export function TransactionsPage() {
               ))}
             </Select>
           </div>
-          <div className="w-40">
+          <div className="w-full sm:w-40">
             <Select
               compact
               data-testid="tx-tag-filter"
@@ -383,7 +383,7 @@ export function TransactionsPage() {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             data-testid="bayes-suggest-btn"
@@ -502,7 +502,7 @@ export function TransactionsPage() {
             Updated <strong>{rulePrompt.tx.merchant_normalized ?? rulePrompt.tx.merchant_raw}</strong> →{' '}
             <strong>{rulePrompt.categoryName}</strong>. Create a rule to apply this to matching transactions?
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               data-testid="tx-setup-rule-prompt-btn"
@@ -551,7 +551,7 @@ export function TransactionsPage() {
                 Trained 100% locally on your categorized ledger (reviewed rows weighted 2×).
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 data-testid="bayes-auto-apply-btn"

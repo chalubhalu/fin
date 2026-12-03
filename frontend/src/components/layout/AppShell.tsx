@@ -316,10 +316,10 @@ export function AppShell({
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 pb-16 md:pb-0">
+      <div className="flex-1 flex flex-col min-w-0 pb-20 md:pb-0">
         {/* Sticky 56px Top Command Bar */}
         <header
-          className="sticky top-0 z-20 h-14 border-b px-3 sm:px-4 md:px-6 flex items-center justify-between gap-2 sm:gap-3"
+          className="sticky top-0 z-20 min-h-14 border-b px-3 sm:px-4 md:px-6 flex items-center justify-between gap-2 sm:gap-3"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
@@ -331,7 +331,7 @@ export function AppShell({
               onClick={() => onNavigate('overview')}
               aria-label="Go to Overview"
               data-testid="mobile-brand-home-btn"
-              className="md:hidden shrink-0 cursor-pointer hover:opacity-85"
+              className="md:hidden shrink-0 inline-flex items-center justify-center min-h-[44px] min-w-[40px] cursor-pointer hover:opacity-85"
             >
               <FinBrandMark size="sm" showWordmark={false} testId="fin-brand-lockup-mobile" />
             </button>
@@ -344,14 +344,14 @@ export function AppShell({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <button
               type="button"
               data-testid="command-palette-trigger"
               onClick={() => setPaletteOpen(true)}
               title="Search & Quick Jump (⌘K)"
               aria-label="Open command palette"
-              className="inline-flex items-center gap-1.5 rounded-lg border p-1.5 sm:px-2.5 sm:py-1 text-xs font-medium cursor-pointer transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 sm:px-2.5 sm:py-1 text-xs font-medium cursor-pointer transition-colors"
               style={{
                 borderColor: 'var(--border-subtle)',
                 backgroundColor: 'var(--bg-surface-subtle)',
@@ -405,7 +405,7 @@ export function AppShell({
               onClick={togglePrivacyMode}
               title="Toggle Privacy Mode (Shift+P)"
               aria-label={privacyMode ? 'Disable privacy mode' : 'Enable privacy mode'}
-              className="p-1.5 sm:p-2 rounded-lg border cursor-pointer transition-colors"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 rounded-lg border cursor-pointer transition-colors"
               style={{
                 borderColor: 'var(--border-subtle)',
                 backgroundColor: privacyMode ? 'var(--brand-subtle)' : 'transparent',
@@ -435,7 +435,7 @@ export function AppShell({
               data-testid="quick-add-btn"
               onClick={onOpenQuickAdd}
               aria-label="Add Account"
-              className="inline-flex items-center gap-1.5 rounded-lg p-1.5 sm:px-3 sm:py-1.5 text-xs font-medium text-white cursor-pointer transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 sm:px-3 sm:py-1.5 text-xs font-medium text-white cursor-pointer transition-colors"
               style={{ backgroundColor: 'var(--brand-primary)' }}
             >
               <span className="hidden sm:inline">Account</span>
@@ -463,7 +463,7 @@ export function AppShell({
               onClick={onLockVault}
               title="Lock Vault (Cmd/Ctrl+Shift+L)"
               aria-label="Lock Vault"
-              className="p-1.5 sm:p-2 rounded-lg border cursor-pointer transition-colors"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 rounded-lg border cursor-pointer transition-colors"
               style={{
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-secondary)',
@@ -484,7 +484,7 @@ export function AppShell({
 
         {/* Main Canvas */}
         <main
-          className="flex-1 w-full max-w-[1440px] mx-auto p-4 md:p-6"
+          className="flex-1 w-full max-w-[1440px] mx-auto p-3.5 sm:p-4 md:p-6 overflow-x-hidden"
           style={{ scrollbarGutter: 'stable' }}
         >
           {children}
@@ -493,7 +493,7 @@ export function AppShell({
 
       {/* Mobile Bottom Tab Bar */}
       <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-20 h-16 border-t grid grid-cols-5"
+        className="md:hidden fixed bottom-0 inset-x-0 z-20 min-h-16 pb-[env(safe-area-inset-bottom)] border-t grid grid-cols-5"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
@@ -511,7 +511,7 @@ export function AppShell({
                 setMoreOpen(false);
                 onNavigate(item.id);
               }}
-              className="flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer"
+              className="min-h-[44px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer"
               style={{ color: active ? 'var(--brand-primary)' : 'var(--text-muted)' }}
             >
               <Icon className="h-5 w-5" />
@@ -524,7 +524,7 @@ export function AppShell({
           data-testid="mobile-more-btn"
           aria-expanded={moreOpen}
           onClick={() => setMoreOpen((v) => !v)}
-          className="relative flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer"
+          className="relative min-h-[44px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer"
           style={{ color: moreOpen || isMoreRouteActive ? 'var(--brand-primary)' : 'var(--text-muted)' }}
         >
           <span className="relative inline-flex">

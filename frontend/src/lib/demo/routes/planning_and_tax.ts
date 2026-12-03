@@ -1,0 +1,400 @@
+import type {
+  AdvisorRecommendationsResponse,
+  AnnualCalendarResponse,
+  AnnualGoalsResponse,
+  ChecklistItem,
+  DocumentAskResponse,
+  DocumentPreviewResponse,
+  EstateReadinessResponse,
+  MonteCarloResponse,
+  TaxProfile,
+  WealthStrategiesResponse,
+} from '../../../types/api';
+import {
+  DEFAULT_FILING_STATUSES,
+  DEFAULT_US_STATES,
+} from '../../tax-jurisdictions';
+import { DEMO_NOT_HANDLED, type DemoRouteContext } from './types';
+import {
+  ALEX_ID,
+  FILED_RETURN_2025,
+  JORDAN_ID,
+  isoDateOffset,
+} from '../fixtures';
+import {
+  buildChecklistResponse,
+  buildCreditSummary,
+  buildForecastResponse,
+  buildTaxEstimate,
+  demoState,
+  getScopeTotals,
+} from '../state';
+
+export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
+  const { method, pathname, params, scope, options } = ctx;
+
+  if (pathname === '/api/v1/tax/jurisdictions') {
+    return {
+      filing_statuses: DEFAULT_FILING_STATUSES,
+      states: DEFAULT_US_STATES,
+    };
+  }
+
+  if (pathname === '/api/v1/tax/profile') {
+    if (method === 'PUT' && options?.body && typeof options.body === 'object') {
+      const incoming = options.body as Partial<TaxProfile>;
+      const yr = incoming.tax_year ?? 2026;
+      const updated: TaxProfile = { ...(demoState.taxProfiles[yr] ?? demoState.taxProfiles[2026]!), ...incoming, tax_year: yr };
+      demoState.taxProfiles[yr] = updated;
+      return updated;
+    }
+    const taxYear = Number(params.get('tax_year') ?? '2026') || 2026;
+    return demoState.taxProfiles[taxYear] ?? demoState.taxProfiles[2026]!;
+  }
+
+  if (pathname === '/api/v1/tax/estimate') {
+    const taxYear = Number(params.get('tax_year') ?? '2026') || 2026;
+    return buildTaxEstimate(taxYear);
+  }
+
+  if (pathname === '/api/v1/tax/paystubs') {
+    return { paystubs: demoState.paystubs };
+  }
+
+  if (pathname === '/api/v1/checklist') {
+    return buildChecklistResponse(params.get('member_id'));
+  }
+
+  if (pathname.startsWith('/api/v1/checklist/') && pathname.endsWith('/status') && method === 'PATCH') {
+    const taskKey = decodeURIComponent(pathname.split('/')[4] ?? '');
+    const body = (options?.body ?? {}) as { status?: string };
+    demoState.checklistItems = demoState.checklistItems.map((item) =>
+      item.task_key === taskKey ? { ...item, status: body.status ?? item.status } : item,
+    );
+    return demoState.checklistItems.find((item) => item.task_key === taskKey) ?? { ok: true };
+  }
+
+  if (pathname === '/api/v1/checklist/custom' && method === 'POST') {
+    const body = (options?.body ?? {}) as { title?: string; description?: string; member_id?: string };
+    const created: ChecklistItem = {
+      task_key: `demo-custom-${Date.now()}`,
+      id: `demo-custom-${Date.now()}`,
+      member_id: body.member_id ?? ALEX_ID,
+      owner_user_id: body.member_id ?? ALEX_ID,
+      owner_name: body.member_id === JORDAN_ID ? 'Jordan Chen' : 'Alex Chen',
+      owner_display_name: body.member_id === JORDAN_ID ? 'Jordan Chen' : 'Alex Chen',
+      title: body.title ?? 'Custom Task',
+      description: body.description ?? '',
+      category: 'general',
+      task_type: 'verify',
+      status: 'pending',
+      is_custom: true,
+    };
+    demoState.checklistItems = [created, ...demoState.checklistItems];
+    return created;
+  }
+
+  if (pathname === '/api/v1/actions/pending') {
+    return { scope, actions: demoState.pendingActions };
+  }
+
+  if (pathname.startsWith('/api/v1/actions/pending/') && pathname.endsWith('/dismiss')) {
+    const id = decodeURIComponent(pathname.split('/')[4] ?? '');
+    demoState.pendingActions = demoState.pendingActions.filter((a) => a.id !== id);
+    return { dismissed: true };
+  }
+
+  if (pathname === '/api/v1/advisor/recommendations') {
+    const active = demoState.recommendations.filter((r) => !r.dismissed);
+    const res: AdvisorRecommendationsResponse = {
+      scope,
+      generated_at: new Date().toISOString(),
+      disclaimer: 'Interactive demo mode using synthetic Alex & Jordan Chen household data.',
+      health_score: 91,
+      health_grade: 'A',
+      health_pillars: [
+        { key: 'liquidity', label: 'Emergency Liquidity', score: 24, max_score: 25, metric: '6.8 mo reserve', status: 'strong' },
+        { key: 'savings', label: 'Savings Velocity', score: 23, max_score: 25, metric: '41.0% savings rate', status: 'strong' },
+        { key: 'portfolio', label: 'Portfolio Diversification', score: 22, max_score: 25, metric: '98.5% low-cost index', status: 'strong' },
+        { key: 'tax', label: 'Tax & Safe Harbor', score: 22, max_score: 25, metric: 'Q4 $2,850 CA gap', status: 'fair' },
+      ],
+      hnw_positioning: {
+        age_bracket: '35-39',
+        net_worth_minor: getScopeTotals(scope).nw,
+        top_pct_label: 'Top 7%',
+        hnw_tier: 'HENRY / Mass Affluent',
+        next_tier_label: 'Very High Net Worth ($5M)',
+        next_tier_threshold_minor: 500_000_000,
+        gap_to_next_tier_minor: 500_000_000 - getScopeTotals(scope).nw,
+        ladder: [
+          { key: 'p50', label: 'Median (p50)', percentile: 50, threshold_minor: 14_200_000, reached: true },
+          { key: 'p75', label: 'p75', percentile: 75, threshold_minor: 48_000_000, reached: true },
+          { key: 'p90', label: 'Top 10% (p90)', percentile: 90, threshold_minor: 135_000_000, reached: true },
+          { key: 'p95', label: 'Top 5% (p95)', percentile: 95, threshold_minor: 245_000_000, reached: false },
+        ],
+      },
+      learning_modules: [
+        {
+          id: 'demo-lm-1',
+          title: 'CA Safe Harbor & RSU Supplemental Withholding',
+          category: 'Tax Optimization',
+          summary: 'Why high earners in California frequently owe a Q4 estimated tax payment on RSU vests.',
+          takeaways: ['Federal supplemental rate is 22%; CA is 10.23%.', 'Meeting 110% prior-year tax avoids penalties.'],
+          key_takeaways: ['110% safe harbor avoids underpayment penalties'],
+        },
+      ],
+      summary_counts: {
+        high: active.filter((r) => r.severity === 'high').length,
+        medium: active.filter((r) => r.severity === 'medium').length,
+        low: active.filter((r) => r.severity === 'low').length,
+      },
+      recommendations: demoState.recommendations,
+    };
+    return res;
+  }
+
+  if (pathname.startsWith('/api/v1/advisor/recommendations/') && pathname.endsWith('/dismiss')) {
+    const id = decodeURIComponent(pathname.split('/')[4] ?? '');
+    demoState.recommendations = demoState.recommendations.map((r) => (r.id === id ? { ...r, dismissed: true } : r));
+    return { ok: true };
+  }
+
+  if (pathname === '/api/v1/credit/summary') {
+    return buildCreditSummary(scope);
+  }
+
+  if (pathname === '/api/v1/documents') {
+    return { scope, documents: demoState.documents };
+  }
+
+  if (pathname === '/api/v1/documents/ask') {
+    const body = (options?.body ?? {}) as { query?: string };
+    const res: DocumentAskResponse = {
+      query: body.query ?? '2025 tax summary',
+      scope,
+      answer:
+        'Based on your 2025 Chen Household Tax Return Packet, Federal AGI was $421,500 with $79,800 total Federal tax (18.93% effective rate) and $34,100 California total tax (8.09% effective rate). Your 2026 110% safe harbor targets are $87,780 Federal and $37,510 California.',
+      citations: [
+        {
+          document_id: 'demo-doc-tax-2025',
+          title: '2025 Chen Household Tax Return Packet',
+          category: 'tax_returns',
+          document_date: '2026-04-08',
+          version_number: 1,
+          section_label: 'Form 1040 · pp. 1–2',
+          citation_label: '2025 Chen Household Tax Return Packet › Form 1040 · pp. 1–2',
+          page_start: 1,
+          snippet: 'Line 11 AGI $421,500; Line 24 Total Tax $79,800; Schedule A itemized $36,200.',
+          score: 0.96,
+          is_user_note: false,
+        },
+      ],
+    };
+    return res;
+  }
+
+  if (pathname.startsWith('/api/v1/documents/') && pathname.endsWith('/preview')) {
+    const docId = pathname.split('/')[4];
+    const doc = demoState.documents.find((d) => d.id === docId) ?? demoState.documents[0]!;
+    const res: DocumentPreviewResponse = {
+      id: doc.id,
+      title: doc.title,
+      category: doc.category,
+      document_date: doc.document_date,
+      version_number: doc.version_number,
+      filename: doc.filename,
+      file_ext: doc.file_ext,
+      byte_size: doc.byte_size,
+      visibility: doc.visibility,
+      has_raw_file: false,
+      mime_type: 'application/pdf',
+      structured_summary: doc.structured_summary ?? null,
+      notes: doc.notes,
+      chunks: [
+        {
+          chunk_index: 0,
+          source_type: 'sub_document',
+          section_label: 'Form 1040 · pp. 1–2',
+          content: 'Synthetic preview of Form 1040 AGI $421,500 and CA Form 540 Total Tax $34,100.',
+        },
+      ],
+    };
+    return res;
+  }
+
+  if (pathname.startsWith('/api/v1/documents/') && pathname.endsWith('/sub-documents')) {
+    return {
+      document_id: 'demo-doc-tax-2025',
+      title: FILED_RETURN_2025.document_title,
+      tax_year: FILED_RETURN_2025.tax_year,
+      page_count: FILED_RETURN_2025.page_count,
+      actuals: FILED_RETURN_2025.actuals,
+      sub_documents: FILED_RETURN_2025.sub_documents,
+      insights: FILED_RETURN_2025.insights,
+    };
+  }
+
+  if (pathname === '/api/v1/events/upcoming') {
+    return {
+      scope,
+      events: [
+        {
+          id: 'demo-ev-1',
+          kind: 'tax_deadline',
+          title: 'Q4 Federal & CA Estimated Tax Due ($2,850)',
+          due_date: isoDateOffset(28),
+          month_label: 'JAN',
+          day_label: '15',
+          days_until: 28,
+          amount_minor: 285_000,
+          severity: 'high',
+          action_url: '/tax',
+        },
+        {
+          id: 'demo-ev-2',
+          kind: 'bill_due',
+          title: 'Stanford FCU Mortgage Payment',
+          due_date: isoDateOffset(9),
+          month_label: 'DEC',
+          day_label: '08',
+          days_until: 9,
+          amount_minor: 365_000,
+          severity: 'medium',
+          action_url: '/accounts',
+        },
+      ],
+    };
+  }
+
+  if (pathname === '/api/v1/projections/forecast' || pathname === '/api/v1/projections/simulate') {
+    return buildForecastResponse(scope);
+  }
+
+  if (pathname === '/api/v1/projections/monte-carlo') {
+    const years = Math.min(40, Math.max(5, Number(params.get('years') ?? '20') || 20));
+    const { nw } = getScopeTotals(scope);
+    const baseYear = new Date().getFullYear();
+    const bands = [];
+    for (let i = 0; i <= years; i += 1) {
+      const p50 = Math.round(nw * Math.pow(1.072, i) + i * 11_520_000 * Math.pow(1.03, i * 0.5));
+      const spread = i === 0 ? 0 : Math.sqrt(i) * 0.14;
+      const p10 = i === 0 ? nw : Math.round(p50 * Math.max(0.45, 1 - spread * 1.6));
+      const p25 = i === 0 ? nw : Math.round(p50 * Math.max(0.65, 1 - spread * 0.85));
+      const p75 = i === 0 ? nw : Math.round(p50 * (1 + spread * 0.95));
+      const p90 = i === 0 ? nw : Math.round(p50 * (1 + spread * 1.9));
+      bands.push({
+        year: baseYear + i,
+        p10_minor: p10,
+        p25_minor: Math.max(p10, p25),
+        p50_minor: Math.max(p25, p50),
+        p75_minor: Math.max(p50, p75),
+        p90_minor: Math.max(p75, p90),
+      });
+    }
+    const last = bands[bands.length - 1]!;
+    const res: MonteCarloResponse = {
+      scope,
+      years,
+      simulations: 500,
+      starting_net_worth_minor: nw,
+      target_net_worth_minor: 480_000_000,
+      probability_of_success_bps: 9140,
+      final_p10_minor: last.p10_minor,
+      final_p50_minor: last.p50_minor,
+      final_p90_minor: last.p90_minor,
+      bands,
+    };
+    return res;
+  }
+
+  if (pathname === '/api/v1/projections/assumptions') {
+    return {
+      use_cashflow_savings: true,
+      cashflow_scenario: 'typical',
+      use_unified_return: true,
+      unified_return_bps: 700,
+      inflation_bps: 280,
+      horizon_years: 25,
+      account_assumptions: [],
+    };
+  }
+
+  if (pathname === '/api/v1/projections/milestones') {
+    return {
+      milestones: [
+        { id: 'demo-ms-college', title: 'College 529 Funded', target_year: new Date().getFullYear() + 13, category: 'education', target_amount_minor: 22_000_000, impact_minor: 22_000_000, linked_person_name: 'Sam Chen' },
+        { id: 'demo-ms-fi', title: 'Financial Independence Target', target_year: new Date().getFullYear() + 22, category: 'retirement', target_amount_minor: 480_000_000, impact_minor: 0, linked_person_name: null },
+      ],
+    };
+  }
+
+  if (pathname === '/api/v1/goals/annual') {
+    const year = Number(params.get('year') ?? String(new Date().getFullYear())) || new Date().getFullYear();
+    const res: AnnualGoalsResponse = {
+      year,
+      scope,
+      goals: [
+        { id: 'demo-g-401k', key: '401k_max', title: '2026 Household 401(k) Deferral ($47,000)', category: 'retirement', target_minor: 4_700_000, contributed_minor: 4_700_000, remaining_minor: 0, progress_bps: 10000, monthly_pace_needed_minor: 0, is_auto_fed: true, is_custom: false },
+        { id: 'demo-g-hsa', key: 'hsa_max', title: '2026 HSA Contribution ($8,550 Family)', category: 'health', target_minor: 855_000, contributed_minor: 785_000, remaining_minor: 70_000, progress_bps: 9181, monthly_pace_needed_minor: 70_000, is_auto_fed: true, is_custom: false },
+      ],
+    };
+    return res;
+  }
+
+  if (pathname === '/api/v1/estate/readiness') {
+    const res: EstateReadinessResponse = {
+      scope,
+      policies: [
+        { id: 'demo-pol-life', policy_type: 'term_life', label: '20-Year Term Life ($2M)', provider: 'Pacific Synthetic Life', coverage_minor: 200_000_000, annual_premium_minor: 145_000, renewal_date: '2027-05-01', status: 'active', document_id: null },
+        { id: 'demo-pol-umb', policy_type: 'umbrella', label: 'Personal Umbrella Liability ($2M)', provider: 'Chubb Demo', coverage_minor: 200_000_000, annual_premium_minor: 48_000, renewal_date: '2027-02-15', status: 'active', document_id: null },
+      ],
+      checklist: [
+        { item_key: 'revocable_trust', title: 'Revocable Living Trust & Pour-Over Will', status: 'complete', notes: 'Executed 2024' },
+        { item_key: 'beneficiaries', title: '401(k) & HSA Beneficiary Designations', status: 'complete', notes: 'Verified' },
+      ],
+    };
+    return res;
+  }
+
+  if (pathname === '/api/v1/calendar/annual') {
+    const year = Number(params.get('year') ?? String(new Date().getFullYear())) || new Date().getFullYear();
+    const res: AnnualCalendarResponse = {
+      year,
+      scope,
+      months: Array.from({ length: 12 }, (_, idx) => ({
+        month: idx + 1,
+        month_name: new Date(year, idx, 1).toLocaleString('en-US', { month: 'long' }),
+        events:
+          idx === 0
+            ? [{ id: 'demo-cal-1', title: 'Q4 Estimated Tax Deadline', event_date: `${year}-01-15`, category: 'tax', source: 'tax', amount_minor: 285_000, action_route: '/tax' }]
+            : idx === 3
+              ? [{ id: 'demo-cal-2', title: 'Federal & CA Tax Filing Deadline', event_date: `${year}-04-15`, category: 'tax', source: 'tax', amount_minor: null, action_route: '/tax' }]
+              : [],
+      })),
+    };
+    return res;
+  }
+
+  if (pathname === '/api/v1/strategies') {
+    const res: WealthStrategiesResponse = {
+      scope,
+      strategies: [
+        {
+          id: 'demo-strat-mega-backdoor',
+          title: 'Evaluate After-Tax 401(k) Mega Backdoor Roth',
+          pillar: 'retirement',
+          applicable: true,
+          impact_minor: 1_850_000,
+          status: 'recommended',
+          summary: 'Northstar Systems 401(k) supports in-plan Roth conversions up to the $70,000 415(c) limit.',
+          steps: ['Check plan summary for after-tax deferral toggle', 'Enable automatic daily Roth conversion'],
+          action_route: '/forecast',
+        },
+      ],
+    };
+    return res;
+  }
+
+
+  return DEMO_NOT_HANDLED;
+}

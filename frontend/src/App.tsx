@@ -8,6 +8,7 @@ import {
   isDemoModeLocked,
 } from './lib/demo-mode';
 import { prefetchRouteData } from './lib/route-prefetch';
+import { purgeStaticCaches } from './lib/pwa';
 import { startSyncStream, stopSyncStream, type SseConnectionState } from './lib/sse';
 import {
   AuthMeResponseSchema,
@@ -384,6 +385,7 @@ function FinRoot() {
     } finally {
       clearInMemoryCsrfToken();
       queryClient.clear();
+      void purgeStaticCaches();
       setSession(null);
       setIdleWarningSec(null);
       setHealth((h) => (h ? { ...h, vault_initialized: true, vault_unlocked: false } : h));
