@@ -51,6 +51,8 @@ vault.key.json
 *.enc
 *.finbackup
 data/
+!backend/app/data/
+!backend/app/data/**
 fin-data/
 /vault/
 !/frontend/src/features/vault/
