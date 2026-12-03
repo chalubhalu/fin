@@ -1,0 +1,389 @@
+"""Encrypted Document Vault preview, raw content, tax-packet sub-docs & re-analysis (v3.7.0)."""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from sqlalchemy import and_, func, select
+from sqlalchemy.orm import Session
+
+from app.db.models import Account, AuditLog, DocumentChunk, DocumentNote, User, VaultDocument
+from app.db.repository import ScopeType, ViewerContext
+from app.errors import ApiError
+from app.services.rag_search import (
+    term_freq_json as _term_freq_json,
+)
+
+from app.services.rag_documents import (
+    _document_dto,
+    _scoped_documents_stmt,
+    classify_document_category,
+    extract_document_text,
+    get_visible_document_or_404,
+)
+
+def index_tax_packet_subdocs(
+    db: Session,
+    household_id: str,
+    doc_id: str,
+    packet: dict[str, Any],
+) -> None:
+    """Index one BM25 DocumentChunk per sub-document in a tax packet."""
+    for old_c in db.scalars(
+        select(DocumentChunk).where(
+            and_(DocumentChunk.document_id == doc_id, DocumentChunk.source_type == "sub_document")
+        )
+    ):
+        db.delete(old_c)
+    db.flush()
+
+    max_idx = db.scalar(select(func.max(DocumentChunk.chunk_index)).where(DocumentChunk.document_id == doc_id)) or 0
+    next_idx = int(max_idx) + 1
+    for sub in packet.get("sub_documents", []):
+        body = sub.get("full_text") or sub.get("excerpt") or ""
+        chunk_text = f"{sub.get('title', '')} ({sub.get('citation_label', '')}): {body}".strip()
+        tf_json, tok_cnt = _term_freq_json(chunk_text)
+        if tok_cnt <= 0:
+            continue
+        db.add(
+            DocumentChunk(
+                document_id=doc_id,
+                household_id=household_id,
+                chunk_index=next_idx,
+                source_type="sub_document",
+                section_label=str(sub.get("citation_label") or sub.get("form_type") or "Sub-Document")[:120],
+                content=chunk_text,
+                term_freq_json=tf_json,
+                token_count=tok_cnt,
+            )
+        )
+        next_idx += 1
+
+
+def ensure_tax_packet_parsed(
+    db: Session,
+    doc: VaultDocument,
+    *,
+    commit: bool = True,
+) -> dict[str, Any]:
+    """Return cached tax_packet or lazily parse/upgrade, cache in structured_summary_json, and index sub-docs."""
+    from app.db.models import TaxProfile
+    from app.services.tax_packet_parser import TAX_PACKET_PARSER_VERSION, parse_tax_packet, strip_subdoc_full_text
+
+    existing = json.loads(doc.structured_summary_json) if doc.structured_summary_json else {}
+    if not isinstance(existing, dict):
+        existing = {}
+    cached = existing.get("tax_packet")
+    if (
+        isinstance(cached, dict)
+        and int(cached.get("parser_version") or 1) >= TAX_PACKET_PARSER_VERSION
+        and isinstance(cached.get("sub_documents"), list)
+        and cached.get("sub_documents")
+    ):
+        return cached
+
+    content_bytes = bytes(doc.raw_content) if doc.raw_content else None
+    extracted_text = ""
+    if content_bytes:
+        try:
+            extracted_text = extract_document_text(doc.filename, content_bytes)
+        except Exception:
+            extracted_text = ""
+    if not extracted_text:
+        extracted_text = "\n".join(
+            c.content
+            for c in db.scalars(
+                select(DocumentChunk)
+                .where(and_(DocumentChunk.document_id == doc.id, DocumentChunk.source_type == "document_text"))
+                .order_by(DocumentChunk.chunk_index.asc())
+            )
+        )
+    pkt = parse_tax_packet(doc.filename, content_bytes, extracted_text, document_title=doc.title)
+    stripped = strip_subdoc_full_text(pkt)
+    existing["tax_year"] = pkt["tax_year"]
+    existing["tax_packet"] = stripped
+    doc.structured_summary_json = json.dumps(existing)
+    index_tax_packet_subdocs(db, doc.household_id, doc.id, pkt)
+
+    # Sync TaxProfile(tax_year=filing_year + 1) prior-year safe harbors on parse/upgrade
+    actuals = pkt.get("actuals") or {}
+    fed_tax = int(actuals.get("fed_total_tax_minor") or 0)
+    ca_tax = int(actuals.get("ca_total_tax_minor") or 0)
+    if fed_tax > 0 or ca_tax > 0:
+        next_yr = int(pkt["tax_year"]) + 1
+        prof_next = db.scalar(
+            select(TaxProfile).where(and_(TaxProfile.household_id == doc.household_id, TaxProfile.tax_year == next_yr))
+        )
+        if prof_next is None:
+            from app.services.tax_service import get_or_create_tax_profile
+
+            prof_next = get_or_create_tax_profile(db, doc.household_id, next_yr, commit=False)
+        if fed_tax > 0:
+            prof_next.prior_year_fed_tax_minor = fed_tax
+        if ca_tax > 0:
+            prof_next.prior_year_ca_tax_minor = ca_tax
+
+    if commit:
+        db.commit()
+    return stripped
+
+
+def get_document_sub_documents(db: Session, ctx: ViewerContext, doc_id: str) -> dict[str, Any]:
+    """Return identified sub-documents, actuals, and citation-backed insights for a VaultDocument."""
+    doc = get_visible_document_or_404(db, ctx, doc_id)
+    pkt = ensure_tax_packet_parsed(db, doc, commit=True)
+    return {
+        "document_id": doc.id,
+        "title": doc.title,
+        "tax_year": pkt.get("tax_year"),
+        "page_count": pkt.get("page_count", 0),
+        "actuals": pkt.get("actuals", {}),
+        "sub_documents": pkt.get("sub_documents", []),
+        "insights": pkt.get("insights", []),
+    }
+
+
+def _mime_type_for_ext(file_ext: str) -> str:
+    ext = (file_ext or "").lower()
+    if ext == ".pdf":
+        return "application/pdf"
+    if ext == ".csv":
+        return "text/csv; charset=utf-8"
+    if ext == ".xlsx":
+        return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    if ext == ".png":
+        return "image/png"
+    if ext in (".jpg", ".jpeg"):
+        return "image/jpeg"
+    if ext == ".webp":
+        return "image/webp"
+    return "text/plain; charset=utf-8"
+
+
+def get_document_preview(db: Session, ctx: ViewerContext, doc_id: str) -> dict[str, Any]:
+    """Return scoped document metadata, notes, structured summary, and ordered chunks."""
+    doc = get_visible_document_or_404(db, ctx, doc_id)
+    notes = list(
+        db.scalars(
+            select(DocumentNote).where(DocumentNote.document_id == doc.id).order_by(DocumentNote.created_at.desc())
+        )
+    )
+    chunks = list(
+        db.scalars(
+            select(DocumentChunk).where(DocumentChunk.document_id == doc.id).order_by(DocumentChunk.chunk_index.asc())
+        )
+    )
+    users_map = {
+        u.id: u.display_name
+        for u in db.scalars(select(User).where(User.household_id == ctx.household_id))
+    }
+    doc_dto = _document_dto(doc, notes, users_map)
+    return {
+        "id": doc_dto["id"],
+        "title": doc_dto["title"],
+        "category": doc_dto["category"],
+        "document_date": doc_dto["document_date"],
+        "version_number": doc_dto["version_number"],
+        "filename": doc_dto["filename"],
+        "file_ext": doc_dto["file_ext"],
+        "byte_size": doc_dto["byte_size"],
+        "visibility": doc_dto["visibility"],
+        "document": doc_dto,
+        "has_raw_file": doc.raw_content is not None,
+        "mime_type": _mime_type_for_ext(doc.file_ext),
+        "structured_summary": doc_dto["structured_summary"],
+        "notes": doc_dto["notes"],
+        "chunks": [
+            {
+                "id": c.id,
+                "chunk_index": c.chunk_index,
+                "source_type": c.source_type,
+                "section_label": c.section_label,
+                "content": c.content,
+            }
+            for c in chunks
+        ],
+    }
+
+
+def get_document_content(db: Session, ctx: ViewerContext, doc_id: str) -> tuple[bytes, str, str]:
+    """Return (raw_bytes, mime_type, filename) for a visible document, or raise 404."""
+    doc = get_visible_document_or_404(db, ctx, doc_id)
+    if doc.raw_content is None:
+        raise ApiError("NOT_FOUND", "Raw document file not stored for this document.", status_code=404)
+    return bytes(doc.raw_content), _mime_type_for_ext(doc.file_ext), doc.filename
+
+
+def reanalyze_documents(
+    db: Session,
+    ctx: ViewerContext,
+    *,
+    scope: ScopeType = "household",
+    only_unrouted: bool = False,
+    doc_id: str | None = None,
+) -> dict[str, Any]:
+    """Re-extract and route existing VaultDocuments into Tax, Cashflow, Portfolio, Transactions, and Forecast."""
+    from app.services.document_pipeline import route_uploaded_document
+
+    if doc_id is not None:
+        docs = [get_visible_document_or_404(db, ctx, doc_id)]
+    else:
+        docs = list(
+            db.scalars(
+                _scoped_documents_stmt(ctx, scope).order_by(
+                    VaultDocument.document_date.asc(),
+                    VaultDocument.version_number.asc(),
+                    VaultDocument.created_at.asc(),
+                )
+            )
+        )
+
+    routed_counts = {"tax": 0, "cashflow": 0, "portfolio": 0, "transactions": 0, "forecast": 0}
+    results: list[dict[str, Any]] = []
+    updated = 0
+
+    for doc in docs:
+        existing_summary = json.loads(doc.structured_summary_json) if doc.structured_summary_json else {}
+        if not isinstance(existing_summary, dict):
+            existing_summary = {}
+        existing_pipeline = existing_summary.get("_pipeline") or {}
+        existing_targets = existing_pipeline.get("routed_targets", [])
+        if only_unrouted and len(existing_targets) > 1:
+            continue
+
+        try:
+            if doc.raw_content:
+                content_bytes = bytes(doc.raw_content)
+                try:
+                    extracted_text = extract_document_text(doc.filename, content_bytes)
+                except Exception:
+                    extracted_text = "\n".join(
+                        c.content
+                        for c in db.scalars(
+                            select(DocumentChunk)
+                            .where(and_(DocumentChunk.document_id == doc.id, DocumentChunk.source_type == "document_text"))
+                            .order_by(DocumentChunk.chunk_index.asc())
+                        )
+                    )
+            else:
+                content_bytes = b""
+                extracted_text = "\n".join(
+                    c.content
+                    for c in db.scalars(
+                        select(DocumentChunk)
+                        .where(and_(DocumentChunk.document_id == doc.id, DocumentChunk.source_type == "document_text"))
+                        .order_by(DocumentChunk.chunk_index.asc())
+                    )
+                )
+
+            if extracted_text:
+                detected = classify_document_category(doc.filename, extracted_text)
+                if detected == "paystubs_w2" and doc.category != "paystubs_w2":
+                    doc.category = "paystubs_w2"
+                elif doc.category == "other" and detected != "other":
+                    doc.category = detected
+                elif doc.category == "bank_credit_statements" and detected == "portfolio_statements":
+                    linked_id = existing_summary.get("linked_account_id")
+                    linked_acc = db.scalar(select(Account).where(Account.id == linked_id)) if linked_id else None
+                    if linked_acc is None or (linked_acc.account_class or "").lower() not in ("depository", "credit", "liability", "credit_card"):
+                        doc.category = "portfolio_statements"
+
+            with db.begin_nested():
+                routed_targets, clarifications, updated_summary = route_uploaded_document(
+                    db,
+                    ctx,
+                    category=doc.category,
+                    filename=doc.filename,
+                    content_bytes=content_bytes,
+                    extracted_text=extracted_text,
+                    document_date=doc.document_date,
+                    structured_summary=existing_summary,
+                    owner_user_id=doc.owner_user_id,
+                    source_document_id=doc.id,
+                    source_document_title=doc.title,
+                )
+                doc.structured_summary_json = json.dumps(updated_summary)
+
+                if doc.category == "tax_returns":
+                    from app.services.tax_packet_parser import parse_tax_packet
+
+                    pkt_full = parse_tax_packet(doc.filename, content_bytes, extracted_text, document_title=doc.title)
+                    index_tax_packet_subdocs(db, ctx.household_id, doc.id, pkt_full)
+
+                # Upsert structured_summary chunk
+                summary_text = f"{doc.title} ({doc.category}, {doc.document_date}): " + ", ".join(
+                    f"{k}={v}" for k, v in updated_summary.items() if k != "_pipeline" and v is not None
+                )
+                tf_json, tok_cnt = _term_freq_json(summary_text)
+                if tok_cnt > 0:
+                    sum_chunk = db.scalar(
+                        select(DocumentChunk).where(
+                            and_(DocumentChunk.document_id == doc.id, DocumentChunk.source_type == "structured_summary")
+                        )
+                    )
+                    if sum_chunk is not None:
+                        sum_chunk.content = summary_text
+                        sum_chunk.term_freq_json = tf_json
+                        sum_chunk.token_count = tok_cnt
+                    else:
+                        max_idx = db.scalar(select(func.max(DocumentChunk.chunk_index)).where(DocumentChunk.document_id == doc.id)) or 0
+                        db.add(
+                            DocumentChunk(
+                                document_id=doc.id,
+                                household_id=ctx.household_id,
+                                chunk_index=int(max_idx) + 1,
+                                source_type="structured_summary",
+                                section_label="Structured Summary",
+                                content=summary_text,
+                                term_freq_json=tf_json,
+                                token_count=tok_cnt,
+                            )
+                        )
+
+            updated += 1
+            for t in routed_targets:
+                if t in routed_counts:
+                    routed_counts[t] += 1
+            results.append(
+                {
+                    "document_id": doc.id,
+                    "title": doc.title,
+                    "category": doc.category,
+                    "routed_targets": routed_targets,
+                    "pending_clarifications": clarifications,
+                    "status": "ok",
+                    "error": None,
+                }
+            )
+        except Exception as exc:
+            results.append(
+                {
+                    "document_id": doc.id,
+                    "title": doc.title,
+                    "category": doc.category,
+                    "routed_targets": existing_targets or ["rag"],
+                    "pending_clarifications": [],
+                    "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            )
+
+    db.add(
+        AuditLog(
+            household_id=ctx.household_id,
+            actor_user_id=ctx.user_id,
+            action="document.reanalyze",
+            target_type="vault_document",
+            target_id=doc_id or "batch",
+            metadata_json=json.dumps({"scanned": len(docs), "updated": updated, "routed_counts": routed_counts}),
+        )
+    )
+    db.commit()
+    return {
+        "scanned": len(docs),
+        "updated": updated,
+        "routed_counts": routed_counts,
+        "results": results,
+    }
+
+
