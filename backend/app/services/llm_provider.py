@@ -1,0 +1,328 @@
+"""Extensible loopback-only Local LLM provider manager (Ollama & OpenAI-compatible, Gemma 3 default)."""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+
+from app.errors import ApiError
+from app.services.egress_monitor import egress_monitor
+
+DEFAULT_LLM_MODEL = "gemma3:4b"
+RECOMMENDED_LOCAL_MODELS: tuple[dict[str, str], ...] = (
+    {"id": "gemma3:4b", "label": "Gemma 3 4B (Recommended Default — Fast, ~3.3 GB RAM)"},
+    {"id": "gemma3:12b", "label": "Gemma 3 12B (High Accuracy — ~8.1 GB RAM)"},
+    {"id": "qwen2.5:7b", "label": "Qwen 2.5 7B (Structured Math & Finance)"},
+    {"id": "llama3.2:3b", "label": "Llama 3.2 3B (Ultra-Light CPU Friendly)"},
+)
+VALID_LLM_PROVIDERS: tuple[str, ...] = ("disabled", "ollama", "openai_compat")
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+DEFAULT_OPENAI_COMPAT_BASE_URL = "http://127.0.0.1:1234/v1"
+
+_LOOPBACK_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def validate_loopback_base_url(raw_url: str, *, provider: str) -> str:
+    """Enforce strictly loopback URLs so local financial excerpts never leave the machine."""
+    raw = (raw_url or "").strip().rstrip("/")
+    if not raw:
+        return DEFAULT_OPENAI_COMPAT_BASE_URL if provider == "openai_compat" else DEFAULT_OLLAMA_BASE_URL
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https"):
+        raise ApiError("VALIDATION_ERROR", "Local LLM base_url must use http:// or https://.", status_code=422)
+    host = (parsed.hostname or "").strip().lower().strip("[]")
+    is_loopback = host in _LOOPBACK_HOSTNAMES
+    if not is_loopback:
+        try:
+            is_loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            is_loopback = False
+    if not is_loopback:
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"Local LLM base_url host {host!r} is disallowed; only loopback hosts (127.0.0.1, localhost, ::1) are permitted.",
+            status_code=422,
+        )
+    if parsed.port is None and host in ("127.0.0.1", "localhost"):
+        return raw
+    return raw
+
+
+@dataclass
+class LlmSettings:
+    provider: str = "disabled"  # disabled | ollama | openai_compat
+    base_url: str = DEFAULT_OLLAMA_BASE_URL
+    model: str = DEFAULT_LLM_MODEL
+    timeout_seconds: float = 15.0
+
+
+class LocalLlmManager:
+    """Thread-safe configuration, discovery, and inference wrapper for local LLMs."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._state_file: Path | None = None
+        self._settings = LlmSettings()
+
+    def configure_storage(self, data_dir: Path) -> None:
+        with self._lock:
+            self._settings = LlmSettings()
+            self._state_file = data_dir / "llm_settings.json"
+            if self._state_file.is_file():
+                try:
+                    raw = json.loads(self._state_file.read_text(encoding="utf-8"))
+                    provider = str(raw.get("provider") or "disabled").strip().lower()
+                    if provider not in VALID_LLM_PROVIDERS:
+                        provider = "disabled"
+                    base_url = validate_loopback_base_url(
+                        str(raw.get("base_url") or DEFAULT_OLLAMA_BASE_URL),
+                        provider=provider,
+                    )
+                    model = str(raw.get("model") or DEFAULT_LLM_MODEL).strip() or DEFAULT_LLM_MODEL
+                    timeout_s = max(2.0, min(60.0, float(raw.get("timeout_seconds") or 15.0)))
+                    self._settings = LlmSettings(
+                        provider=provider,
+                        base_url=base_url,
+                        model=model,
+                        timeout_seconds=timeout_s,
+                    )
+                except Exception:
+                    self._settings = LlmSettings()
+
+    def _effective_settings(self) -> tuple[LlmSettings, str]:
+        """Return `(effective_settings, source)` where env vars can override stored config."""
+        with self._lock:
+            stored = LlmSettings(
+                provider=self._settings.provider,
+                base_url=self._settings.base_url,
+                model=self._settings.model,
+                timeout_seconds=self._settings.timeout_seconds,
+            )
+
+        env_ollama = (os.environ.get("FIN_OLLAMA_MODEL") or "").strip()
+        if env_ollama:
+            env_url = validate_loopback_base_url(
+                os.environ.get("FIN_OLLAMA_URL") or DEFAULT_OLLAMA_BASE_URL,
+                provider="ollama",
+            )
+            return LlmSettings(provider="ollama", base_url=env_url, model=env_ollama, timeout_seconds=8.0), "env"
+
+        env_provider = (os.environ.get("FIN_LLM_PROVIDER") or "").strip().lower()
+        if env_provider in ("ollama", "openai_compat"):
+            default_url = DEFAULT_OPENAI_COMPAT_BASE_URL if env_provider == "openai_compat" else DEFAULT_OLLAMA_BASE_URL
+            env_url = validate_loopback_base_url(
+                os.environ.get("FIN_LLM_BASE_URL") or default_url,
+                provider=env_provider,
+            )
+            env_model = (os.environ.get("FIN_LLM_MODEL") or DEFAULT_LLM_MODEL).strip() or DEFAULT_LLM_MODEL
+            return LlmSettings(provider=env_provider, base_url=env_url, model=env_model, timeout_seconds=15.0), "env"
+
+        return stored, "vault"
+
+    def get_settings_dto(self) -> dict[str, Any]:
+        eff, source = self._effective_settings()
+        return {
+            "provider": eff.provider,
+            "base_url": eff.base_url,
+            "model": eff.model,
+            "default_model": DEFAULT_LLM_MODEL,
+            "timeout_seconds": eff.timeout_seconds,
+            "source": source,
+            "recommended_models": list(RECOMMENDED_LOCAL_MODELS),
+        }
+
+    def update_settings(
+        self,
+        *,
+        provider: str,
+        base_url: str | None = None,
+        model: str | None = None,
+        timeout_seconds: float = 15.0,
+    ) -> dict[str, Any]:
+        prov = (provider or "disabled").strip().lower()
+        if prov not in VALID_LLM_PROVIDERS:
+            raise ApiError("VALIDATION_ERROR", f"Unsupported LLM provider: {provider!r}", status_code=422)
+        default_url = DEFAULT_OPENAI_COMPAT_BASE_URL if prov == "openai_compat" else DEFAULT_OLLAMA_BASE_URL
+        clean_url = validate_loopback_base_url(base_url or default_url, provider=prov)
+        clean_model = (model or DEFAULT_LLM_MODEL).strip() or DEFAULT_LLM_MODEL
+        clean_timeout = max(2.0, min(60.0, float(timeout_seconds)))
+
+        new_cfg = LlmSettings(
+            provider=prov,
+            base_url=clean_url,
+            model=clean_model,
+            timeout_seconds=clean_timeout,
+        )
+        with self._lock:
+            self._settings = new_cfg
+            if self._state_file is not None:
+                self._state_file.parent.mkdir(parents=True, exist_ok=True)
+                self._state_file.write_text(
+                    json.dumps(
+                        {
+                            "provider": new_cfg.provider,
+                            "base_url": new_cfg.base_url,
+                            "model": new_cfg.model,
+                            "timeout_seconds": new_cfg.timeout_seconds,
+                        },
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+                try:
+                    os.chmod(self._state_file, 0o600)
+                except OSError:
+                    pass
+        return self.get_settings_dto()
+
+    def test_connection(
+        self,
+        *,
+        provider: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        eff, _ = self._effective_settings()
+        prov = (provider or eff.provider or "ollama").strip().lower()
+        if prov == "disabled":
+            prov = "ollama"
+        if prov not in ("ollama", "openai_compat"):
+            raise ApiError("VALIDATION_ERROR", f"Unsupported LLM provider: {prov!r}", status_code=422)
+        default_url = DEFAULT_OPENAI_COMPAT_BASE_URL if prov == "openai_compat" else DEFAULT_OLLAMA_BASE_URL
+        clean_url = validate_loopback_base_url(base_url or (eff.base_url if eff.provider == prov else default_url), provider=prov)
+        clean_model = (model or eff.model or DEFAULT_LLM_MODEL).strip() or DEFAULT_LLM_MODEL
+
+        probe_url = f"{clean_url}/api/tags" if prov == "ollama" else f"{clean_url.rstrip('/')}/models"
+        allowed, reason = egress_monitor.check_outbound(probe_url, provider=prov, method="GET")
+        if not allowed:
+            return {
+                "reachable": False,
+                "provider": prov,
+                "base_url": clean_url,
+                "model": clean_model,
+                "installed_models": [],
+                "model_available": False,
+                "error": f"Blocked by privacy gate: {reason}",
+                "install_hint": f"ollama pull {clean_model}",
+            }
+
+        try:
+            with httpx.Client(timeout=3.0, follow_redirects=False) as client:
+                resp = client.get(probe_url)
+            egress_monitor.record_allowed(
+                probe_url,
+                provider=prov,
+                method="GET",
+                status_code=resp.status_code,
+                bytes_received=len(resp.content or b""),
+            )
+            if resp.status_code != 200:
+                return {
+                    "reachable": False,
+                    "provider": prov,
+                    "base_url": clean_url,
+                    "model": clean_model,
+                    "installed_models": [],
+                    "model_available": False,
+                    "error": f"Local endpoint returned HTTP {resp.status_code}.",
+                    "install_hint": f"ollama pull {clean_model}" if prov == "ollama" else f"Load {clean_model} in your local server",
+                }
+            payload = resp.json() or {}
+            if prov == "ollama":
+                installed = [str(m.get("name")) for m in payload.get("models", []) if m.get("name")]
+            else:
+                installed = [str(m.get("id")) for m in payload.get("data", []) if m.get("id")]
+            model_available = any(
+                m == clean_model or m.split(":")[0] == clean_model.split(":")[0]
+                for m in installed
+            )
+            return {
+                "reachable": True,
+                "provider": prov,
+                "base_url": clean_url,
+                "model": clean_model,
+                "installed_models": installed,
+                "model_available": model_available,
+                "error": None,
+                "install_hint": f"ollama pull {clean_model}" if (prov == "ollama" and not model_available) else None,
+            }
+        except Exception as exc:
+            return {
+                "reachable": False,
+                "provider": prov,
+                "base_url": clean_url,
+                "model": clean_model,
+                "installed_models": [],
+                "model_available": False,
+                "error": str(exc) or "Could not connect to loopback LLM server.",
+                "install_hint": f"ollama pull {clean_model}" if prov == "ollama" else f"Start local server on {clean_url}",
+            }
+
+    def generate_rag_answer(self, *, query: str, citations: list[dict[str, Any]]) -> str | None:
+        """Synthesize a concise local RAG answer from excerpts when a local LLM is configured."""
+        eff, _ = self._effective_settings()
+        if eff.provider == "disabled" or not eff.model:
+            return None
+
+        ctx_lines = "\n".join(f"- [{c.get('citation_label') or c['title']}] {c['snippet']}" for c in citations)
+        prompt = f"Answer concisely using only these local vault excerpts:\n{ctx_lines}\n\nQuestion: {query}"
+
+        if eff.provider == "ollama":
+            endpoint = f"{eff.base_url.rstrip('/')}/api/generate"
+            body: dict[str, Any] = {"model": eff.model, "prompt": prompt, "stream": False}
+            provider_tag = "ollama"
+        elif eff.provider == "openai_compat":
+            base = eff.base_url.rstrip("/")
+            endpoint = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
+            body = {
+                "model": eff.model,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": "You are a concise, read-only local financial document assistant. Answer strictly using the provided excerpts.",
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": 0.1,
+            }
+            provider_tag = "openai_compat"
+        else:
+            return None
+
+        allowed, _reason = egress_monitor.check_outbound(endpoint, provider=provider_tag, method="POST")
+        if not allowed:
+            return None
+
+        try:
+            with httpx.Client(timeout=eff.timeout_seconds, follow_redirects=False) as client:
+                resp = client.post(endpoint, json=body)
+            egress_monitor.record_allowed(
+                endpoint,
+                provider=provider_tag,
+                method="POST",
+                status_code=resp.status_code,
+                bytes_received=len(resp.content or b""),
+            )
+            if resp.status_code != 200:
+                return None
+            data = resp.json() or {}
+            if eff.provider == "ollama":
+                text = str(data.get("response") or "").strip()
+            else:
+                choices = data.get("choices") or []
+                msg = (choices[0] or {}).get("message") if choices else {}
+                text = str((msg or {}).get("content") or "").strip()
+            return text or None
+        except Exception:
+            return None
+
+
+llm_manager = LocalLlmManager()

@@ -1,4 +1,4 @@
-"""Paystub/W-2 PDF ingestion and CA MFJ Quarterly Tax Liability Estimator router (v0.7.0)."""
+"""Paystub/W-2 PDF ingestion and Multi-State & All-Filers Tax Estimator router."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
@@ -18,20 +18,43 @@ from app.security.auth import get_db, get_viewer_context
 from app.services.pdf_parser import MAX_PDF_BYTES, parse_paystub_pdf
 from app.services.rag_service import register_vault_document
 from app.services.tax_service import compute_tax_estimate, get_or_create_tax_profile
+from app.services.tax_tables import (
+    FILING_STATUS_LABELS,
+    US_STATE_TAX_RULES,
+    VALID_FILING_STATUSES,
+    get_tax_jurisdictions_catalog,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["tax"])
 
 
 class TaxProfilePutRequest(BaseModel):
     tax_year: int = Field(default=2026, ge=2020, le=2035)
-    filing_status: Literal["mfj"] = "mfj"
-    state: Literal["CA"] = "CA"
+    filing_status: str = Field(default="mfj", max_length=16)
+    state: str = Field(default="CA", max_length=8)
     dependents_count: int = Field(default=0, ge=0, le=20)
     other_income_minor: int = Field(default=0, ge=0)
     itemized_deductions_minor: int = Field(default=0, ge=0)
     prior_year_fed_tax_minor: int = Field(default=0, ge=0)
-    prior_year_ca_tax_minor: int = Field(default=0, ge=0)
+    prior_year_ca_tax_minor: int | None = Field(default=None, ge=0)
+    prior_year_state_tax_minor: int | None = Field(default=None, ge=0)
     quarterly_payments_made_minor: int = Field(default=0, ge=0)
+
+    @field_validator("filing_status")
+    @classmethod
+    def _validate_filing_status(cls, v: str) -> str:
+        clean = (v or "").strip().lower()
+        if clean not in VALID_FILING_STATUSES:
+            raise ValueError(f"Unsupported filing_status: {v}")
+        return clean
+
+    @field_validator("state")
+    @classmethod
+    def _validate_state(cls, v: str) -> str:
+        clean = (v or "").strip().upper()
+        if clean not in US_STATE_TAX_RULES:
+            raise ValueError(f"Unsupported state: {v}")
+        return clean
 
 
 class PaystubIngestJson(BaseModel):
@@ -66,15 +89,21 @@ class PaystubIngestJson(BaseModel):
 
 
 def _profile_dto(p: Any) -> dict[str, Any]:
+    rule = US_STATE_TAX_RULES.get(str(p.state or "CA").upper(), US_STATE_TAX_RULES["CA"])
+    fs = str(p.filing_status or "mfj").lower()
     return {
         "tax_year": p.tax_year,
-        "filing_status": p.filing_status,
-        "state": p.state,
+        "filing_status": fs,
+        "filing_status_label": FILING_STATUS_LABELS.get(fs, fs.upper()),
+        "state": rule.code,
+        "state_name": rule.name,
+        "state_agency": rule.agency,
         "dependents_count": p.dependents_count,
         "other_income_minor": p.other_income_minor,
         "itemized_deductions_minor": p.itemized_deductions_minor,
         "prior_year_fed_tax_minor": p.prior_year_fed_tax_minor,
         "prior_year_ca_tax_minor": p.prior_year_ca_tax_minor,
+        "prior_year_state_tax_minor": p.prior_year_ca_tax_minor,
         "quarterly_payments_made_minor": p.quarterly_payments_made_minor,
     }
 
@@ -115,6 +144,14 @@ def _paystub_dto(s: PaystubSnapshot) -> dict[str, Any]:
     }
 
 
+@router.get("/tax/jurisdictions")
+def get_tax_jurisdictions(
+    _ctx: ViewerContext = Depends(get_viewer_context),
+) -> dict[str, Any]:
+    """Return all supported filing statuses and US states + DC + NONE."""
+    return get_tax_jurisdictions_catalog()
+
+
 @router.get("/tax/profile")
 def get_tax_profile(
     tax_year: int = Query(default=2026),
@@ -138,7 +175,10 @@ def put_tax_profile(
     prof.other_income_minor = payload.other_income_minor
     prof.itemized_deductions_minor = payload.itemized_deductions_minor
     prof.prior_year_fed_tax_minor = payload.prior_year_fed_tax_minor
-    prof.prior_year_ca_tax_minor = payload.prior_year_ca_tax_minor
+    if payload.prior_year_state_tax_minor is not None:
+        prof.prior_year_ca_tax_minor = payload.prior_year_state_tax_minor
+    elif payload.prior_year_ca_tax_minor is not None:
+        prof.prior_year_ca_tax_minor = payload.prior_year_ca_tax_minor
     prof.quarterly_payments_made_minor = payload.quarterly_payments_made_minor
     db.commit()
     db.refresh(prof)

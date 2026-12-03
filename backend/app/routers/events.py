@@ -47,16 +47,21 @@ def get_upcoming_events(
 
     tax_est = compute_tax_estimate(db, ctx, today.year, scope=valid_scope)
     q_amounts = {str(q["quarter"]): int(q.get("recommended_payment_minor", 0)) for q in tax_est.get("quarterly_schedule", [])}
+    state_code = str(tax_est.get("state_code") or "CA")
+    state_agency = str(tax_est.get("state_agency") or "CA FTB")
+    has_state_tax = tax_est.get("state_tax_type") not in ("none", None) and tax_est.get("tax_regime") != "non_us"
+    est_tag = f"IRS & {state_agency}" if has_state_tax else "IRS"
+    filing_tag = f"Federal & {state_code}" if has_state_tax else "Federal"
 
     # 1. Rolling 12-month Financial & Tax Calendar (within next 365 days)
     for yr in (today.year, today.year + 1):
         calendar_items: list[tuple[str, date, str, int, str]] = [
-            (f"tax-q4-{yr}", date(yr, 1, 15), "Q4 Estimated Tax Payment (IRS & CA FTB)", q_amounts.get("Q4", 0), "/taxes"),
-            (f"tax-q1-{yr}", date(yr, 4, 15), "Q1 Estimated Tax Payment (IRS & CA FTB)", q_amounts.get("Q1", 0), "/taxes"),
-            (f"tax-filing-{yr}", date(yr, 4, 15), "Federal & CA Tax Filing + Prior-Year IRA/HSA Deadline", 0, "/taxes"),
+            (f"tax-q4-{yr}", date(yr, 1, 15), f"Q4 Estimated Tax Payment ({est_tag})", q_amounts.get("Q4", 0), "/taxes"),
+            (f"tax-q1-{yr}", date(yr, 4, 15), f"Q1 Estimated Tax Payment ({est_tag})", q_amounts.get("Q1", 0), "/taxes"),
+            (f"tax-filing-{yr}", date(yr, 4, 15), f"{filing_tag} Tax Filing + Prior-Year IRA/HSA Deadline", 0, "/taxes"),
             (f"fbar-initial-{yr}", date(yr, 4, 15), "FBAR Filing Deadline (FinCEN Form 114 — Foreign Accounts > $10k)", 0, "/taxes"),
-            (f"tax-q2-{yr}", date(yr, 6, 15), "Q2 Estimated Tax Payment (IRS & CA FTB)", q_amounts.get("Q2", 0), "/taxes"),
-            (f"tax-q3-{yr}", date(yr, 9, 15), "Q3 Estimated Tax Payment (IRS & CA FTB)", q_amounts.get("Q3", 0), "/taxes"),
+            (f"tax-q2-{yr}", date(yr, 6, 15), f"Q2 Estimated Tax Payment ({est_tag})", q_amounts.get("Q2", 0), "/taxes"),
+            (f"tax-q3-{yr}", date(yr, 9, 15), f"Q3 Estimated Tax Payment ({est_tag})", q_amounts.get("Q3", 0), "/taxes"),
             (f"fbar-ext-{yr}", date(yr, 10, 15), "FBAR Auto-Extension & Extended Tax Filing (FinCEN Form 114)", 0, "/taxes"),
             (f"benefits-oe-{yr}", date(yr, 11, 1), "Q4 Benefits Open Enrollment (Health, HSA, FSA, 401k)", 0, "/tax"),
             (f"yearend-review-{yr}", date(yr, 12, 15), "Year-End Tax & Contributions Review (401k, 529, FSA, TLH)", 0, "/taxes"),

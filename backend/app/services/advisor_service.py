@@ -121,8 +121,17 @@ def generate_recommendations(
     port_score = max(0, min(20, port_score))
     port_metric = "Well diversified" if port_score >= 16 else ("Needs attention" if port_score < 12 else "Moderate concentration")
 
-    # --- Pillar 2: Tax Optimization (CA MFJ) ---
+    # --- Pillar 2: Tax Optimization (Multi-State & All Filers) ---
     tax_est = compute_tax_estimate(db, ctx, year)
+    state_code = str(tax_est.get("state_code") or "CA")
+    state_name = str(tax_est.get("state_name") or "California")
+    state_agency = str(tax_est.get("state_agency") or "CA FTB")
+    filing_short = str(tax_est.get("filing_status_short") or "MFJ")
+    is_non_us = tax_est.get("tax_regime") == "non_us"
+    has_state_tax = tax_est.get("state_tax_type") not in ("none", None) and not is_non_us
+    tax_label = "Non-US" if is_non_us else (f"{state_code} {filing_short}" if state_code != "NONE" else f"Fed {filing_short}")
+    agency_label = "IRS" if not has_state_tax else f"IRS / {state_agency}"
+
     stubs = list(
         db.scalars(
             select(PaystubSnapshot).where(
@@ -130,17 +139,21 @@ def generate_recommendations(
             )
         )
     )
-    if tax_est.get("status") == "needs_setup":
+    if is_non_us:
+        tax_score = 18
+        tax_metric = "Non-US / exempt profile"
+    elif tax_est.get("status") == "needs_setup":
         tax_score = 10
-        tax_metric = "Add paystub for CA MFJ"
+        tax_metric = f"Add paystub ({tax_label})"
+        jurisdiction_phrase = "Federal" if not has_state_tax else f"Federal + {state_name}"
         recs.append(
             {
                 "id": f"tax-setup-paystub-{year}",
                 "pillar": "tax",
                 "severity": "low",
-                "title": "Add Paystub or W-2 to Estimate CA MFJ Taxes",
+                "title": f"Add Paystub or W-2 to Estimate {tax_label} Taxes",
                 "rationale": "No YTD paystubs or income have been entered yet for this tax year.",
-                "impact_estimate": "Unlock Federal + California quarterly tax & safe-harbor estimates",
+                "impact_estimate": f"Unlock {jurisdiction_phrase} quarterly tax & safe-harbor estimates",
                 "action_label": "Open Tax Estimator",
                 "action_url": "/tax",
             }
@@ -150,12 +163,12 @@ def generate_recommendations(
         tax_metric = f"Gap {_fmt_usd(tax_est['safe_harbor_gap_minor'])}"
         recs.append(
             {
-                "id": f"tax-ca-mfj-safe-harbor-{year}",
+                "id": f"tax-safe-harbor-{year}",
                 "pillar": "tax",
                 "severity": "high",
-                "title": f"Close {year} CA MFJ Safe-Harbor Tax Gap",
+                "title": f"Close {year} {tax_label} Safe-Harbor Tax Gap",
                 "rationale": f"Projected withholding trails safe-harbor target by {_fmt_usd(tax_est['safe_harbor_gap_minor'])} (Total Est. Liability: {_fmt_usd(tax_est['total_liability_minor'])}).",
-                "impact_estimate": "Avoid IRS/FTB underpayment penalties via W-4/DE-4 or Q1–Q4 payments",
+                "impact_estimate": f"Avoid {agency_label} underpayment penalties via W-4 adjustment or Q1–Q4 payments",
                 "action_label": "Open Tax Estimator",
                 "action_url": "/tax",
             }
@@ -163,17 +176,17 @@ def generate_recommendations(
     else:
         has_401k_or_hsa = any((s.ytd_pretax_401k_minor > 0 or s.ytd_pretax_hsa_minor > 0) for s in stubs)
         tax_score = 20 if has_401k_or_hsa else 17
-        tax_metric = "CA MFJ on track"
+        tax_metric = f"{tax_label} on track"
 
-    if stubs and any(s.ytd_pretax_hsa_minor > 0 for s in stubs):
+    if tax_est.get("hsa_state_nonconforming") and stubs and any(s.ytd_pretax_hsa_minor > 0 for s in stubs):
         recs.append(
             {
-                "id": f"tax-ca-hsa-nonconformity-{year}",
+                "id": f"tax-{state_code.lower()}-hsa-nonconformity-{year}",
                 "pillar": "tax",
                 "severity": "low",
-                "title": "Remember California HSA State Non-Conformity",
-                "rationale": "California taxes HSA contributions and earnings at the state level even though they are federal pre-tax.",
-                "impact_estimate": "Already accounted for in your CA MFJ estimator",
+                "title": f"Remember {state_name} HSA State Non-Conformity",
+                "rationale": f"{state_name} taxes HSA contributions and earnings at the state level even though they are federal pre-tax.",
+                "impact_estimate": f"Already accounted for in your {tax_label} estimator",
                 "action_label": "Open Tax Estimator",
                 "action_url": "/tax",
             }
@@ -224,7 +237,7 @@ def generate_recommendations(
                         "severity": "low",
                         "title": f"Mortgage Interest Paid YTD: {_fmt_usd(int(liab.ytd_interest_paid_minor or 0))}",
                         "rationale": f"{acc.name} has {_fmt_usd(int(liab.ytd_interest_paid_minor or 0))} in YTD mortgage interest (compare itemized vs. standard deduction).",
-                        "impact_estimate": "Factor into Schedule A / CA MFJ itemized deduction check",
+                        "impact_estimate": "Factor into Schedule A / state itemized deduction check",
                         "action_label": "Open Tax Estimator",
                         "action_url": "/tax",
                     }

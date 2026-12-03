@@ -97,7 +97,7 @@ export function FederalStateTaxCard({
           },
           {
             label: 'Estimated tax',
-            tip: 'Projected full-year liability using MFJ brackets',
+            tip: `Projected full-year liability using ${estimate.filing_status_label ?? estimate.filing_status.toUpperCase()} brackets`,
             node: <SensitiveValue kind="money" amountMinor={estTaxMinor} showCents={false} />,
           },
           {

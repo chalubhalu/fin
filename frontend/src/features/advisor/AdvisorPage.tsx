@@ -67,7 +67,7 @@ export function AdvisorPage({ onNavigate }: { onNavigate: (r: NavRoute) => void 
           <div>
             <h2 className="text-base font-semibold">Local Financial Advisor</h2>
             <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              100% local read-only 4-pillar analysis across Portfolio, CA MFJ Tax, Cashflow, and Forecast
+              100% local read-only 4-pillar analysis across Portfolio, Multi-State Tax, Cashflow, and Forecast
             </p>
           </div>
         </div>

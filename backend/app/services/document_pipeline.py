@@ -22,7 +22,6 @@ from app.db.models import (
     PaystubSnapshot,
     PortfolioStatement,
     Security,
-    TaxProfile,
     Transaction,
     User,
     new_uuid,
@@ -1186,24 +1185,14 @@ def route_uploaded_document(
         ca_tax = int(actuals.get("ca_total_tax_minor") or 0)
         itemized = int(actuals.get("fed_deduction_minor") or actuals.get("mortgage_interest_minor") or 0)
 
-        prof_curr = db.scalar(
-            select(TaxProfile).where(and_(TaxProfile.household_id == ctx.household_id, TaxProfile.tax_year == filing_year))
-        )
-        if prof_curr is None:
-            prof_curr = TaxProfile(household_id=ctx.household_id, tax_year=filing_year, filing_status="mfj", state="CA")
-            db.add(prof_curr)
-            db.flush()
+        from app.services.tax_service import get_or_create_tax_profile
+
+        prof_curr = get_or_create_tax_profile(db, ctx.household_id, filing_year, commit=False)
         if itemized > 0 and prof_curr.itemized_deductions_minor == 0:
             prof_curr.itemized_deductions_minor = itemized
 
         next_yr = filing_year + 1
-        prof_next = db.scalar(
-            select(TaxProfile).where(and_(TaxProfile.household_id == ctx.household_id, TaxProfile.tax_year == next_yr))
-        )
-        if prof_next is None:
-            prof_next = TaxProfile(household_id=ctx.household_id, tax_year=next_yr, filing_status="mfj", state="CA")
-            db.add(prof_next)
-            db.flush()
+        prof_next = get_or_create_tax_profile(db, ctx.household_id, next_yr, commit=False)
         if fed_tax > 0:
             prof_next.prior_year_fed_tax_minor = fed_tax
         if ca_tax > 0:

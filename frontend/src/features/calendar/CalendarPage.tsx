@@ -97,7 +97,7 @@ export function CalendarPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
           <div>
             <h2 className="text-base font-semibold">12-Month Financial &amp; Tax Calendar</h2>
             <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              IRS/FTB deadlines, FBAR, Open Enrollment, Forecast milestones &amp; custom reminders
+              Federal &amp; State tax deadlines, FBAR, Open Enrollment, Forecast milestones &amp; custom reminders
             </p>
           </div>
         </div>

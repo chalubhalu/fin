@@ -49,6 +49,12 @@ import type {
   VaultDocumentDTO,
   WealthStrategiesResponse,
 } from '../types/api';
+import {
+  DEFAULT_FILING_STATUSES,
+  DEFAULT_US_STATES,
+  findFilingStatusOption,
+  findTaxStateOption,
+} from './tax-jurisdictions';
 
 export {
   disableBrowserDemoMode,
@@ -97,6 +103,23 @@ const DEMO_HOUSEHOLD: AuthMeResponse['household'] = {
   id: HOUSEHOLD_ID,
   name: 'Alex & Jordan Chen Household',
   base_currency: 'USD',
+  default_filing_status: 'mfj',
+  default_tax_state: 'CA',
+};
+
+let demoLlmSettings = {
+  provider: 'disabled',
+  base_url: 'http://127.0.0.1:11434',
+  model: 'gemma3:4b',
+  default_model: 'gemma3:4b',
+  timeout_seconds: 15,
+  source: 'demo',
+  recommended_models: [
+    { id: 'gemma3:4b', label: 'Gemma 3 4B (Recommended Default — Fast, ~3.3 GB RAM)' },
+    { id: 'gemma3:12b', label: 'Gemma 3 12B (High Accuracy — ~8.1 GB RAM)' },
+    { id: 'qwen2.5:7b', label: 'Qwen 2.5 7B (Structured Math & Finance)' },
+    { id: 'llama3.2:3b', label: 'Llama 3.2 3B (Ultra-Light CPU Friendly)' },
+  ],
 };
 
 const DEMO_ACCOUNTS: AccountDTO[] = [
@@ -1893,15 +1916,30 @@ function buildCashflowSummary(month: string, months: number, source: string): Ca
 function buildTaxEstimate(taxYear: number): TaxEstimateResponse {
   const is2025 = taxYear === 2025;
   const profile = demoTaxProfiles[taxYear] ?? demoTaxProfiles[2026]!;
-  if (is2025) {
+  const fsOpt = findFilingStatusOption(profile.filing_status);
+  const stOpt = findTaxStateOption(profile.state);
+  const isNonUs = fsOpt.code === 'non_us';
+  const hasStateTax = stOpt.tax_type !== 'none' && !isNonUs;
+
+  if (is2025 && profile.filing_status === 'mfj' && profile.state === 'CA') {
     return {
       status: 'ready',
       missing: [],
       tax_year: 2025,
+      tax_regime: 'us',
       filing_status: 'mfj',
+      filing_status_label: fsOpt.label,
+      filing_status_short: fsOpt.short_label,
+      state_code: 'CA',
+      state_name: 'California',
+      state_agency: 'CA FTB',
+      state_tax_type: 'progressive',
+      hsa_state_nonconforming: true,
       state: {
         label: 'California FTB',
         state_code: 'CA',
+        agency: 'CA FTB',
+        tax_type: 'progressive',
         period_label: '2025 Filed Return',
         taxable_income_minor: 38_920_000,
         estimated_tax_minor: 3_410_000,
@@ -1924,11 +1962,14 @@ function buildTaxEstimate(taxYear: number): TaxEstimateResponse {
       pretax_deductions_minor: 5_115_000,
       agi_minor: 42_150_000,
       fed_taxable_income_minor: 38_530_000,
+      state_taxable_income_minor: 38_920_000,
       ca_taxable_income_minor: 38_920_000,
       fed_liability_minor: 7_980_000,
+      state_liability_minor: 3_410_000,
       ca_liability_minor: 3_410_000,
       total_liability_minor: 11_390_000,
       projected_fed_withheld_minor: 8_340_000,
+      projected_state_withheld_minor: 3_250_000,
       projected_ca_withheld_minor: 3_250_000,
       projected_total_withheld_minor: 11_590_000,
       net_balance_due_minor: -200_000,
@@ -1939,54 +1980,89 @@ function buildTaxEstimate(taxYear: number): TaxEstimateResponse {
     };
   }
 
+  const stateLiab = !hasStateTax
+    ? 0
+    : stOpt.code === 'CA'
+      ? 3_560_000
+      : stOpt.tax_type === 'flat'
+        ? 1_850_000
+        : 2_650_000;
+  const fedLiab = isNonUs
+    ? 0
+    : fsOpt.code === 'single' || fsOpt.code === 'mfs'
+      ? 9_920_000
+      : fsOpt.code === 'hoh'
+        ? 9_120_000
+        : 8_240_000;
+  const totalLiab = fedLiab + stateLiab;
+  const stateWithheld = hasStateTax ? 3_500_000 + profile.quarterly_payments_made_minor : profile.quarterly_payments_made_minor;
+  const fedWithheld = isNonUs ? 0 : 8_150_000;
+
   return {
     status: 'ok',
     tax_year: taxYear,
-    filing_status: profile.filing_status,
+    tax_regime: isNonUs ? 'non_us' : 'us',
+    filing_status: fsOpt.code,
+    filing_status_label: fsOpt.label,
+    filing_status_short: fsOpt.short_label,
+    state_code: stOpt.code,
+    state_name: stOpt.name,
+    state_agency: stOpt.agency,
+    state_tax_type: stOpt.tax_type,
+    hsa_state_nonconforming: !stOpt.hsa_conforms && !isNonUs,
     state: {
-      label: 'California FTB',
-      state_code: 'CA',
+      label: stOpt.name,
+      state_code: stOpt.code,
+      agency: stOpt.agency,
+      tax_type: stOpt.tax_type,
       period_label: `Jan ${taxYear} - Dec ${taxYear}`,
-      taxable_income_minor: 40_100_000,
-      estimated_tax_minor: 3_560_000,
-      taxes_paid_minor: 3_500_000 + profile.quarterly_payments_made_minor,
-      effective_rate_bps: 828,
-      balance_due_minor: Math.max(0, 3_560_000 - (3_500_000 + profile.quarterly_payments_made_minor)),
+      taxable_income_minor: hasStateTax ? 40_100_000 : 0,
+      estimated_tax_minor: stateLiab,
+      taxes_paid_minor: stateWithheld,
+      effective_rate_bps: hasStateTax ? Math.round((stateLiab / 40_100_000) * 10000) : 0,
+      balance_due_minor: Math.max(0, stateLiab - stateWithheld),
       next_due_date: `${taxYear + 1}-01-15`,
     },
     federal: {
-      label: 'Federal IRS (Form 1040)',
+      label: isNonUs ? 'Non-US (Exempt)' : 'Federal IRS (Form 1040)',
       period_label: `Jan ${taxYear} - Dec ${taxYear}`,
-      taxable_income_minor: 39_680_000,
-      estimated_tax_minor: 8_240_000,
-      taxes_paid_minor: 8_150_000,
-      effective_rate_bps: 1916,
-      balance_due_minor: 90_000,
+      taxable_income_minor: isNonUs ? 0 : 39_680_000,
+      estimated_tax_minor: fedLiab,
+      taxes_paid_minor: fedWithheld,
+      effective_rate_bps: isNonUs ? 0 : Math.round((fedLiab / 39_680_000) * 10000),
+      balance_due_minor: Math.max(0, fedLiab - fedWithheld),
       next_due_date: `${taxYear + 1}-01-15`,
     },
     annualized_gross_minor: 43_000_000,
     pretax_deductions_minor: 5_115_000,
     agi_minor: 43_000_000 + profile.other_income_minor,
-    fed_taxable_income_minor: 39_680_000,
-    ca_taxable_income_minor: 40_100_000,
-    fed_liability_minor: 8_240_000,
-    ca_liability_minor: 3_560_000,
-    total_liability_minor: 11_800_000,
-    projected_fed_withheld_minor: 8_150_000,
-    projected_ca_withheld_minor: 3_500_000 + profile.quarterly_payments_made_minor,
-    projected_total_withheld_minor: 11_650_000 + profile.quarterly_payments_made_minor,
-    net_balance_due_minor: 150_000,
-    safe_harbor_target_minor: 12_529_000,
-    safe_harbor_gap_minor: 285_000,
+    fed_taxable_income_minor: isNonUs ? 0 : 39_680_000,
+    state_taxable_income_minor: hasStateTax ? 40_100_000 : 0,
+    ca_taxable_income_minor: hasStateTax ? 40_100_000 : 0,
+    fed_liability_minor: fedLiab,
+    state_liability_minor: stateLiab,
+    ca_liability_minor: stateLiab,
+    total_liability_minor: totalLiab,
+    projected_fed_withheld_minor: fedWithheld,
+    projected_state_withheld_minor: stateWithheld,
+    projected_ca_withheld_minor: stateWithheld,
+    projected_total_withheld_minor: fedWithheld + stateWithheld,
+    net_balance_due_minor: Math.max(0, totalLiab - (fedWithheld + stateWithheld)),
+    safe_harbor_target_minor: Math.round(totalLiab * 0.9),
+    safe_harbor_gap_minor: Math.max(0, Math.round(totalLiab * 0.9) - (fedWithheld + stateWithheld)),
     quarterly_schedule: [
-      { quarter: 'Q4', due_date: `${taxYear + 1}-01-15`, recommended_payment_minor: 285_000 },
+      {
+        quarter: 'Q4',
+        due_date: `${taxYear + 1}-01-15`,
+        recommended_payment_minor: Math.max(0, Math.round(totalLiab * 0.9) - (fedWithheld + stateWithheld)),
+      },
     ],
-    ss_liability_minor: 2_083_200,
-    medicare_liability_minor: 623_500,
-    additional_medicare_minor: 162_000,
+    ss_liability_minor: isNonUs ? 0 : 2_083_200,
+    medicare_liability_minor: isNonUs ? 0 : 623_500,
+    additional_medicare_minor: isNonUs ? 0 : 162_000,
     employer_401k_match_minor: 1_700_000,
-    fica_total_withheld_minor: 2_868_700,
-    fica_total_liability_minor: 2_868_700,
+    fica_total_withheld_minor: isNonUs ? 0 : 2_868_700,
+    fica_total_liability_minor: isNonUs ? 0 : 2_868_700,
     filed_return: null,
   };
 }
@@ -2327,6 +2403,19 @@ export async function handleDemoApiRequest(
         avatar_color: u.avatar_color ?? null,
       })),
     };
+  }
+
+  if (pathname === '/api/v1/household/tax-defaults' && method === 'PATCH') {
+    const body = (options?.body as { default_filing_status?: string; default_tax_state?: string }) ?? {};
+    if (body.default_filing_status) {
+      DEMO_HOUSEHOLD.default_filing_status = body.default_filing_status;
+      if (demoTaxProfiles[2026]) demoTaxProfiles[2026].filing_status = body.default_filing_status;
+    }
+    if (body.default_tax_state) {
+      DEMO_HOUSEHOLD.default_tax_state = body.default_tax_state;
+      if (demoTaxProfiles[2026]) demoTaxProfiles[2026].state = body.default_tax_state;
+    }
+    return { household: DEMO_HOUSEHOLD };
   }
 
   if (pathname === '/api/v1/household/summary') {
@@ -3245,6 +3334,13 @@ export async function handleDemoApiRequest(
     }
   }
 
+  if (pathname === '/api/v1/tax/jurisdictions') {
+    return {
+      filing_statuses: DEFAULT_FILING_STATUSES,
+      states: DEFAULT_US_STATES,
+    };
+  }
+
   if (pathname === '/api/v1/tax/profile') {
     if (method === 'PUT' && options?.body && typeof options.body === 'object') {
       const incoming = options.body as Partial<TaxProfile>;
@@ -3717,6 +3813,33 @@ export async function handleDemoApiRequest(
       ...(found?.created_at ? { created_at: found.created_at } : {}),
     };
     return res;
+  }
+
+  if (pathname === '/api/v1/system/llm') {
+    if (method === 'PUT' && options?.body && typeof options.body === 'object') {
+      const b = options.body as { provider?: string; base_url?: string; model?: string };
+      demoLlmSettings = {
+        ...demoLlmSettings,
+        ...(b.provider ? { provider: b.provider } : {}),
+        ...(b.base_url ? { base_url: b.base_url } : {}),
+        ...(b.model ? { model: b.model } : {}),
+      };
+    }
+    return demoLlmSettings;
+  }
+
+  if (pathname === '/api/v1/system/llm/test' && method === 'POST') {
+    const b = (options?.body as { provider?: string; base_url?: string; model?: string }) ?? {};
+    return {
+      reachable: false,
+      provider: b.provider ?? demoLlmSettings.provider,
+      base_url: b.base_url ?? demoLlmSettings.base_url,
+      model: b.model ?? demoLlmSettings.model,
+      installed_models: [],
+      model_available: false,
+      error: 'Browser Demo runs offline without a local loopback daemon.',
+      install_hint: `ollama pull ${b.model ?? 'gemma3:4b'}`,
+    };
   }
 
   if (pathname === '/api/v1/system/finance-audit') {

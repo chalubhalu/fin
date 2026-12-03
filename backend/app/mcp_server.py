@@ -44,7 +44,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_tax_summary",
-        "description": "Read-only Federal & California MFJ tax estimate for a given tax year.",
+        "description": "Read-only Federal & multi-state (all 50 US states + DC / non-US) tax estimate for a given tax year.",
         "inputSchema": {
             "type": "object",
             "properties": {

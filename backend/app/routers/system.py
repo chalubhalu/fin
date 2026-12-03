@@ -20,6 +20,7 @@ from app.services.backup_service import (
 )
 from app.services.egress_monitor import egress_monitor
 from app.services.finance_audit_service import run_first_principles_audit
+from app.services.llm_provider import DEFAULT_LLM_MODEL, llm_manager
 
 router = APIRouter(prefix="/api/v1", tags=["system"])
 
@@ -34,6 +35,19 @@ class BackupDirUpdateRequest(BaseModel):
 
 class BackupVerifyPathRequest(BaseModel):
     path: str
+
+
+class LlmSettingsUpdateRequest(BaseModel):
+    provider: str = "disabled"
+    base_url: str | None = None
+    model: str = DEFAULT_LLM_MODEL
+    timeout_seconds: float = 15.0
+
+
+class LlmTestRequest(BaseModel):
+    provider: str | None = None
+    base_url: str | None = None
+    model: str | None = None
 
 
 @router.get("/system/deployment-status")
@@ -174,3 +188,36 @@ def post_system_backups_verify(
     settings: Settings = Depends(get_app_settings),
 ) -> dict:
     return verify_sync_encrypted_backup(payload.path, settings)
+
+
+@router.get("/system/llm")
+def get_system_llm(
+    _ctx: ViewerContext = Depends(get_viewer_context),
+) -> dict:
+    return llm_manager.get_settings_dto()
+
+
+@router.put("/system/llm")
+def put_system_llm(
+    payload: LlmSettingsUpdateRequest,
+    _ctx: ViewerContext = Depends(get_viewer_context),
+) -> dict:
+    return llm_manager.update_settings(
+        provider=payload.provider,
+        base_url=payload.base_url,
+        model=payload.model,
+        timeout_seconds=payload.timeout_seconds,
+    )
+
+
+@router.post("/system/llm/test")
+def post_system_llm_test(
+    payload: LlmTestRequest | None = None,
+    _ctx: ViewerContext = Depends(get_viewer_context),
+) -> dict:
+    req = payload or LlmTestRequest()
+    return llm_manager.test_connection(
+        provider=req.provider,
+        base_url=req.base_url,
+        model=req.model,
+    )

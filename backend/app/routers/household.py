@@ -13,11 +13,12 @@ from sqlalchemy import and_, delete, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_app_settings
-from app.db.models import AuditLog, Household, HouseholdDependent, User
+from app.db.models import AuditLog, Household, HouseholdDependent, TaxProfile, User
 from app.db.repository import ViewerContext
 from app.errors import ApiError
 from app.security.auth import get_db, get_viewer_context
 from app.security.crypto import KeyEnvelope
+from app.services.tax_tables import VALID_FILING_STATUSES, US_STATE_TAX_RULES
 from app.services.vault_service import enroll_household_member
 
 router = APIRouter(prefix="/api/v1", tags=["household"])
@@ -174,6 +175,8 @@ def get_household_summary(
             "id": household.id,
             "name": household.name,
             "base_currency": household.base_currency,
+            "default_filing_status": household.default_filing_status,
+            "default_tax_state": household.default_tax_state,
         },
         "active_user_id": ctx.user_id,
         "members": [_member_dto(m) for m in members],
@@ -182,6 +185,71 @@ def get_household_summary(
             "joint_in_individual_views": "excluded",
         },
         "demographics": _compute_demographics(db, ctx.household_id),
+    }
+
+
+class HouseholdTaxDefaultsPatchRequest(BaseModel):
+    default_filing_status: str | None = Field(default=None, max_length=16)
+    default_tax_state: str | None = Field(default=None, max_length=8)
+    sync_active_year: bool = True
+    tax_year: int = Field(default=2026, ge=2020, le=2035)
+
+
+@router.patch("/household/tax-defaults")
+def patch_household_tax_defaults(
+    payload: HouseholdTaxDefaultsPatchRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    household = db.scalar(select(Household).where(Household.id == ctx.household_id))
+    if household is None:
+        raise ApiError("NOT_FOUND", "Household not found.", status_code=404)
+
+    if payload.default_filing_status is not None:
+        fs = payload.default_filing_status.strip().lower()
+        if fs not in VALID_FILING_STATUSES:
+            raise ApiError("VALIDATION_ERROR", f"Unsupported filing status: {payload.default_filing_status}", status_code=422)
+        household.default_filing_status = fs
+
+    if payload.default_tax_state is not None:
+        st = payload.default_tax_state.strip().upper()
+        if st not in US_STATE_TAX_RULES:
+            raise ApiError("VALIDATION_ERROR", f"Unsupported tax state: {payload.default_tax_state}", status_code=422)
+        household.default_tax_state = st
+
+    if payload.sync_active_year:
+        prof = db.scalar(
+            select(TaxProfile).where(
+                and_(TaxProfile.household_id == ctx.household_id, TaxProfile.tax_year == payload.tax_year)
+            )
+        )
+        if prof is not None:
+            prof.filing_status = household.default_filing_status
+            prof.state = household.default_tax_state
+
+    db.add(
+        AuditLog(
+            household_id=ctx.household_id,
+            actor_user_id=ctx.user_id,
+            action="household.tax_defaults_update",
+            target_type="household",
+            target_id=ctx.household_id,
+            metadata_json=(
+                f'{{"default_filing_status":"{household.default_filing_status}",'
+                f'"default_tax_state":"{household.default_tax_state}"}}'
+            ),
+        )
+    )
+    db.commit()
+    db.refresh(household)
+    return {
+        "household": {
+            "id": household.id,
+            "name": household.name,
+            "base_currency": household.base_currency,
+            "default_filing_status": household.default_filing_status,
+            "default_tax_state": household.default_tax_state,
+        }
     }
 
 

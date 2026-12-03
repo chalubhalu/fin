@@ -40,6 +40,8 @@ class Household(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     base_currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD")
+    default_filing_status: Mapped[str] = mapped_column(String(16), nullable=False, default="mfj")
+    default_tax_state: Mapped[str] = mapped_column(String(8), nullable=False, default="CA")
     created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
 
 

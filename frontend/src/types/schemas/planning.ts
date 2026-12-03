@@ -1,0 +1,377 @@
+import { z } from 'zod';
+import { ViewScopeSchema } from './common';
+
+export const AccountAssumptionSchema = z.object({
+  account_id: z.string(),
+  account_name: z.string(),
+  account_class: z.string(),
+  expected_annual_return_bps: z.number().int(),
+  monthly_contribution_minor: z.number().int(),
+});
+
+export const ProjectionAssumptionsResponseSchema = z.object({
+  use_cashflow_savings: z.boolean().default(true),
+  cashflow_scenario: z.enum(['low', 'typical', 'high']).default('typical'),
+  use_unified_return: z.boolean().default(true),
+  unified_return_bps: z.number().int().default(700),
+  inflation_bps: z.number().int(),
+  horizon_years: z.number().int(),
+  account_assumptions: z.array(AccountAssumptionSchema),
+});
+export type ProjectionAssumptionsResponse = z.infer<typeof ProjectionAssumptionsResponseSchema>;
+
+export const MilestoneDTOSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  target_year: z.number().int(),
+  category: z.string(),
+  target_amount_minor: z.number().int(),
+  impact_minor: z.number().int(),
+  linked_person_name: z.string().nullable().optional(),
+});
+export type MilestoneDTO = z.infer<typeof MilestoneDTOSchema>;
+
+export const MilestonesListResponseSchema = z.object({
+  milestones: z.array(MilestoneDTOSchema),
+});
+
+export const ForecastMilestoneHitSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  category: z.string(),
+  target_amount_minor: z.number().int(),
+  impact_minor: z.number().int(),
+  funded: z.boolean(),
+  gap_minor: z.number().int(),
+});
+
+export const ForecastPointSchema = z.object({
+  year: z.number().int(),
+  partner_ages: z.array(z.object({ name: z.string(), age: z.number().int().nullable() })),
+  dependent_ages: z.array(z.object({ name: z.string(), age: z.number().int().nullable() })),
+  nominal_net_worth_minor: z.number().int(),
+  real_net_worth_minor: z.number().int(),
+  milestones_hit: z.array(ForecastMilestoneHitSchema),
+});
+export type ForecastPoint = z.infer<typeof ForecastPointSchema>;
+
+export const ForecastAssumptionsSummarySchema = z.object({
+  use_cashflow_savings: z.boolean(),
+  cashflow_scenario: z.enum(['low', 'typical', 'high']),
+  effective_monthly_savings_minor: z.number().int(),
+  cashflow_monthly_savings_low_minor: z.number().int(),
+  cashflow_monthly_savings_typical_minor: z.number().int(),
+  cashflow_monthly_savings_high_minor: z.number().int(),
+  use_unified_return: z.boolean(),
+  unified_return_bps: z.number().int(),
+  inflation_bps: z.number().int(),
+  horizon_years: z.number().int(),
+});
+
+export const UsBenchmarkSchema = z.object({
+  age_bracket: z.string(),
+  p50_minor: z.number().int(),
+  p75_minor: z.number().int(),
+  p90_minor: z.number().int(),
+  p95_minor: z.number().int(),
+  p99_minor: z.number().int(),
+  current_percentile: z.number().int(),
+  projected_percentile: z.number().int(),
+  summary_label: z.string(),
+  source: z.string(),
+});
+export type UsBenchmark = z.infer<typeof UsBenchmarkSchema>;
+
+export const EnrichedMilestoneSummarySchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  category: z.string(),
+  target_year: z.number().int(),
+  target_amount_minor: z.number().int(),
+  impact_minor: z.number().int(),
+  linked_person_name: z.string().nullable().optional(),
+  progress_bps: z.number().int(),
+  years_remaining: z.number().int(),
+  projected_hit_year: z.number().int().nullable(),
+  years_ahead_or_behind: z.number().int().nullable(),
+  extra_monthly_needed_minor: z.number().int(),
+  funded: z.boolean(),
+  gap_minor: z.number().int(),
+});
+export type EnrichedMilestoneSummary = z.infer<typeof EnrichedMilestoneSummarySchema>;
+
+export const ForecastResponseSchema = z.object({
+  status: z.enum(['ok', 'ready', 'needs_setup']).optional(),
+  missing: z.array(z.string()).optional(),
+  scope: ViewScopeSchema,
+  base_year: z.number().int(),
+  horizon_years: z.number().int(),
+  inflation_bps: z.number().int(),
+  starting_net_worth_minor: z.number().int(),
+  ending_nominal_net_worth_minor: z.number().int(),
+  ending_real_net_worth_minor: z.number().int(),
+  points: z.array(ForecastPointSchema),
+  assumptions_summary: ForecastAssumptionsSummarySchema.optional(),
+  us_benchmark: UsBenchmarkSchema.optional(),
+  milestones_summary: z.array(EnrichedMilestoneSummarySchema).optional(),
+});
+export type ForecastResponse = z.infer<typeof ForecastResponseSchema>;
+
+export const AdvisorRecommendationSchema = z.object({
+  id: z.string(),
+  pillar: z.enum(['portfolio', 'tax', 'cashflow', 'forecast']),
+  severity: z.enum(['high', 'medium', 'low']),
+  title: z.string(),
+  rationale: z.string(),
+  impact_estimate: z.string(),
+  action_label: z.string(),
+  action_url: z.string(),
+  dismissed: z.boolean(),
+});
+export type AdvisorRecommendation = z.infer<typeof AdvisorRecommendationSchema>;
+
+export const HealthPillarSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  score: z.number().int(),
+  max_score: z.number().int(),
+  metric: z.string(),
+  status: z.enum(['strong', 'fair', 'needs_attention']),
+});
+export type HealthPillar = z.infer<typeof HealthPillarSchema>;
+
+export const HnwPercentileRungSchema = z
+  .object({
+    key: z.string().optional(),
+    label: z.string(),
+    percentile: z.number().optional(),
+    threshold_minor: z.number().int(),
+    reached: z.boolean().optional(),
+  })
+  .passthrough();
+export type HnwPercentileRung = z.infer<typeof HnwPercentileRungSchema>;
+
+export const HnwPositioningSchema = z
+  .object({
+    age_bracket: z.string().optional(),
+    net_worth_minor: z.number().int().optional(),
+    top_pct_label: z.string().nullable().optional(),
+    hnw_tier: z.string().nullable().optional(),
+    next_tier_label: z.string().nullable().optional(),
+    next_tier_threshold_minor: z.number().int().nullable().optional(),
+    gap_to_next_tier_minor: z.number().int().nullable().optional(),
+    ladder: z.array(HnwPercentileRungSchema).default([]),
+  })
+  .passthrough();
+export type HnwPositioning = z.infer<typeof HnwPositioningSchema>;
+
+export const AdvisorLearningModuleSchema = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    category: z.string().optional(),
+    summary: z.string().optional(),
+    description: z.string().optional(),
+    takeaways: z.array(z.string()).default([]),
+    key_takeaways: z.array(z.string()).default([]),
+    relevance_note: z.string().nullable().optional(),
+  })
+  .passthrough();
+export type AdvisorLearningModule = z.infer<typeof AdvisorLearningModuleSchema>;
+
+export const AdvisorRecommendationsResponseSchema = z.object({
+  scope: ViewScopeSchema,
+  generated_at: z.string(),
+  disclaimer: z.string(),
+  health_score: z.number().int().optional(),
+  health_grade: z.string().optional(),
+  health_pillars: z.array(HealthPillarSchema).optional(),
+  hnw_positioning: HnwPositioningSchema.nullable().optional(),
+  learning_modules: z.array(AdvisorLearningModuleSchema).optional(),
+  summary_counts: z.object({
+    high: z.number().int(),
+    medium: z.number().int(),
+    low: z.number().int(),
+  }),
+  recommendations: z.array(AdvisorRecommendationSchema),
+});
+export type AdvisorRecommendationsResponse = z.infer<typeof AdvisorRecommendationsResponseSchema>;
+
+export const UpcomingEventSchema = z.object({
+  id: z.string(),
+  kind: z.enum(['tax_deadline', 'milestone', 'sync_alert', 'bill_due']),
+  title: z.string(),
+  due_date: z.string(),
+  month_label: z.string(),
+  day_label: z.string(),
+  days_until: z.number().int(),
+  amount_minor: z.number().int().nullable().optional(),
+  severity: z.enum(['high', 'medium', 'low']),
+  action_url: z.string(),
+});
+export type UpcomingEvent = z.infer<typeof UpcomingEventSchema>;
+
+export const UpcomingEventsResponseSchema = z.object({
+  scope: ViewScopeSchema,
+  events: z.array(UpcomingEventSchema),
+});
+export type UpcomingEventsResponse = z.infer<typeof UpcomingEventsResponseSchema>;
+
+export const PendingActionSchema = z.object({
+  id: z.string(),
+  kind: z.enum(['clarification', 'expectation']),
+  severity: z.enum(['high', 'medium']),
+  title: z.string(),
+  description: z.string(),
+  cta_label: z.string(),
+  action_route: z.string(),
+  document_id: z.string().nullable().optional(),
+});
+export type PendingAction = z.infer<typeof PendingActionSchema>;
+
+export const PendingActionsResponseSchema = z.object({
+  scope: ViewScopeSchema,
+  actions: z.array(PendingActionSchema),
+});
+export type PendingActionsResponse = z.infer<typeof PendingActionsResponseSchema>;
+
+export const CalendarEventItemSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  event_date: z.string(),
+  category: z.string(),
+  source: z.string(),
+  amount_minor: z.number().int().nullable().optional(),
+  action_route: z.string().nullable().optional(),
+});
+export type CalendarEventItem = z.infer<typeof CalendarEventItemSchema>;
+
+export const CalendarMonthSchema = z.object({
+  month: z.number().int(),
+  month_name: z.string(),
+  events: z.array(CalendarEventItemSchema),
+});
+
+export const AnnualCalendarResponseSchema = z.object({
+  year: z.number().int(),
+  scope: ViewScopeSchema,
+  months: z.array(CalendarMonthSchema),
+});
+export type AnnualCalendarResponse = z.infer<typeof AnnualCalendarResponseSchema>;
+
+export const GoalMemberBreakdownSchema = z
+  .object({
+    user_id: z.string().optional(),
+    display_name: z.string().optional(),
+    name: z.string().optional(),
+    age: z.number().int().nullable().optional(),
+    limit_402g_minor: z.number().int().nullable().optional(),
+    limit_415c_minor: z.number().int().nullable().optional(),
+    limit_ira_minor: z.number().int().nullable().optional(),
+    contributed_minor: z.number().int().default(0),
+    target_minor: z.number().int().default(0),
+    eligible: z.boolean().optional(),
+    eligibility_note: z.string().nullable().optional(),
+    note: z.string().nullable().optional(),
+  })
+  .passthrough();
+export type GoalMemberBreakdown = z.infer<typeof GoalMemberBreakdownSchema>;
+
+export const AnnualGoalItemSchema = z.object({
+  id: z.string(),
+  key: z.string(),
+  title: z.string(),
+  category: z.string(),
+  target_minor: z.number().int(),
+  contributed_minor: z.number().int(),
+  remaining_minor: z.number().int(),
+  progress_bps: z.number().int(),
+  monthly_pace_needed_minor: z.number().int(),
+  is_auto_fed: z.boolean(),
+  is_custom: z.boolean(),
+  member_breakdown: z.array(GoalMemberBreakdownSchema).optional(),
+});
+export type AnnualGoalItem = z.infer<typeof AnnualGoalItemSchema>;
+
+export const AnnualGoalsResponseSchema = z.object({
+  year: z.number().int(),
+  scope: ViewScopeSchema,
+  goals: z.array(AnnualGoalItemSchema),
+});
+export type AnnualGoalsResponse = z.infer<typeof AnnualGoalsResponseSchema>;
+
+export const InsurancePolicySchema = z.object({
+  id: z.string(),
+  policy_type: z.string(),
+  label: z.string(),
+  provider: z.string().nullable().optional(),
+  coverage_minor: z.number().int(),
+  annual_premium_minor: z.number().int(),
+  renewal_date: z.string().nullable().optional(),
+  status: z.enum(['active', 'renewing_soon', 'coverage_gap']),
+  document_id: z.string().nullable().optional(),
+});
+export type InsurancePolicy = z.infer<typeof InsurancePolicySchema>;
+
+export const EstateChecklistItemSchema = z.object({
+  item_key: z.string(),
+  title: z.string(),
+  status: z.enum(['complete', 'in_progress', 'missing']),
+  document_id: z.string().nullable().optional(),
+  notes: z.string().nullable().optional(),
+});
+export type EstateChecklistItem = z.infer<typeof EstateChecklistItemSchema>;
+
+export const EstateReadinessResponseSchema = z.object({
+  scope: ViewScopeSchema,
+  policies: z.array(InsurancePolicySchema),
+  checklist: z.array(EstateChecklistItemSchema),
+});
+export type EstateReadinessResponse = z.infer<typeof EstateReadinessResponseSchema>;
+
+export const WealthStrategySchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  pillar: z.string(),
+  applicable: z.boolean(),
+  impact_minor: z.number().int(),
+  status: z.enum(['recommended', 'in_progress', 'completed', 'dismissed']),
+  summary: z.string(),
+  steps: z.array(z.string()),
+  action_route: z.string(),
+});
+export type WealthStrategy = z.infer<typeof WealthStrategySchema>;
+
+export const WealthStrategiesResponseSchema = z.object({
+  scope: ViewScopeSchema,
+  strategies: z.array(WealthStrategySchema),
+});
+export type WealthStrategiesResponse = z.infer<typeof WealthStrategiesResponseSchema>;
+
+export const MonteCarloBandSchema = z
+  .object({
+    year: z.number().int(),
+    p10_minor: z.number().int(),
+    p25_minor: z.number().int(),
+    p50_minor: z.number().int(),
+    p75_minor: z.number().int(),
+    p90_minor: z.number().int(),
+  })
+  .passthrough();
+export type MonteCarloBand = z.infer<typeof MonteCarloBandSchema>;
+
+export const MonteCarloResponseSchema = z
+  .object({
+    scope: ViewScopeSchema.optional(),
+    years: z.number().int(),
+    simulations: z.number().int(),
+    starting_net_worth_minor: z.number().int(),
+    target_net_worth_minor: z.number().int().default(0),
+    probability_of_success_bps: z.number().int().default(0),
+    final_p10_minor: z.number().int(),
+    final_p50_minor: z.number().int(),
+    final_p90_minor: z.number().int(),
+    bands: z.array(MonteCarloBandSchema).default([]),
+  })
+  .passthrough();
+export type MonteCarloResponse = z.infer<typeof MonteCarloResponseSchema>;

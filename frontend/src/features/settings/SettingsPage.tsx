@@ -8,8 +8,10 @@ import {
   Download,
   FolderSync,
   Globe,
+  Scale,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   WifiOff,
   XCircle,
 } from 'lucide-react';
@@ -18,16 +20,22 @@ import {
   BackupVerifyResponseSchema,
   DeploymentStatusResponseSchema,
   FinanceAuditResponseSchema,
+  HouseholdTaxDefaultsPatchResponseSchema,
+  LlmSettingsResponseSchema,
+  LlmTestResponseSchema,
   PrivacyEgressResponseSchema,
   SchedulerStatusResponseSchema,
+  TaxJurisdictionsResponseSchema,
   VaultBackupCreateResponseSchema,
   VaultBackupsResponseSchema,
   VaultBackupVerifyResponseSchema,
   type AuthMeResponse,
   type BackupVerifyResponse,
   type FinanceAuditResponse,
+  type LlmTestResponse,
   type VaultBackupVerifyResponse,
 } from '../../types/api';
+import { DEFAULT_FILING_STATUSES, DEFAULT_US_STATES } from '../../lib/tax-jurisdictions';
 import { useUiStore } from '../../stores/ui-store';
 import { FileDropzone } from '../../components/ui/FileDropzone';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
@@ -79,6 +87,114 @@ export function SettingsPage({
   const [syncBackupStatus, setSyncBackupStatus] = useState<string | null>(null);
   const [syncBackupError, setSyncBackupError] = useState<string | null>(null);
   const [verifyByPath, setVerifyByPath] = useState<Record<string, VaultBackupVerifyResponse>>({});
+
+  // Household Tax Defaults (50 States + DC + All Filers)
+  const [defaultFilingStatus, setDefaultFilingStatus] = useState(
+    session.household.default_filing_status ?? 'mfj',
+  );
+  const [defaultTaxState, setDefaultTaxState] = useState(
+    session.household.default_tax_state ?? 'CA',
+  );
+  const [taxDefaultsStatus, setTaxDefaultsStatus] = useState<string | null>(null);
+  const [taxDefaultsError, setTaxDefaultsError] = useState<string | null>(null);
+
+  // Local AI / LLM Engine (Gemma 3 Default)
+  const [llmProvider, setLlmProvider] = useState('disabled');
+  const [llmBaseUrl, setLlmBaseUrl] = useState('http://127.0.0.1:11434');
+  const [llmModel, setLlmModel] = useState('gemma3:4b');
+  const [llmStatusMsg, setLlmStatusMsg] = useState<string | null>(null);
+  const [llmErrorMsg, setLlmErrorMsg] = useState<string | null>(null);
+  const [llmTestResult, setLlmTestResult] = useState<LlmTestResponse | null>(null);
+
+  const jurisdictionsQuery = useQuery({
+    queryKey: ['tax', 'jurisdictions'],
+    queryFn: () =>
+      apiRequest('/api/v1/tax/jurisdictions', { schema: TaxJurisdictionsResponseSchema }),
+    retry: false,
+  });
+
+  const llmQuery = useQuery({
+    queryKey: ['system', 'llm'],
+    queryFn: () =>
+      apiRequest('/api/v1/system/llm', { schema: LlmSettingsResponseSchema }),
+    retry: false,
+  });
+
+  useEffect(() => {
+    const d = llmQuery.data;
+    if (!d) return;
+    if (d.provider) setLlmProvider(d.provider);
+    if (d.base_url) setLlmBaseUrl(d.base_url);
+    if (d.model) setLlmModel(d.model);
+  }, [llmQuery.data]);
+
+  const saveTaxDefaultsMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/household/tax-defaults', {
+        method: 'PATCH',
+        body: {
+          default_filing_status: defaultFilingStatus,
+          default_tax_state: defaultTaxState,
+          sync_active_year: true,
+        },
+        schema: HouseholdTaxDefaultsPatchResponseSchema,
+      }),
+    onSuccess: () => {
+      setTaxDefaultsError(null);
+      setTaxDefaultsStatus('Vault tax defaults updated.');
+      void queryClient.invalidateQueries({ queryKey: ['tax'] });
+      void queryClient.invalidateQueries({ queryKey: ['household'] });
+      void queryClient.invalidateQueries({ queryKey: ['auth'] });
+      void queryClient.invalidateQueries({ queryKey: ['advisor'] });
+    },
+    onError: (err) => {
+      setTaxDefaultsStatus(null);
+      setTaxDefaultsError(err instanceof ApiError ? err.message : 'Failed to update tax defaults.');
+    },
+  });
+
+  const saveLlmMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/system/llm', {
+        method: 'PUT',
+        body: {
+          provider: llmProvider,
+          base_url: llmBaseUrl,
+          model: llmModel || 'gemma3:4b',
+        },
+        schema: LlmSettingsResponseSchema,
+      }),
+    onSuccess: (res) => {
+      queryClient.setQueryData(['system', 'llm'], res);
+      setLlmErrorMsg(null);
+      setLlmStatusMsg(`Local AI settings saved (${res.provider === 'disabled' ? 'BM25 Only' : `${res.provider} · ${res.model}`}).`);
+    },
+    onError: (err) => {
+      setLlmStatusMsg(null);
+      setLlmErrorMsg(err instanceof ApiError ? err.message : 'Failed to update Local AI settings.');
+    },
+  });
+
+  const testLlmMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/system/llm/test', {
+        method: 'POST',
+        body: {
+          provider: llmProvider === 'disabled' ? 'ollama' : llmProvider,
+          base_url: llmBaseUrl,
+          model: llmModel || 'gemma3:4b',
+        },
+        schema: LlmTestResponseSchema,
+      }),
+    onSuccess: (res) => {
+      setLlmTestResult(res);
+      setLlmErrorMsg(res.reachable ? null : res.error ?? 'Local LLM server did not respond.');
+    },
+    onError: (err) => {
+      setLlmTestResult(null);
+      setLlmErrorMsg(err instanceof ApiError ? err.message : 'Failed to test local LLM endpoint.');
+    },
+  });
 
   const backupsQuery = useQuery({
     queryKey: ['system', 'backups'],
@@ -255,7 +371,9 @@ export function SettingsPage({
     dep?.deployment_mode === 'remote'
       ? dep.remote_proxy === 'cloudflare_access'
         ? 'Remote · Cloudflare Access'
-        : 'Remote · Tailscale HTTPS'
+        : dep.remote_proxy === 'render'
+          ? 'Remote · Render HTTPS'
+          : 'Remote · Tailscale HTTPS'
       : 'Local Loopback (127.0.0.1)';
 
   const egressData = egressQuery.data;
@@ -623,6 +741,247 @@ export function SettingsPage({
           >
             Lock Vault Now (⌘⇧L)
           </button>
+        </div>
+      </section>
+
+      {/* Household Tax Jurisdiction Defaults */}
+      <section
+        data-testid="household-tax-defaults-card"
+        className="rounded-[14px] border p-5 space-y-4"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex items-center gap-2">
+          <Scale className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
+          <div>
+            <h2 className="text-[15px] font-semibold">Vault Tax Profile Defaults</h2>
+            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              Applies to tax estimation, Advisor recommendations, and quarterly calendar deadlines across all 50 US states &amp; non-US profiles
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-medium mb-1">Default Filing Status</label>
+            <select
+              aria-label="Default Filing Status"
+              data-testid="settings-filing-status-select"
+              value={defaultFilingStatus}
+              onChange={(e) => setDefaultFilingStatus(e.target.value)}
+              className="w-full rounded-lg border px-3 py-1.5 text-sm"
+              style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+            >
+              {(jurisdictionsQuery.data?.filing_statuses ?? DEFAULT_FILING_STATUSES).map((fs) => (
+                <option key={fs.code} value={fs.code}>
+                  {fs.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1">Default State / Jurisdiction</label>
+            <select
+              aria-label="Default Tax State"
+              data-testid="settings-tax-state-select"
+              value={defaultTaxState}
+              onChange={(e) => setDefaultTaxState(e.target.value)}
+              className="w-full rounded-lg border px-3 py-1.5 text-sm"
+              style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+            >
+              {(jurisdictionsQuery.data?.states ?? DEFAULT_US_STATES).map((st) => (
+                <option key={st.code} value={st.code}>
+                  {st.code === 'NONE' ? st.name : `${st.name} (${st.code})`}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs">
+            {taxDefaultsError && <span style={{ color: 'var(--status-error)' }}>{taxDefaultsError}</span>}
+            {taxDefaultsStatus && <span style={{ color: 'var(--status-fresh)' }}>{taxDefaultsStatus}</span>}
+          </div>
+          <button
+            type="button"
+            data-testid="save-tax-defaults-btn"
+            disabled={saveTaxDefaultsMutation.isPending}
+            onClick={() => saveTaxDefaultsMutation.mutate()}
+            className="rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+            style={{ backgroundColor: 'var(--brand-primary)' }}
+          >
+            {saveTaxDefaultsMutation.isPending ? 'Saving…' : 'Save Tax Defaults'}
+          </button>
+        </div>
+      </section>
+
+      {/* Local AI / LLM Engine (Gemma 3 Default) */}
+      <section
+        data-testid="local-llm-settings-card"
+        className="rounded-[14px] border p-5 space-y-4"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
+            <div>
+              <h2 className="text-[15px] font-semibold">Local AI / LLM Engine</h2>
+              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                Optional loopback-only model for Document Q&amp;A synthesis (defaults to Gemma 3 4B)
+              </p>
+            </div>
+          </div>
+          <span
+            className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+            style={{
+              backgroundColor:
+                llmProvider === 'disabled' ? 'var(--bg-surface-subtle)' : 'var(--status-fresh-bg)',
+              color:
+                llmProvider === 'disabled' ? 'var(--text-secondary)' : 'var(--status-fresh)',
+            }}
+          >
+            {llmProvider === 'disabled' ? 'BM25 Retrieval Only' : `${llmProvider} · ${llmModel}`}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-medium mb-1">Provider Mode</label>
+            <select
+              aria-label="Local LLM Provider"
+              data-testid="llm-provider-select"
+              value={llmProvider}
+              onChange={(e) => {
+                const next = e.target.value;
+                setLlmProvider(next);
+                if (next === 'openai_compat' && llmBaseUrl.includes('11434')) {
+                  setLlmBaseUrl('http://127.0.0.1:1234/v1');
+                } else if (next === 'ollama' && llmBaseUrl.includes('1234')) {
+                  setLlmBaseUrl('http://127.0.0.1:11434');
+                }
+              }}
+              className="w-full rounded-lg border px-3 py-1.5 text-sm"
+              style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+            >
+              <option value="disabled">Disabled (BM25 Excerpts Only)</option>
+              <option value="ollama">Ollama (Local · Recommended)</option>
+              <option value="openai_compat">OpenAI-Compatible Local (LM Studio / llama.cpp / MLX)</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1">Model Identifier</label>
+            <input
+              type="text"
+              aria-label="Local LLM Model"
+              data-testid="llm-model-input"
+              value={llmModel}
+              onChange={(e) => setLlmModel(e.target.value)}
+              placeholder="gemma3:4b"
+              className="w-full rounded-lg border px-3 py-1.5 text-sm font-mono"
+              style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span style={{ color: 'var(--text-muted)' }}>Recommended:</span>
+          {(llmQuery.data?.recommended_models?.length
+            ? llmQuery.data.recommended_models
+            : [
+                { id: 'gemma3:4b', label: 'Gemma 3 4B' },
+                { id: 'gemma3:12b', label: 'Gemma 3 12B' },
+                { id: 'qwen2.5:7b', label: 'Qwen 2.5 7B' },
+                { id: 'llama3.2:3b', label: 'Llama 3.2 3B' },
+              ]
+          ).map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => setLlmModel(m.id)}
+              className="rounded-full border px-2 py-0.5 cursor-pointer"
+              style={{
+                borderColor: llmModel === m.id ? 'var(--brand-primary)' : 'var(--border-subtle)',
+                color: llmModel === m.id ? 'var(--brand-primary)' : 'var(--text-secondary)',
+                backgroundColor: llmModel === m.id ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+              }}
+            >
+              {m.id}
+            </button>
+          ))}
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium mb-1">
+            Loopback Endpoint URL (127.0.0.1 / localhost only)
+          </label>
+          <input
+            type="text"
+            aria-label="Local LLM Base URL"
+            data-testid="llm-base-url-input"
+            value={llmBaseUrl}
+            onChange={(e) => setLlmBaseUrl(e.target.value)}
+            placeholder="http://127.0.0.1:11434"
+            className="w-full rounded-lg border px-3 py-1.5 text-xs font-mono"
+            style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+          />
+        </div>
+
+        {llmTestResult && (
+          <div
+            data-testid="llm-test-result"
+            className="rounded-lg border px-3 py-2 text-xs space-y-1"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              backgroundColor: llmTestResult.reachable
+                ? 'var(--status-fresh-bg)'
+                : 'var(--status-stale-bg)',
+            }}
+          >
+            <div className="font-semibold">
+              {llmTestResult.reachable
+                ? `Connected to ${llmTestResult.provider} (${llmTestResult.installed_models.length} local model${llmTestResult.installed_models.length === 1 ? '' : 's'} detected)`
+                : 'Local LLM server unreachable'}
+            </div>
+            {llmTestResult.installed_models.length > 0 && (
+              <div style={{ color: 'var(--text-secondary)' }}>
+                Installed: {llmTestResult.installed_models.join(', ')}
+              </div>
+            )}
+            {llmTestResult.install_hint && (
+              <div className="font-mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                Setup hint: {llmTestResult.install_hint}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs">
+            {llmErrorMsg && <span style={{ color: 'var(--status-error)' }}>{llmErrorMsg}</span>}
+            {llmStatusMsg && <span style={{ color: 'var(--status-fresh)' }}>{llmStatusMsg}</span>}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="test-llm-btn"
+              disabled={testLlmMutation.isPending}
+              onClick={() => testLlmMutation.mutate()}
+              className="rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
+              style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+            >
+              {testLlmMutation.isPending ? 'Testing…' : 'Test & Discover Models'}
+            </button>
+            <button
+              type="button"
+              data-testid="save-llm-btn"
+              disabled={saveLlmMutation.isPending}
+              onClick={() => saveLlmMutation.mutate()}
+              className="rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+              style={{ backgroundColor: 'var(--brand-primary)' }}
+            >
+              {saveLlmMutation.isPending ? 'Saving…' : 'Save Local AI'}
+            </button>
+          </div>
         </div>
       </section>
 

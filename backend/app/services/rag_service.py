@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import re
-from collections import Counter
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -18,6 +16,12 @@ from app.db.models import Account, AuditLog, DocumentChunk, DocumentNote, Paystu
 from app.db.repository import ScopeType, ViewerContext
 from app.errors import ApiError
 from app.services.pdf_parser import MAX_PDF_BYTES, extract_pdf_text
+from app.services.rag_search import (
+    chunk_text as _chunk_text,
+    rank_bm25_chunks,
+    term_freq_json as _term_freq_json,
+    tokenize,
+)
 
 VALID_CATEGORIES = (
     "paystubs_w2",
@@ -30,18 +34,6 @@ VALID_CATEGORIES = (
 VALID_DIRECTIVE_TAGS = ("general", "tax_hint", "cashflow_hint", "forecast_hint", "ignore_item")
 ALLOWED_DOC_EXTS = {".pdf", ".txt", ".md", ".csv", ".xlsx", ".ofx", ".qfx", ".png", ".jpg", ".jpeg", ".webp"}
 MAX_BATCH_UPLOAD_FILES = 20
-
-_TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
-
-
-def tokenize(text: str) -> list[str]:
-    return _TOKEN_RE.findall(text.lower())
-
-
-def _term_freq_json(text: str) -> tuple[str, int]:
-    tokens = tokenize(text)
-    counts = Counter(tokens)
-    return json.dumps(dict(counts)), len(tokens)
 
 
 def _slugify_series(title: str) -> str:
@@ -96,27 +88,6 @@ def classify_document_category(filename: str, extracted_text: str) -> str:
         if any(kw in haystack for kw in keywords):
             return cat
     return "other"
-
-
-def _chunk_text(text: str, max_chars: int = 900) -> list[str]:
-    cleaned = text.strip()
-    if not cleaned:
-        return []
-    lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
-    chunks: list[str] = []
-    buf: list[str] = []
-    buf_len = 0
-    for ln in lines:
-        if buf and buf_len + len(ln) + 1 > max_chars:
-            chunks.append("\n".join(buf))
-            buf = [ln]
-            buf_len = len(ln)
-        else:
-            buf.append(ln)
-            buf_len += len(ln) + 1
-    if buf:
-        chunks.append("\n".join(buf))
-    return chunks
 
 
 def extract_document_text(filename: str, content: bytes) -> str:
@@ -704,9 +675,9 @@ def ensure_tax_packet_parsed(
             select(TaxProfile).where(and_(TaxProfile.household_id == doc.household_id, TaxProfile.tax_year == next_yr))
         )
         if prof_next is None:
-            prof_next = TaxProfile(household_id=doc.household_id, tax_year=next_yr, filing_status="mfj", state="CA")
-            db.add(prof_next)
-            db.flush()
+            from app.services.tax_service import get_or_create_tax_profile
+
+            prof_next = get_or_create_tax_profile(db, doc.household_id, next_yr, commit=False)
         if fed_tax > 0:
             prof_next.prior_year_fed_tax_minor = fed_tax
         if ca_tax > 0:
@@ -899,80 +870,7 @@ def search_documents(
             select(DocumentChunk).where(DocumentChunk.document_id.in_(list(docs.keys())))
         )
     )
-    if not chunks:
-        return []
-
-    n_docs = len(chunks)
-    avg_dl = sum(max(1, c.token_count) for c in chunks) / n_docs
-    k1 = 1.5
-    b = 0.75
-
-    parsed_tfs: list[tuple[DocumentChunk, dict[str, int]]] = []
-    df: Counter[str] = Counter()
-    unique_q = list(dict.fromkeys(q_tokens))
-    for c in chunks:
-        tf = json.loads(c.term_freq_json or "{}")
-        parsed_tfs.append((c, tf))
-        for qt in unique_q:
-            if tf.get(qt, 0) > 0:
-                df[qt] += 1
-
-    scored: list[tuple[float, DocumentChunk, VaultDocument]] = []
-    for c, tf in parsed_tfs:
-        dl = max(1, c.token_count)
-        score = 0.0
-        for qt in unique_q:
-            freq = tf.get(qt, 0)
-            if freq <= 0:
-                continue
-            idf = math.log((n_docs - df[qt] + 0.5) / (df[qt] + 0.5) + 1.0)
-            num = freq * (k1 + 1.0)
-            den = freq + k1 * (1.0 - b + b * (dl / avg_dl))
-            score += idf * (num / den)
-
-        if score <= 0:
-            continue
-
-        doc = docs[c.document_id]
-        if c.source_type == "user_note":
-            score *= 1.6
-        elif c.source_type == "sub_document":
-            score *= 1.35
-        elif c.source_type == "structured_summary":
-            score *= 1.25
-        score += 0.01 * doc.version_number
-        scored.append((score, c, doc))
-
-    scored.sort(key=lambda item: (item[0], item[2].document_date, item[2].version_number), reverse=True)
-
-    citations: list[dict[str, Any]] = []
-    for score, c, doc in scored[: max(1, min(20, top_k))]:
-        snippet = c.content.strip().replace("\n", " ")
-        if len(snippet) > 260:
-            snippet = snippet[:257] + "..."
-        page_m = re.search(r"pp?\.\s*(\d+)", c.section_label or "")
-        page_start = int(page_m.group(1)) if page_m else None
-        citation_label = (
-            f"{doc.title} › {c.section_label}"
-            if c.source_type == "sub_document"
-            else c.section_label
-        )
-        citations.append(
-            {
-                "document_id": doc.id,
-                "title": doc.title,
-                "category": doc.category,
-                "document_date": doc.document_date,
-                "version_number": doc.version_number,
-                "section_label": c.section_label,
-                "citation_label": citation_label,
-                "page_start": page_start,
-                "snippet": snippet,
-                "score": round(score, 3),
-                "is_user_note": c.source_type == "user_note",
-            }
-        )
-    return citations
+    return rank_bm25_chunks(q_tokens, chunks, docs, top_k=top_k)
 
 
 def ask_documents(
@@ -1002,33 +900,11 @@ def ask_documents(
         parts.append(f"From \"{facts[0]['title']}\" ({facts[0]['document_date']}, v{facts[0]['version_number']}): {facts[0]['snippet']}")
     answer = f"Based on {len(citations)} local passage(s): " + " | ".join(parts)
 
-    import os
-    import httpx
-    from app.services.egress_monitor import egress_monitor
+    from app.services.llm_provider import llm_manager
 
-    ollama_model = (os.environ.get("FIN_OLLAMA_MODEL") or "").strip()
-    if ollama_model:
-        ollama_url = "http://127.0.0.1:11434/api/generate"
-        allowed, _reason = egress_monitor.check_outbound(ollama_url, provider="ollama", method="POST")
-        if allowed:
-            ctx_lines = "\n".join(f"- [{c.get('citation_label') or c['title']}] {c['snippet']}" for c in citations)
-            prompt = f"Answer concisely using only these local vault excerpts:\n{ctx_lines}\n\nQuestion: {query}"
-            try:
-                with httpx.Client(timeout=8.0, follow_redirects=False) as client:
-                    resp = client.post(ollama_url, json={"model": ollama_model, "prompt": prompt, "stream": False})
-                egress_monitor.record_allowed(
-                    ollama_url,
-                    provider="ollama",
-                    method="POST",
-                    status_code=resp.status_code,
-                    bytes_received=len(resp.content or b""),
-                )
-                if resp.status_code == 200:
-                    gen = str((resp.json() or {}).get("response") or "").strip()
-                    if gen:
-                        answer = gen
-            except Exception:
-                pass
+    gen = llm_manager.generate_rag_answer(query=query, citations=citations)
+    if gen:
+        answer = gen
 
     return {
         "query": query,

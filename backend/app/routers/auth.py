@@ -25,6 +25,8 @@ class VaultInitRequest(BaseModel):
     display_name: str = Field(min_length=1, max_length=120)
     email: str = Field(min_length=3, max_length=255)
     passphrase: str = Field(min_length=10, max_length=256)
+    default_filing_status: str = Field(default="mfj", max_length=16)
+    default_tax_state: str = Field(default="CA", max_length=8)
 
 
 class VaultUnlockRequest(BaseModel):
@@ -46,7 +48,13 @@ def _user_dto(u: User) -> dict:
 
 
 def _household_dto(h: Household) -> dict:
-    return {"id": h.id, "name": h.name, "base_currency": h.base_currency}
+    return {
+        "id": h.id,
+        "name": h.name,
+        "base_currency": h.base_currency,
+        "default_filing_status": h.default_filing_status,
+        "default_tax_state": h.default_tax_state,
+    }
 
 
 def _set_session_cookie(response: Response, raw_session: str, settings: Settings, request: Request | None = None) -> None:
@@ -109,6 +117,8 @@ def post_vault_init(
             display_name=payload.display_name,
             email=payload.email,
             passphrase=payload.passphrase,
+            default_filing_status=payload.default_filing_status,
+            default_tax_state=payload.default_tax_state,
         )
     except ApiError:
         limiter.record_failure(client_ip, payload.email)

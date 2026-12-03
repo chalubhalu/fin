@@ -9,9 +9,16 @@ import {
   PaystubPreviewResponseSchema,
   PaystubsListResponseSchema,
   TaxEstimateResponseSchema,
+  TaxJurisdictionsResponseSchema,
   TaxProfileSchema,
   type PaystubPreviewResponse,
 } from '../../types/api';
+import {
+  DEFAULT_FILING_STATUSES,
+  DEFAULT_US_STATES,
+  findFilingStatusOption,
+  findTaxStateOption,
+} from '../../lib/tax-jurisdictions';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
 import { Button } from '../../components/ui/Button';
 import { CurrencyInput, formatCurrencyInputDisplay } from '../../components/ui/CurrencyInput';
@@ -46,6 +53,8 @@ export function TaxPage({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   // Tax profile editor
+  const [filingStatus, setFilingStatus] = useState('mfj');
+  const [taxState, setTaxState] = useState('CA');
   const [otherIncome, setOtherIncome] = useState('');
   const [itemizedDed, setItemizedDed] = useState('');
   const [priorFed, setPriorFed] = useState('');
@@ -73,6 +82,16 @@ export function TaxPage({
       apiRequest('/api/v1/household/summary', { schema: HouseholdSummaryResponseSchema }),
   });
 
+  const jurisdictionsQuery = useQuery({
+    queryKey: ['tax', 'jurisdictions'],
+    queryFn: () =>
+      apiRequest('/api/v1/tax/jurisdictions', { schema: TaxJurisdictionsResponseSchema }),
+    retry: false,
+  });
+
+  const filingStatusOptions = jurisdictionsQuery.data?.filing_statuses ?? DEFAULT_FILING_STATUSES;
+  const taxStateOptions = jurisdictionsQuery.data?.states ?? DEFAULT_US_STATES;
+
   const profileQuery = useQuery({
     queryKey: ['tax', 'profile', taxYear],
     queryFn: () =>
@@ -95,6 +114,8 @@ export function TaxPage({
   useEffect(() => {
     const p = profileQuery.data;
     if (!p) return;
+    if (p.filing_status) setFilingStatus(p.filing_status);
+    if (p.state) setTaxState(p.state);
     setOtherIncome(
       p.other_income_minor
         ? formatCurrencyInputDisplay(formatMinorToInputString(p.other_income_minor))
@@ -110,9 +131,10 @@ export function TaxPage({
         ? formatCurrencyInputDisplay(formatMinorToInputString(p.prior_year_fed_tax_minor))
         : '',
     );
+    const priorStateMinor = p.prior_year_state_tax_minor ?? p.prior_year_ca_tax_minor;
     setPriorCa(
-      p.prior_year_ca_tax_minor
-        ? formatCurrencyInputDisplay(formatMinorToInputString(p.prior_year_ca_tax_minor))
+      priorStateMinor
+        ? formatCurrencyInputDisplay(formatMinorToInputString(priorStateMinor))
         : '',
     );
     setQuarterlyPaid(
@@ -126,13 +148,24 @@ export function TaxPage({
     void queryClient.invalidateQueries({ queryKey: ['tax'] });
   };
 
+  const activeFsOpt = findFilingStatusOption(
+    profileQuery.data?.filing_status ?? filingStatus,
+    filingStatusOptions,
+  );
+  const activeStateOpt = findTaxStateOption(
+    profileQuery.data?.state ?? taxState,
+    taxStateOptions,
+  );
+
   const saveProfile = useMutation({
     mutationFn: (body: Record<string, unknown>) =>
       apiRequest('/api/v1/tax/profile', { method: 'PUT', body, schema: TaxProfileSchema }),
-    onSuccess: () => {
+    onSuccess: (saved) => {
       invalidateTax();
       setError(null);
-      setStatusMsg('CA MFJ tax profile saved.');
+      const fsShort = findFilingStatusOption(saved.filing_status, filingStatusOptions).short_label;
+      const stName = findTaxStateOption(saved.state, taxStateOptions).name;
+      setStatusMsg(`Tax profile saved (${fsShort} · ${stName}).`);
     },
     onError: (err) => setError(err instanceof ApiError ? err.message : 'Failed to save tax profile.'),
   });
@@ -147,15 +180,17 @@ export function TaxPage({
     setError(null);
     setStatusMsg(null);
     const toMinor = (v: string) => parseAmountToMinor(v.trim() === '' ? '0' : v, 'USD') ?? 0;
+    const priorStateMinor = toMinor(priorCa);
     saveProfile.mutate({
       tax_year: taxYear,
-      filing_status: 'mfj',
-      state: 'CA',
+      filing_status: filingStatus,
+      state: taxState,
       dependents_count: profileQuery.data?.dependents_count ?? 0,
       other_income_minor: toMinor(otherIncome),
       itemized_deductions_minor: toMinor(itemizedDed),
       prior_year_fed_tax_minor: toMinor(priorFed),
-      prior_year_ca_tax_minor: toMinor(priorCa),
+      prior_year_ca_tax_minor: priorStateMinor,
+      prior_year_state_tax_minor: priorStateMinor,
       quarterly_payments_made_minor: toMinor(quarterlyPaid),
     });
   };
@@ -276,6 +311,15 @@ export function TaxPage({
   };
 
   const est = estimateQuery.data;
+  const estFsShort = est?.filing_status_short ?? activeFsOpt.short_label;
+  const estStateCode = est?.state_code ?? activeStateOpt.code;
+  const estStateName = est?.state_name ?? activeStateOpt.name;
+  const estStateAgency = est?.state_agency ?? activeStateOpt.agency;
+  const isNonUs = (est?.tax_regime ?? (activeFsOpt.code === 'non_us' ? 'non_us' : 'us')) === 'non_us';
+  const hasStateTax = (est?.state_tax_type ?? activeStateOpt.tax_type) !== 'none' && !isNonUs;
+  const headerSubtitle = isNonUs
+    ? 'Non-US / exempt tax profile — paystub archive & custom income tracking'
+    : `Local-only paystub/W-2 PDF parsing & exact integer-cent Federal${hasStateTax ? ` + ${estStateAgency}` : ''} safe-harbor math`;
   const inputCls =
     'w-full rounded-lg border px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400';
 
@@ -286,10 +330,10 @@ export function TaxPage({
           <Calculator className="h-5 w-5" style={{ color: 'var(--brand-primary)' }} />
           <div>
             <h2 className="text-base font-semibold">
-              Quarterly Tax Liability Estimator (MFJ · California)
+              Quarterly Tax Liability Estimator ({estFsShort} · {estStateName})
             </h2>
             <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Local-only paystub/W-2 PDF parsing &amp; exact integer-cent Federal + FTB safe-harbor math
+              {headerSubtitle}
             </p>
           </div>
         </div>
@@ -518,7 +562,7 @@ export function TaxPage({
           }}
         >
           <strong>Profile incomplete:</strong> Add a paystub or W-2 (PDF or manual YTD) below to
-          unlock your annualized Federal &amp; California MFJ quarterly tax estimate.
+          unlock your annualized {isNonUs ? 'income summary' : `Federal${hasStateTax ? ` & ${estStateName}` : ''} (${estFsShort}) quarterly tax estimate`}.
         </div>
       )}
 
@@ -547,14 +591,25 @@ export function TaxPage({
               style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
             >
               <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Total Liability (Fed + CA)
+                Total Liability ({isNonUs ? 'Exempt' : hasStateTax ? `Fed + ${estStateCode}` : 'Federal Only'})
               </div>
               <div className="text-xl font-semibold mt-1" data-testid="tax-total-liability">
                 <SensitiveValue kind="money" amountMinor={est.total_liability_minor} showCents={false} />
               </div>
               <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                Fed <SensitiveValue kind="money" amountMinor={est.fed_liability_minor} showCents={false} /> · CA{' '}
-                <SensitiveValue kind="money" amountMinor={est.ca_liability_minor} showCents={false} />
+                Fed <SensitiveValue kind="money" amountMinor={est.fed_liability_minor} showCents={false} />
+                {hasStateTax ? (
+                  <>
+                    {' '}· {estStateCode}{' '}
+                    <SensitiveValue
+                      kind="money"
+                      amountMinor={est.state_liability_minor ?? est.ca_liability_minor}
+                      showCents={false}
+                    />
+                  </>
+                ) : (
+                  <> · No State Tax</>
+                )}
               </div>
             </div>
 
@@ -605,7 +660,9 @@ export function TaxPage({
             className="rounded-[14px] border p-5 space-y-3"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
           >
-            <h3 className="text-sm font-semibold">Quarterly Estimated Payments (IRS &amp; FTB)</h3>
+            <h3 className="text-sm font-semibold">
+              Quarterly Estimated Payments ({hasStateTax ? `IRS & ${estStateAgency}` : isNonUs ? 'N/A' : 'IRS'})
+            </h3>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               {est.quarterly_schedule.map((q) => (
                 <div
@@ -817,7 +874,7 @@ export function TaxPage({
               />
               <CurrencyInput
                 compact
-                placeholder="YTD CA Withheld"
+                placeholder={`YTD ${activeStateOpt.code !== 'NONE' ? activeStateOpt.code : 'State'} Withheld`}
                 value={ytdCa}
                 onValueChange={setYtdCa}
               />
@@ -898,8 +955,46 @@ export function TaxPage({
           className="rounded-[14px] border p-5 space-y-4"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
         >
-          <h3 className="text-sm font-semibold">CA MFJ Tax Profile &amp; Safe-Harbor Inputs</h3>
+          <h3 className="text-sm font-semibold">
+            Tax Profile &amp; Safe-Harbor Inputs ({findFilingStatusOption(filingStatus, filingStatusOptions).short_label} · {findTaxStateOption(taxState, taxStateOptions).code})
+          </h3>
           <form onSubmit={handleSaveProfile} className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Filing Status</label>
+                <select
+                  aria-label="Tax Filing Status"
+                  data-testid="tax-filing-status-select"
+                  value={filingStatus}
+                  onChange={(e) => setFilingStatus(e.target.value)}
+                  className={inputCls}
+                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                >
+                  {filingStatusOptions.map((fs) => (
+                    <option key={fs.code} value={fs.code}>
+                      {fs.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Tax State / Jurisdiction</label>
+                <select
+                  aria-label="Tax State"
+                  data-testid="tax-state-select"
+                  value={taxState}
+                  onChange={(e) => setTaxState(e.target.value)}
+                  className={inputCls}
+                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                >
+                  {taxStateOptions.map((st) => (
+                    <option key={st.code} value={st.code}>
+                      {st.code === 'NONE' ? st.name : `${st.name} (${st.code})`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
             <CurrencyInput
               label="Other Income (1099 / RSU / Interest / Cap Gains)"
               placeholder="0"
@@ -920,7 +1015,7 @@ export function TaxPage({
                 onValueChange={setPriorFed}
               />
               <CurrencyInput
-                label="Prior-Year CA Tax"
+                label={`Prior-Year ${taxState !== 'NONE' ? taxState : 'State'} Tax`}
                 placeholder="0"
                 value={priorCa}
                 onValueChange={setPriorCa}

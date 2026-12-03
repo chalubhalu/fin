@@ -66,14 +66,19 @@ def get_annual_calendar(db: Session, ctx: ViewerContext, year: int, scope: Scope
 
     tax_est = compute_tax_estimate(db, ctx, year, scope=scope)
     q_amounts = {str(q["quarter"]): int(q.get("recommended_payment_minor", 0)) for q in tax_est.get("quarterly_schedule", [])}
+    state_code = str(tax_est.get("state_code") or "CA")
+    state_agency = str(tax_est.get("state_agency") or "CA FTB")
+    has_state_tax = tax_est.get("state_tax_type") not in ("none", None) and tax_est.get("tax_regime") != "non_us"
+    est_tag = f"IRS & {state_agency}" if has_state_tax else "IRS"
+    filing_tag = f"Federal & {state_code}" if has_state_tax else "Federal"
 
     statutory = [
-        (f"tax-q4-{year}-01-15", "Q4 Estimated Tax Payment (IRS & CA FTB)", date(year, 1, 15), "tax", q_amounts.get("Q4", 0), "/tax"),
-        (f"tax-q1-{year}-04-15", "Q1 Estimated Tax Payment (IRS & CA FTB)", date(year, 4, 15), "tax", q_amounts.get("Q1", 0), "/tax"),
-        (f"tax-filing-{year}-04-15", "Federal & CA Tax Filing + Prior-Year IRA/HSA Deadline", date(year, 4, 15), "tax", None, "/tax"),
+        (f"tax-q4-{year}-01-15", f"Q4 Estimated Tax Payment ({est_tag})", date(year, 1, 15), "tax", q_amounts.get("Q4", 0), "/tax"),
+        (f"tax-q1-{year}-04-15", f"Q1 Estimated Tax Payment ({est_tag})", date(year, 4, 15), "tax", q_amounts.get("Q1", 0), "/tax"),
+        (f"tax-filing-{year}-04-15", f"{filing_tag} Tax Filing + Prior-Year IRA/HSA Deadline", date(year, 4, 15), "tax", None, "/tax"),
         (f"fbar-initial-{year}-04-15", "FBAR Filing Deadline (FinCEN Form 114)", date(year, 4, 15), "compliance", None, "/tax"),
-        (f"tax-q2-{year}-06-15", "Q2 Estimated Tax Payment (IRS & CA FTB)", date(year, 6, 15), "tax", q_amounts.get("Q2", 0), "/tax"),
-        (f"tax-q3-{year}-09-15", "Q3 Estimated Tax Payment (IRS & CA FTB)", date(year, 9, 15), "tax", q_amounts.get("Q3", 0), "/tax"),
+        (f"tax-q2-{year}-06-15", f"Q2 Estimated Tax Payment ({est_tag})", date(year, 6, 15), "tax", q_amounts.get("Q2", 0), "/tax"),
+        (f"tax-q3-{year}-09-15", f"Q3 Estimated Tax Payment ({est_tag})", date(year, 9, 15), "tax", q_amounts.get("Q3", 0), "/tax"),
         (f"fbar-ext-{year}-10-15", "FBAR Auto-Extension & Extended Tax Filing", date(year, 10, 15), "compliance", None, "/tax"),
         (f"benefits-oe-{year}-11-01", "Q4 Benefits Open Enrollment (Health, HSA, FSA, 401k)", date(year, 11, 1), "compliance", None, "/goals"),
         (f"yearend-review-{year}-12-15", "Year-End Tax & Contributions Review (401k, 529, TLH)", date(year, 12, 15), "tax", None, "/strategies"),
@@ -856,6 +861,15 @@ def get_wealth_strategies(db: Session, ctx: ViewerContext, scope: ScopeType = "h
     has_losses = any((h.get("unrealized_gain_minor") or 0) < -50_000 for h in holdings)
     cash_val = sum(b["value_minor"] for b in port_sum.get("allocation_by_asset_type", []) if b["key"] == "cash")
 
+    state_code = str(tax_est.get("state_code") or "CA")
+    state_name = str(tax_est.get("state_name") or "California")
+    state_agency = str(tax_est.get("state_agency") or "CA FTB")
+    filing_short = str(tax_est.get("filing_status_short") or "MFJ")
+    hsa_nonconforming = bool(tax_est.get("hsa_state_nonconforming"))
+    has_state_tax = tax_est.get("state_tax_type") not in ("none", None) and tax_est.get("tax_regime") != "non_us"
+    tax_label = f"{state_code} {filing_short}" if (has_state_tax and state_code != "NONE") else f"Federal {filing_short}"
+    sh_agency = f"IRS & {state_agency}" if has_state_tax else "IRS"
+
     catalog = [
         {
             "id": "mega_backdoor_roth",
@@ -879,21 +893,36 @@ def get_wealth_strategies(db: Session, ctx: ViewerContext, scope: ScopeType = "h
         },
         {
             "id": "hsa_ca_taxability",
-            "title": "HSA Triple-Tax Advantage (CA Non-Conformity Aware)",
+            "title": (
+                f"HSA Triple-Tax Advantage ({state_code} Non-Conformity Aware)"
+                if hsa_nonconforming
+                else "Maximize HSA Triple-Tax Advantage"
+            ),
             "pillar": "tax",
-            "applicable": hsa_contrib > 0 or True,
+            "applicable": (hsa_contrib > 0 or True) and tax_est.get("tax_regime") != "non_us",
             "impact_minor": 210_000,
-            "summary": "Federal pre-tax + tax-free growth, while tracking California state non-conformity on earnings/dividends.",
-            "steps": ["Invest HSA balance in low-cost index funds (avoid dividend-heavy churn in CA)", "Save medical receipts for tax-free reimbursement"],
+            "summary": (
+                f"Federal pre-tax + tax-free growth, while tracking {state_name} state non-conformity on earnings/dividends."
+                if hsa_nonconforming
+                else "Triple-tax-free contributions, compounding growth, and medical withdrawals (state-tax exempt)."
+            ),
+            "steps": [
+                (
+                    f"Invest HSA balance in low-cost index funds (avoid dividend-heavy churn in {state_code})"
+                    if hsa_nonconforming
+                    else "Invest HSA balance in low-cost index funds for long-term tax-free compounding"
+                ),
+                "Save medical receipts for tax-free reimbursement",
+            ],
             "action_route": "/tax",
         },
         {
             "id": "ca_mfj_safe_harbor",
-            "title": "CA MFJ Safe-Harbor Underpayment Guard",
+            "title": f"{tax_label} Safe-Harbor Underpayment Guard",
             "pillar": "tax",
             "applicable": safe_harbor_gap > 0,
             "impact_minor": max(50_000, int(safe_harbor_gap * 0.08)),
-            "summary": "Keep IRS & CA FTB withholding/estimated payments above 90% current year or 110% prior-year tax.",
+            "summary": f"Keep {sh_agency} withholding/estimated payments above 90% current year or 110% prior-year tax.",
             "steps": ["Review Federal | State balance due card", "Schedule Q1–Q4 estimated payments before deadlines"],
             "action_route": "/tax",
         },

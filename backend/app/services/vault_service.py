@@ -70,12 +70,23 @@ def init_vault(
     display_name: str,
     email: str,
     passphrase: str,
+    default_filing_status: str = "mfj",
+    default_tax_state: str = "CA",
 ) -> tuple[User, Household, str, str]:
     """Initialize encrypted SQLCipher DB, multi-slot vault.key.json, household, and initial user."""
     if is_vault_initialized(settings):
         raise ApiError("FORBIDDEN", "Vault is already initialized.", status_code=409)
     if len(passphrase) < 10:
         raise ApiError("VALIDATION_ERROR", "Passphrase must be at least 10 characters.", status_code=422)
+
+    from app.services.tax_tables import VALID_FILING_STATUSES, US_STATE_TAX_RULES
+
+    filing_status_clean = (default_filing_status or "mfj").strip().lower()
+    if filing_status_clean not in VALID_FILING_STATUSES:
+        raise ApiError("VALIDATION_ERROR", f"Unsupported filing status: {default_filing_status}", status_code=422)
+    tax_state_clean = (default_tax_state or "CA").strip().upper()
+    if tax_state_clean not in US_STATE_TAX_RULES:
+        raise ApiError("VALIDATION_ERROR", f"Unsupported tax state: {default_tax_state}", status_code=422)
 
     ensure_secure_data_dir(settings.data_dir)
     user_id = new_uuid()
@@ -97,7 +108,13 @@ def init_vault(
     runtime.set_unlocked(engine, dek)
     assert runtime.session_factory is not None
     with runtime.session_factory() as db:
-        household = Household(id=household_id, name=household_name.strip(), base_currency="USD")
+        household = Household(
+            id=household_id,
+            name=household_name.strip(),
+            base_currency="USD",
+            default_filing_status=filing_status_clean,
+            default_tax_state=tax_state_clean,
+        )
         user = User(
             id=user_id,
             household_id=household_id,

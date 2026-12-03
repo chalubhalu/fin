@@ -24,6 +24,7 @@ from app.services.autonomous_scheduler import AutonomousScheduler
 from app.services.connectors import DefaultConnectorTransport
 from app.services.egress_monitor import egress_monitor
 from app.services.import_service import ImportPreviewStore
+from app.services.llm_provider import llm_manager
 from app.services.plaid_service import DefaultPlaidTransport
 from app.services.sse_broker import SseBroker
 from app.services.statement_scanner import StatementPreviewStore
@@ -73,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     cfg.validate_remote_config()
     configure_logging()
     egress_monitor.configure_storage(cfg.data_dir)
+    llm_manager.configure_storage(cfg.data_dir)
 
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI):  # type: ignore[no-untyped-def]

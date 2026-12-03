@@ -14,7 +14,7 @@ export type SubDocFilter =
 const FILTER_TABS: { id: SubDocFilter; label: string }[] = [
   { id: 'all', label: 'All' },
   { id: 'federal_return', label: 'Federal' },
-  { id: 'state_return', label: 'California' },
+  { id: 'state_return', label: 'State' },
   { id: 'income_forms', label: 'W-2 / 1099' },
   { id: 'portfolio_deductions', label: 'Portfolio & Deductions' },
 ];
@@ -207,7 +207,7 @@ export function TaxSubDocumentsList({
                 className="rounded-full px-2 py-0.5 border"
                 style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
               >
-                California ({categoryCounts.state_return})
+                State ({categoryCounts.state_return})
               </span>
             )}
             {categoryCounts.income_forms > 0 && (

@@ -2,6 +2,21 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.5.0] - 2026-12-02
+
+### Added
+- **50-State + DC + Non-US Multi-Filer Tax Engine (`backend/app/services/tax_tables.py`, `tax_service.py`, `routers/tax.py`, `routers/household.py`, `frontend/src/features/tax/TaxPage.tsx`, `SettingsPage.tsx`):**
+  - Replaced hardcoded CA MFJ tax logic with data-driven 2026 tables for all 50 US states + DC + `NONE` and all 5 filing statuses (`single`, `mfj`, `mfs`, `hoh`, `non_us`), preserving exact 2026 CA MFJ parity.
+  - Added household tax defaults (`default_filing_status`, `default_tax_state`, `PATCH /api/v1/household/tax-defaults`), `GET /api/v1/tax/jurisdictions`, dynamic Advisor/Calendar/Strategy/MCP labels, and scoped HSA non-conformity alerts (`CA` and `NJ` only).
+- **Extensible Local LLM Provider with `gemma3:4b` Default (`backend/app/services/llm_provider.py`, `routers/system.py`, `SettingsPage.tsx`):**
+  - Added loopback-only (`127.0.0.1` / `localhost` / `::1`) local LLM configuration (`disabled` | `ollama` | `openai_compat`) defaulting to `gemma3:4b`, model discovery (`POST /api/v1/system/llm/test`), strict egress-monitor integration, and `FIN_OLLAMA_MODEL` backward compatibility.
+- **Architecture & Maintenance Roadmap (`docs/architecture/adr-005-multi-device-sync-and-mobile.md`, `adr-006-modularization-and-alembic-migrations.md`):**
+  - Documented 3-phase E2E-encrypted multi-device sync & native mobile architecture (ADR-005) and SQLCipher-safe Alembic transition & monolith split plan (ADR-006).
+
+### Changed
+- **Modularization:** Extracted `backend/app/services/rag_search.py` from `rag_service.py` and split `frontend/src/types/api.ts` (2,427 lines -> 10-line barrel) into 9 domain schema modules under `frontend/src/types/schemas/*`.
+- **Remote Security Hardening (included from `bf86af8`):** 60s JWKS refresh cooldown off the asyncio event loop (`cf_access.py`) and right-to-left `X-Forwarded-For` / `CF-Connecting-IP` parsing (`main.py`).
+
 ## [3.4.0] - 2026-12-02
 
 ### Changed
