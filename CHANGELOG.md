@@ -2,6 +2,21 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.6.0] - 2026-12-02
+
+### Added
+- **SQLCipher-Safe Alembic Migrations (`backend/alembic/`, `backend/alembic.ini`, `backend/app/db/migrate.py`):**
+  - Configured Alembic with `render_as_batch=True` and `compare_type=True`, disabled offline mode, and wired `ensure_schema()` to auto-stamp existing `schema_migrations` vaults and run `alembic.command.upgrade(..., "head")` strictly against the already-unlocked SQLCipher connection in `VaultRuntime`.
+- **Installable PWA Phase 1 & Mobile Responsive Polish (`frontend/public/manifest.webmanifest`, `frontend/public/sw.js`, `frontend/src/lib/pwa.ts`, `frontend/index.html`):**
+  - Added static-only Service Worker that strictly bypasses `/api/*`, `navigate`/HTML, non-GET, cross-origin, and `Cache-Control: no-store`/`private` responses, and purges static caches on vault lock.
+  - Polished mobile (`360x800` / `390x844`) layouts in `AppShell.tsx`, `SegmentedControl.tsx`, `TransactionsPage.tsx`, and `DocumentsPage.tsx` with `>=44px` touch targets and zero horizontal overflow.
+
+### Changed
+- **Backend & Demo API Monolith Splits:**
+  - Decomposed `backend/app/services/document_pipeline.py` into `ingestion/{extractors,postprocess,router}.py` behind a backward-compatible facade.
+  - Decomposed `backend/app/services/cashflow_service.py` into `cashflow/{flex_budget,recurring,insights}.py` behind a backward-compatible facade.
+  - Split `frontend/src/lib/demo-api.ts` (55-line facade) into `frontend/src/lib/demo/{fixtures,state,routes/*}.ts`.
+
 ## [3.5.0] - 2026-12-02
 
 ### Added

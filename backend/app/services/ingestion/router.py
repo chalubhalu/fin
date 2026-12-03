@@ -1,8 +1,6 @@
 """Document ingestion router (V36-BE-02, split from document_pipeline.py)."""
 from __future__ import annotations
 
-import csv
-import io
 import json
 import re
 from datetime import date
@@ -15,22 +13,16 @@ from sqlalchemy.orm import Session
 from app.db.models import (
     Account,
     BalanceSnapshot,
-    CashflowModelRecord,
-    Category,
     Holding,
     PaystubSnapshot,
     PortfolioStatement,
     Security,
-    Transaction,
-    User,
-    new_uuid,
 )
 from app.db.repository import ViewerContext
-from app.services.import_service import _parse_csv_bytes, compute_idempotency_fingerprint
-from app.services.pdf_parser import _money_to_minor, _parse_flexible_date, extract_pdf_layout_and_tables, extract_statement_fields, parse_paystub_pdf
-from app.services.portfolio_math import _is_equity_trade_text, _is_rsu_vest_text
+from app.services.import_service import _parse_csv_bytes
+from app.services.pdf_parser import _money_to_minor, extract_pdf_layout_and_tables, extract_statement_fields, parse_paystub_pdf
+from app.services.portfolio_math import _is_equity_trade_text
 from app.services.statement_scanner import (
-    _HOLDING_LINE_RE,
     _can_update_live_balance_from_doc,
     _parse_short_date,
     detect_institution,
@@ -38,7 +30,6 @@ from app.services.statement_scanner import (
     get_plaid_tx_coverage_start,
     is_balance_or_summary_row,
     is_plaid_linked_account,
-    suggest_category,
 )
 from app.services.transfer_matcher import match_internal_transfers
 

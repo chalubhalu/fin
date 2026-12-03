@@ -2,30 +2,23 @@
 from __future__ import annotations
 
 import json
-import re
 import uuid
-from collections import defaultdict
-from datetime import date, datetime, timedelta, UTC
+from datetime import datetime, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
-from sqlalchemy import and_, select
+from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.db.models import (
-    Account,
     AuditLog,
     CashflowModelRecord,
     PaystubSnapshot,
-    PlaidRecurringStream,
-    PortfolioStatement,
-    Transaction,
     User,
     new_uuid,
 )
-from app.db.repository import ScopeType, ViewerContext, get_account_split_bps, scoped_accounts_stmt
-from app.services.portfolio_math import _classify_portfolio_account_type, _is_equity_trade_text, _is_rsu_vest_text, attribute_minor
+from app.db.repository import ViewerContext
 
 
 

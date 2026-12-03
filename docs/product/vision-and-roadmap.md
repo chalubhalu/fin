@@ -1,6 +1,6 @@
 # Product Vision & Roadmap
 
-> **Status:** v1.7 (`v0.1.0`–`v1.1.0` shipped; `v1.2.0`/`v1.2.1` in flight; **`v1.3.0`** scoped per `#346` — see [v1.3-requirements.md](./v1.3-requirements.md))  
+> **Status:** v1.8 (`v0.1.0`–`v3.5.0` shipped; **`v3.6.0`** in kickoff — see [v3.6-tickets.md](./v3.6-tickets.md))  
 > **Owner:** Product Management (`pm`)  
 > **Inspired By:** Monarch Money (clarity, household collaboration, unified net worth + portfolio + cashflow) & Alphanso.ai (executive wealth, tax & advisor widgets)
 
@@ -79,8 +79,9 @@ v0.1 Foundation & Local Vault (Released)
                                                                                              └──► v1.0.0 Flagship Executive Command Center (Released)
                                                                                                     └──► v1.1.0 Batch Document Upload & Multi-Format Auto-Classify (Released)
                                                                                                            └──► v1.2.0 Automagic Document Auto-Feed, Pending Actions & 12-Mo Calendar
-                                                                                                                  └──► v1.2.1 Lag-Free Navigation & Zero-Jitter Scope Switching
-                                                                                                                         └──► v1.3.0 Annual Calendar, Quantified Goals, Insurance & Estate, Strategies Explorer
+                                                                                                                  └──► v1.2.1 Lag-Free Navigation & Zero-Jitter Scope Switching (Released)
+                                                                                                                         └──► v1.3.0–v3.5.0 Annual Calendar, Goals, Tax/50-State Engine, Native macOS App & Local LLM (Released)
+                                                                                                                                └──► v3.6.0 SQLCipher Alembic, Monolith Splits, Static-Only PWA & Mobile Polish
 ```
 
 ### v0.1 — Foundation & Local Vault
@@ -223,6 +224,15 @@ v0.1 Foundation & Local Vault (Released)
 - **Quantified Annual Goals:** Auto-tracked statutory limits (`401(k)`, `Mega Backdoor`, `HSA`, `IRA`, `529`) + custom household savings goals.
 - **Insurance & Estate Trackers:** Policy coverage & renewal tracking (`Term Life`, `Disability`, `Umbrella`, etc.) + estate readiness checklist (`Will`, `Trust`, `Beneficiaries`, `POA`, `Healthcare Directive`) linked to Documents Vault.
 - **Wealth Strategies Explorer:** Local, data-grounded playbooks (`Mega Backdoor Roth`, `Backdoor Roth`, `HSA CA Taxability`, `CA MFJ Safe-Harbor`, `TLH`, `Idle Cash`) with estimated impact and status tracking.
+
+### v2.0 – v3.5.0 — Quantitative Wealth Engine, Native macOS App, 50-State Tax & Local LLM (Released)
+- **Quantitative & Tax Engine:** 50-state + DC + `NONE` & 5-filing-status tax tables, whole-dollar Form 1040/540 packet sub-document parsing, TWRR/XIRR, cross-partner wash-sale TLH, 500-path Monte Carlo, and balanced Sankey conservation.
+- **Sovereign Distribution & AI:** Encrypted `.finbackup` archives, native macOS `.app`/`.dmg` packaging, local `fin-mcp`, and loopback-only Local LLM manager (`gemma3:4b` default).
+
+### v3.6.0 — SQLCipher Alembic, Monolith Splits, Static-Only PWA & Mobile Polish
+**Goal:** Execute `ADR-005` Phase 1 (installable static-only PWA + mobile polish) and `ADR-006` (SQLCipher-safe Alembic baseline + monolith modularization) — detailed in [docs/product/v3.6-tickets.md](./v3.6-tickets.md).
+- **Backend (`ADR-006`):** `alembic/` baseline (`render_as_batch=True`, auto-stamping `schema_migrations` on unlocked SQLCipher `conn`) + splitting `cashflow_service.py` and `document_pipeline.py`.
+- **Frontend (`ADR-005` & `ADR-006`):** Installable PWA manifest + static-asset-only Service Worker (`Cache-Control: no-store` strictly respected on `/api/*`), mobile responsive polish, and `demo-api.ts` modularization.
 
 ---
 
