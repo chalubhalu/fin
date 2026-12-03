@@ -16,8 +16,9 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.db.models import AuthSession
-from app.main import create_app
+from app.main import _extract_trusted_client_ip, create_app
 from app.mcp_server import handle_mcp_request
+import app.security.cf_access as cf_access_mod
 from app.security.cf_access import verify_cloudflare_access_jwt
 
 
@@ -186,3 +187,73 @@ def test_mcp_version_matches_settings_and_schema_migrations_recorded(tmp_path: P
                 for row in db.execute(text("SELECT version FROM schema_migrations")).fetchall()
             }
             assert {"v3_3_1_baseline", "v3_3_2_review_mitigations"}.issubset(versions)
+
+
+def test_jwks_force_refresh_cooldown_prevents_unknown_kid_flood(monkeypatch) -> None:
+    """Unknown-kid JWT floods cannot bypass the 60s JWKS refresh cooldown."""
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pub_nums = priv.public_key().public_numbers()
+    known_jwks = [{"kty": "RSA", "kid": "known-kid", "n": _int_b64(pub_nums.n), "e": _int_b64(pub_nums.e)}]
+
+    now = int(time.time())
+    team = "cooldown.cloudflareaccess.com"
+    aud = "cooldown-aud"
+
+    cf_access_mod._JWKS_CACHE.clear()
+    cf_access_mod._JWKS_LAST_FETCH.clear()
+    fetch_calls = 0
+
+    def _counting_fetch(_url: str):
+        nonlocal fetch_calls
+        fetch_calls += 1
+        return known_jwks
+
+    monkeypatch.setattr(cf_access_mod, "_fetch_jwks", _counting_fetch)
+
+    unknown_kid_jwt = _sign_rs256_jwt(
+        priv,
+        "attacker-random-kid-1",
+        {"iss": f"https://{team}", "aud": [aud], "exp": now + 300},
+    )
+    for _ in range(5):
+        assert verify_cloudflare_access_jwt(unknown_kid_jwt, team, aud, now_ts=now) is False
+
+    # First miss populates cache and hits cooldown; subsequent floods trigger 0 extra fetches
+    assert fetch_calls == 1
+
+
+def test_right_to_left_xff_and_cf_connecting_ip_extraction() -> None:
+    """Client IP walks X-Forwarded-For right-to-left skipping proxies, preferring CF-Connecting-IP for cf_access."""
+    from starlette.requests import Request
+
+    def _make_req(headers: dict[str, str]) -> Request:
+        raw_headers = [(k.lower().encode("ascii"), v.encode("ascii")) for k, v in headers.items()]
+        return Request({"type": "http", "headers": raw_headers, "method": "GET", "path": "/api/v1/health", "scheme": "https"})
+
+    render_cfg = Settings(
+        deployment_mode="remote",
+        remote_proxy="render",
+        public_origin="https://fin-test.onrender.com",
+    )
+    # Attacker sends spoofed leftmost IP 9.9.9.9; Render appends real client 198.51.100.77 and VPC hop 10.0.1.5
+    req = _make_req({"x-forwarded-for": "9.9.9.9, 1.1.1.1, 10.0.1.5"})
+    assert _extract_trusted_client_ip(req, render_cfg, "10.0.1.5") == "1.1.1.1"
+
+    # Malformed non-IP leftmost token ignored; real right-most non-proxy IP selected
+    req_dirty = _make_req({"x-forwarded-for": "spoofed-text, 8.8.4.4, 100.64.0.10"})
+    assert _extract_trusted_client_ip(req_dirty, render_cfg, "10.0.1.5") == "8.8.4.4"
+
+    # Empty or all-trusted-proxy XFF falls back to peer_ip
+    req_all_proxy = _make_req({"x-forwarded-for": "10.0.0.1, 127.0.0.1"})
+    assert _extract_trusted_client_ip(req_all_proxy, render_cfg, "10.0.1.5") == "10.0.1.5"
+
+    # Cloudflare Access prefers CF-Connecting-IP over XFF
+    cf_cfg = Settings(
+        deployment_mode="remote",
+        remote_proxy="cloudflare_access",
+        public_origin="https://fin.example.com",
+        cf_access_team_domain="myteam.cloudflareaccess.com",
+        cf_access_aud="aud-123",
+    )
+    req_cf = _make_req({"cf-connecting-ip": "8.8.8.8", "x-forwarded-for": "9.9.9.9, 1.1.1.1"})
+    assert _extract_trusted_client_ip(req_cf, cf_cfg, "127.0.0.1") == "8.8.8.8"

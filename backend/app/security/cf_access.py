@@ -18,8 +18,10 @@ from app.security.ssrf import validate_https_url_and_resolve
 from app.services.egress_monitor import egress_monitor
 
 _JWKS_CACHE: dict[str, tuple[float, dict[str, rsa.RSAPublicKey]]] = {}
+_JWKS_LAST_FETCH: dict[str, float] = {}
 _JWKS_CACHE_LOCK = threading.Lock()
 _JWKS_TTL_SECONDS = 900.0
+_JWKS_REFRESH_COOLDOWN_SECONDS = 60.0
 _CLOCK_SKEW_SECONDS = 30.0
 
 
@@ -80,14 +82,21 @@ def _get_public_keys(
     jwks_fetcher: Callable[[str], list[dict[str, Any]]] | None = None,
 ) -> dict[str, rsa.RSAPublicKey]:
     now_mono = time.monotonic()
-    if not force_refresh and jwks_fetcher is None:
+    if jwks_fetcher is None:
         with _JWKS_CACHE_LOCK:
             cached = _JWKS_CACHE.get(domain)
-            if cached is not None and (now_mono - cached[0]) < _JWKS_TTL_SECONDS:
+            if not force_refresh and cached is not None and (now_mono - cached[0]) < _JWKS_TTL_SECONDS:
                 return cached[1]
+            last_fetch = _JWKS_LAST_FETCH.get(domain)
+            if last_fetch is not None and (now_mono - last_fetch) < _JWKS_REFRESH_COOLDOWN_SECONDS:
+                return cached[1] if cached is not None else {}
+            _JWKS_LAST_FETCH[domain] = now_mono
 
     certs_url = f"https://{domain}/cdn-cgi/access/certs"
-    raw_keys = jwks_fetcher(certs_url) if jwks_fetcher is not None else _fetch_jwks(certs_url)
+    try:
+        raw_keys = jwks_fetcher(certs_url) if jwks_fetcher is not None else _fetch_jwks(certs_url)
+    except Exception:
+        raw_keys = []
     key_map: dict[str, rsa.RSAPublicKey] = {}
     for item in raw_keys:
         if not isinstance(item, dict):

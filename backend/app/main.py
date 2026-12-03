@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import ipaddress
 from pathlib import Path
 
+import anyio
 from fastapi import FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -39,6 +41,31 @@ class _SSESafeGZipMiddleware:
             await self.app(scope, receive, send)
             return
         await self.gzip(scope, receive, send)
+
+
+def _extract_trusted_client_ip(request: Request, cfg: Settings, peer_ip: str) -> str:
+    """Resolve client IP from trusted proxy headers (CF-Connecting-IP or right-to-left X-Forwarded-For)."""
+    if cfg.deployment_mode == "remote" and cfg.remote_proxy == "cloudflare_access":
+        cf_ip = request.headers.get("cf-connecting-ip", "").strip().strip("[]")
+        if cf_ip:
+            try:
+                return str(ipaddress.ip_address(cf_ip))
+            except ValueError:
+                pass
+
+    fwd_for = request.headers.get("x-forwarded-for", "")
+    if fwd_for:
+        for raw_hop in reversed(fwd_for.split(",")):
+            hop = raw_hop.strip().strip("[]")
+            if not hop:
+                continue
+            try:
+                normalized = str(ipaddress.ip_address(hop))
+            except ValueError:
+                continue
+            if not cfg.is_trusted_proxy_peer(normalized):
+                return normalized
+    return peer_ip
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -87,8 +114,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # 0. Trusted proxy header extraction from configured/local proxy peers (SEC-28)
         peer_ip = request.client.host if request.client else "127.0.0.1"
         if cfg.is_trusted_proxy_peer(peer_ip):
-            fwd_for = request.headers.get("x-forwarded-for", "")
-            request.state.trusted_client_ip = fwd_for.split(",")[0].strip() if fwd_for else peer_ip
+            request.state.trusted_client_ip = _extract_trusted_client_ip(request, cfg, peer_ip)
             request.state.trusted_proto = request.headers.get("x-forwarded-proto", request.url.scheme).lower()
         else:
             request.state.trusted_client_ip = peer_ip
@@ -106,7 +132,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if cfg.deployment_mode == "remote" and cfg.remote_proxy == "cloudflare_access":
             assertion = request.headers.get("cf-access-jwt-assertion")
             verifier = getattr(app.state, "cf_jwt_verifier", None)
-            if not assertion or verifier is None or not verifier(assertion, cfg.cf_access_team_domain, cfg.cf_access_aud):
+            verified = (
+                bool(
+                    await anyio.to_thread.run_sync(
+                        verifier,
+                        assertion,
+                        cfg.cf_access_team_domain,
+                        cfg.cf_access_aud,
+                    )
+                )
+                if assertion and verifier is not None
+                else False
+            )
+            if not verified:
                 return JSONResponse(
                     status_code=401,
                     content={"error": {"code": "UNAUTHORIZED", "message": "Missing or invalid Cloudflare Access assertion."}},
