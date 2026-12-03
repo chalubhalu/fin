@@ -63,9 +63,9 @@ Monarch Money is a great paid app (`$99.99/year`) if you want a managed cloud se
 
 ## Screenshots & Video Walkthrough
 
-<video src="docs/marketing/fin-demo.mp4" controls width="100%"></video>
+<video src="https://github.com/chalubhalu/fin/releases/download/v3.3.1/fin-demo.mp4" controls width="100%"></video>
 
-> **Full 47s walkthrough:** [`docs/marketing/fin-demo.mp4`](docs/marketing/fin-demo.mp4) *(100% synthetic Rivera–Chen household data)*
+> **Full 47s walkthrough:** [Download `fin-demo.mp4` (`v3.3.1` release asset)](https://github.com/chalubhalu/fin/releases/download/v3.3.1/fin-demo.mp4) *(100% synthetic Rivera–Chen household data)*
 
 | Overview Dashboard | Portfolio by Account |
 | :---: | :---: |

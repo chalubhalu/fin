@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_EVEN
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
@@ -48,7 +49,7 @@ def _solve_xirr(cashflows: list[tuple[date, float]]) -> int | None:
         base = 1.0 + rate
         if base <= 0.01:
             base = 0.01
-        for t, a in zip(t_years, amts):
+        for t, a in zip(t_years, amts, strict=True):
             f_val += a / (base ** t)
             if t != 0.0:
                 df_val -= t * a / (base ** (t + 1.0))

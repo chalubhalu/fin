@@ -104,28 +104,6 @@ async def post_net_worth_refresh_live(
     return compute_realtime_net_worth(db, ctx, valid_scope)
 
 
-class AnomalyResolveRequest(BaseModel):
-    action: Literal["restore_prior", "accept_reported"]
-
-
-@router.post("/net-worth/anomalies/{account_id}/resolve")
-async def post_resolve_net_worth_anomaly(
-    account_id: str,
-    payload: AnomalyResolveRequest,
-    request: Request,
-    ctx: ViewerContext = Depends(get_viewer_context),
-    db: Session = Depends(get_db),
-) -> dict:
-    res = resolve_net_worth_anomaly(db, ctx, account_id, payload.action)
-    invalidate_net_worth_history_cache(ctx.household_id)
-    await request.app.state.sse_broker.publish_to_user(
-        ctx.user_id,
-        "vault_updated",
-        {"targets": ["net-worth", "accounts", "overview", "checklist"]},
-    )
-    return res
-
-
 @router.get("/net-worth/timeseries")
 def get_net_worth_timeseries(
     scope: str = Query(default="household"),

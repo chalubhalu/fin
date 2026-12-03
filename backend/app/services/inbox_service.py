@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
@@ -100,7 +100,7 @@ def scan_watch_folder(db: Session, household_id: str) -> dict[str, Any]:
 
     scanned_files = 0
     new_items = 0
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
 
     for entry in sorted(resolved_dir.iterdir(), key=lambda p: p.name):
         if entry.is_symlink() or not entry.is_file():

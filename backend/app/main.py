@@ -15,6 +15,7 @@ from app.config import Settings, get_settings
 from app.db.engine import VaultRuntime
 from app.errors import register_exception_handlers
 from app.routers import accounts, advisor, auth, budgets, cashflow, connections, connectors, credit, documents, events, health, household, inbox, imports, net_worth, plaid, planning, portfolio, projections, quotes, rules, statements, system, tax, transactions
+from app.security.cf_access import verify_cloudflare_access_jwt
 from app.security.logging import configure_logging
 from app.security.rate_limit import SlidingWindowRateLimiter
 from app.services.autonomous_scheduler import AutonomousScheduler
@@ -75,7 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_attempts=cfg.unlock_rate_limit_max,
         window_seconds=cfg.unlock_rate_limit_window_seconds,
     )
-    app.state.cf_jwt_verifier = None
+    app.state.cf_jwt_verifier = verify_cloudflare_access_jwt
     app.state.autonomous_scheduler = AutonomousScheduler(app)
 
     register_exception_handlers(app)
@@ -83,10 +84,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):  # type: ignore[no-untyped-def]
-        # 0. Trusted proxy header extraction ONLY from exact local proxy peer (SEC-28)
+        # 0. Trusted proxy header extraction from configured/local proxy peers (SEC-28)
         peer_ip = request.client.host if request.client else "127.0.0.1"
-        is_trusted_proxy = peer_ip in ("127.0.0.1", "::1", "testclient")
-        if is_trusted_proxy:
+        if cfg.is_trusted_proxy_peer(peer_ip):
             fwd_for = request.headers.get("x-forwarded-for", "")
             request.state.trusted_client_ip = fwd_for.split(",")[0].strip() if fwd_for else peer_ip
             request.state.trusted_proto = request.headers.get("x-forwarded-proto", request.url.scheme).lower()

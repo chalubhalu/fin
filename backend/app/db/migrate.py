@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
 from uuid import uuid4
 
@@ -172,6 +172,24 @@ def ensure_schema(engine: Engine) -> list[str]:
             "CREATE INDEX IF NOT EXISTS ix_tx_parent_id ON transactions(parent_transaction_id)",
         ):
             conn.execute(text(idx_sql))
+
+        conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS schema_migrations ("
+                "version TEXT PRIMARY KEY, "
+                "applied_at TEXT NOT NULL"
+                ")"
+            )
+        )
+        now_mig_iso = datetime.now(UTC).isoformat()
+        for mig_ver in ("v3_3_1_baseline", "v3_3_2_review_mitigations"):
+            conn.execute(
+                text(
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) "
+                    "VALUES (:ver, :ts)"
+                ),
+                {"ver": mig_ver, "ts": now_mig_iso},
+            )
     return changes
 
 
@@ -596,7 +614,7 @@ def purge_balance_entry_transactions(conn) -> int:  # type: ignore[no-untyped-de
         return fixed
 
     plaid_rows_by_acc: dict[str, list[tuple[date, int, str]]] = {}
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
 
     for row in rows:
         tx_id, acc_id, pdate_raw, amt_minor, m_raw, m_norm, desc_raw, notes = row

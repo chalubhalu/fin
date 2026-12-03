@@ -3,30 +3,14 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
 
-from sqlalchemy import and_, select
-from sqlalchemy.orm import Session
 
 from app.db.models import (
     Account,
-    BalanceSnapshot,
     Category,
-    Holding,
-    HouseholdWealthSnapshot,
-    PortfolioStatement,
-    ProjectionSettings,
-    Security,
-    SecurityQuote,
     Transaction,
-)
-from app.db.repository import (
-    ScopeType,
-    ViewerContext,
-    get_account_split_bps,
-    scoped_accounts_stmt,
 )
 
 STALE_AFTER_DAYS = 7
@@ -62,7 +46,7 @@ def is_account_stale(account: Account, now: datetime | None = None) -> bool:
     if not account.last_synced_at:
         return False
     try:
-        ref = now or datetime.now(timezone.utc)
+        ref = now or datetime.now(UTC)
         synced = datetime.fromisoformat(account.last_synced_at)
         return (ref - synced) > timedelta(days=STALE_AFTER_DAYS)
     except Exception:

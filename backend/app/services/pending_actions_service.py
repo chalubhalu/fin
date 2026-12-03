@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, UTC
 from typing import Any
 
 from sqlalchemy import and_, select
@@ -274,7 +274,7 @@ def get_member_checklist(
     member_id: str | None = None,
 ) -> dict[str, Any]:
     """Build per-profile + shared household actionable checklists from real profile gaps and custom tasks."""
-    from datetime import date, datetime, timezone
+    from datetime import date
     from app.db.models import (
         ChecklistTaskState,
         CreditReportAccount,
@@ -552,14 +552,14 @@ def update_checklist_task_status(
     decision_value: str | None = None,
     user_note: str | None = None,
 ) -> dict[str, Any]:
-    from datetime import datetime, timezone
+    from datetime import datetime
     from app.db.models import ChecklistTaskState, CustomChecklistTask
     from app.errors import ApiError
 
     if status not in ("pending", "completed", "snoozed", "dismissed"):
         raise ApiError("VALIDATION_ERROR", f"Invalid checklist status: {status}", status_code=400)
 
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
     st = db.scalar(
         select(ChecklistTaskState).where(
             and_(

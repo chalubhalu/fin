@@ -386,7 +386,6 @@ def compute_tax_estimate(
         "missing": missing,
         "tax_year": tax_year,
         "filing_status": prof.filing_status,
-        "state": prof.state,
         "annualized_gross_minor": annualized_gross,
         "pretax_deductions_minor": pretax_fed,
         "pretax_health_fsa_minor": annual_health_fsa,

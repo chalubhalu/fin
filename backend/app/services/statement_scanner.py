@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import secrets
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
-from decimal import Decimal, ROUND_HALF_EVEN
+from datetime import date, datetime, UTC
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select
@@ -222,7 +221,7 @@ class StoredStatementPreview:
     token: str
     user_id: str
     payload: dict[str, Any]
-    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
 class StatementPreviewStore:

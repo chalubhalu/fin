@@ -13,7 +13,9 @@ from pypdf import PdfReader
 TAX_PACKET_PARSER_VERSION = 2
 
 _MONEY_RE = re.compile(r"\(?\$?\s*-?[\d,]+\.\d{2}\)?")
-_TAX_MONEY_TOKEN = r"(?:\$\s*-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?|-?(?:\d{1,3}(?:,\d{3})+)(?:\.\d{2})?|-?\d+\.\d{2})"
+_TAX_MONEY_REGEX = (
+    r"(?:\$\s*-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?|-?(?:\d{1,3}(?:,\d{3})+)(?:\.\d{2})?|-?\d+\.\d{2})"
+)
 _PAGE_SPLIT_RE = re.compile(r"(?:^|\n)\s*\[Page\s+\d+\]\s*(?:\n|$)", re.IGNORECASE)
 
 
@@ -195,7 +197,7 @@ def _extract_tax_line_money(text: str, prefixes: list[str]) -> int:
         pat = (
             rf"(?:{prefix})[^\n]{{0,140}}?"
             rf"(?:\n(?!\s*(?:line\s*\d+|\d{{1,3}}[a-z]?\s+[A-Za-z]))[^\n]{{0,60}}?)?"
-            rf"({_TAX_MONEY_TOKEN})"
+            rf"({_TAX_MONEY_REGEX})"
         )
         for m in re.finditer(pat, text, re.IGNORECASE):
             raw = (m.group(1) or "").strip()

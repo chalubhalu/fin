@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
@@ -126,7 +126,7 @@ def run_first_principles_audit(
         tp = ts_pts[-1]
         identity_targets.append(("timeseries", int(tp["assets_minor"]), int(tp["liabilities_minor"]), int(tp["net_worth_minor"])))
 
-    id_breaks = [(lbl, a - l, nw) for lbl, a, l, nw in identity_targets if (a - l) != nw]
+    id_breaks = [(lbl, a - liab, nw) for lbl, a, liab, nw in identity_targets if (a - liab) != nw]
     checks.append(
         _check_dto(
             check_id="nw_accounting_identity",
@@ -318,8 +318,8 @@ def run_first_principles_audit(
         hub_id = "hub-cash-pool"
     else:
         hub_id = "hub-income"
-    hub_in = sum(int(l["amount_minor"]) for l in sankey_links if l["target"] == hub_id)
-    hub_out = sum(int(l["amount_minor"]) for l in sankey_links if l["source"] == hub_id)
+    hub_in = sum(int(lnk["amount_minor"]) for lnk in sankey_links if lnk["target"] == hub_id)
+    hub_out = sum(int(lnk["amount_minor"]) for lnk in sankey_links if lnk["source"] == hub_id)
     sankey_ok = (not sankey_links) or (hub_in == hub_out)
     checks.append(
         _check_dto(
@@ -490,5 +490,5 @@ def run_first_principles_audit(
         "warn_count": warn_count,
         "fail_count": fail_count,
         "checks": checks,
-        "run_at": datetime.now(timezone.utc).isoformat(),
+        "run_at": datetime.now(UTC).isoformat(),
     }

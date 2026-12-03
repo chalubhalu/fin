@@ -6,7 +6,7 @@ import copy
 import re
 import time
 from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
@@ -17,12 +17,6 @@ from app.db.models import (
     Account,
     BalanceSnapshot,
     Category,
-    Holding,
-    HouseholdWealthSnapshot,
-    PortfolioStatement,
-    ProjectionSettings,
-    Security,
-    SecurityQuote,
     Transaction,
 )
 from app.db.repository import (
@@ -77,7 +71,7 @@ def _allocate_retained_cash_to_bank_accounts(
                 floors[-neg_idx] += 1
             return [
                 {"account_id": a.id, "label": a.name[:40], "amount_minor": amt}
-                for (a, _w), amt in zip(pos, floors)
+                for (a, _w), amt in zip(pos, floors, strict=True)
                 if amt > 0
             ]
 
@@ -96,7 +90,6 @@ def _allocate_retained_cash_to_bank_accounts(
 
 def _verify_sankey_balance_sheet(nodes: list[dict], links: list[dict]) -> dict[str, Any]:
     """Verify strict Sankey conservation: intermediate in==node==out, sum(sources)==sum(sinks), zero Unallocated Cash."""
-    by_id = {n["id"]: n for n in nodes}
     in_sums: dict[str, int] = defaultdict(int)
     out_sums: dict[str, int] = defaultdict(int)
     for ln in links:
@@ -2145,7 +2138,6 @@ def compute_cashflow_audit(
     months: int = 1,
 ) -> dict[str, Any]:
     """Evaluate 6 proactive data-health integrity checks for Cashflow."""
-    from datetime import datetime, timezone
     from app.db.models import CashflowModelRecord, InstitutionConnection
     from app.services.tx_classifier import build_classification_context, classify_transaction_role
 
@@ -2345,7 +2337,7 @@ def compute_cashflow_audit(
             )
         )
     )
-    stale_cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+    stale_cutoff = datetime.now(UTC) - timedelta(days=7)
     stale_conns: list[InstitutionConnection] = []
     for c_obj in conns:
         if c_obj.status in ("needs_reauth", "error"):
@@ -2357,7 +2349,7 @@ def compute_cashflow_audit(
         try:
             ls_dt = datetime.fromisoformat(c_obj.last_synced_at.replace("Z", "+00:00"))
             if ls_dt.tzinfo is None:
-                ls_dt = ls_dt.replace(tzinfo=timezone.utc)
+                ls_dt = ls_dt.replace(tzinfo=UTC)
             if ls_dt < stale_cutoff:
                 stale_conns.append(c_obj)
         except Exception:

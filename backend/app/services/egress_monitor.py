@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import threading
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 ALLOWLIST_PATTERNS: tuple[str, ...] = (
     "*.plaid.com",
+    "*.cloudflareaccess.com",
     "query1.finance.yahoo.com",
     "query2.finance.yahoo.com",
     "fc.yahoo.com",
@@ -48,7 +49,7 @@ def is_host_allowlisted(host: str) -> bool:
         return False
     if h in _EXACT_ALLOWED_HOSTS:
         return True
-    if h == "plaid.com" or h.endswith(".plaid.com"):
+    if h == "plaid.com" or h.endswith(".plaid.com") or h.endswith(".cloudflareaccess.com"):
         return True
     return False
 
@@ -158,7 +159,7 @@ class EgressMonitor:
     ) -> None:
         self._events.append(
             {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
                 "host": host,
                 "provider": provider,
                 "method": method.upper(),

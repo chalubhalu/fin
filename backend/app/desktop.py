@@ -6,10 +6,11 @@ import os
 import sys
 import threading
 import time
-import urllib.request
 import webbrowser
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 
 def resolve_frontend_dist() -> Path:
@@ -42,9 +43,9 @@ def _wait_for_health(url: str, timeout_seconds: float = 15.0) -> bool:
     health_url = f"{url.rstrip('/')}/api/v1/health"
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(health_url, timeout=1.5) as resp:
-                if resp.status == 200:
-                    return True
+            resp = httpx.get(health_url, timeout=1.5)
+            if resp.status_code == 200:
+                return True
         except Exception:
             time.sleep(0.2)
     return False

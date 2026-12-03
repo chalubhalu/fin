@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
@@ -622,7 +622,7 @@ def generate_recommendations(
 
     return {
         "scope": scope,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "disclaimer": ADVISOR_DISCLAIMER,
         "health_score": health_score,
         "health_grade": health_grade,

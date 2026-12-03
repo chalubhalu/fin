@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from typing import Iterator
+from datetime import datetime, timedelta, UTC
+from collections.abc import Iterator
 
 from fastapi import Depends, Request
 from sqlalchemy import and_, select
@@ -54,7 +54,7 @@ def get_viewer_context(
     if auth_sess is None:
         raise ApiError("UNAUTHORIZED", "Invalid or revoked session.", status_code=401)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires_at = datetime.fromisoformat(auth_sess.expires_at)
     last_active = datetime.fromisoformat(auth_sess.last_active_at)
 
@@ -73,7 +73,9 @@ def get_viewer_context(
     if user is None:
         raise ApiError("UNAUTHORIZED", "User account unavailable.", status_code=401)
 
-    auth_sess.last_active_at = now.isoformat()
-    db.commit()
+    refresh_interval_s = min(60, max(1, settings.idle_timeout_seconds // 2))
+    if (now - last_active) >= timedelta(seconds=refresh_interval_s):
+        auth_sess.last_active_at = now.isoformat()
+        db.commit()
 
     return ViewerContext(user_id=user.id, household_id=user.household_id, session_id=auth_sess.id)

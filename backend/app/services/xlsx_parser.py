@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import re
-import xml.etree.ElementTree as ET
+import defusedxml.ElementTree as ET
 import zipfile
 from datetime import date, timedelta
 

@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import os
 import shutil
 import sys
 import tempfile
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
 from pathlib import Path
 from typing import Any, Protocol
@@ -333,7 +332,7 @@ def create_connection(
         validate_readonly_scopes(creds)
         secret_payload = creds
         if connector_type == "schwab_direct":
-            consent_expires_at = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
+            consent_expires_at = (datetime.now(UTC) + timedelta(days=7)).isoformat()
 
     else:
         raise ApiError("VALIDATION_ERROR", f"Unsupported connector_type: {connector_type}", status_code=422)
@@ -396,7 +395,7 @@ def sync_connection(
             conn=conn,
             is_batch_sync=is_batch_sync,
         )
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
     run = SyncRun(
         id=new_uuid(),
         connection_id=conn.id,
@@ -417,7 +416,7 @@ def sync_connection(
         conn.status_message = "Failed to decrypt connection credentials."
         run.status = "failed"
         run.error_code = "DECRYPT_ERROR"
-        run.finished_at = datetime.now(timezone.utc).isoformat()
+        run.finished_at = datetime.now(UTC).isoformat()
         db.commit()
         raise ApiError("FORBIDDEN", "Unable to decrypt connection credentials.", status_code=403)
 
@@ -448,7 +447,7 @@ def sync_connection(
         run.status = "failed"
         run.error_code = exc.code
         run.error_summary = exc.message
-        run.finished_at = datetime.now(timezone.utc).isoformat()
+        run.finished_at = datetime.now(UTC).isoformat()
         db.commit()
         return {
             "sync_run_id": run.id,
@@ -518,7 +517,7 @@ def sync_connection(
             ext_tx_id = str(raw_tx["id"]) if raw_tx.get("id") is not None else None
             posted_ts = raw_tx.get("posted")
             if isinstance(posted_ts, (int, float)):
-                posted_dt = datetime.fromtimestamp(int(posted_ts), tz=timezone.utc).date()
+                posted_dt = datetime.fromtimestamp(int(posted_ts), tz=UTC).date()
             else:
                 posted_dt = date.fromisoformat(str(raw_tx["posted_date"])[:10])
             amt_minor = _amount_str_to_minor(raw_tx["amount"])
@@ -575,7 +574,7 @@ def sync_connection(
     run.accounts_updated = accounts_updated
     run.txns_added = txns_added
     run.quarantined_txns = quarantined_txns
-    run.finished_at = datetime.now(timezone.utc).isoformat()
+    run.finished_at = datetime.now(UTC).isoformat()
     db.commit()
 
     return {

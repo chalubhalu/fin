@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 
 
 @dataclass
@@ -54,7 +54,7 @@ async def stream_events(broker: SseBroker, sub: SseSubscriber) -> AsyncIterator[
                 if item is None:
                     break
                 yield item
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 yield "event: heartbeat\ndata: {}\n\n"
     finally:
         broker.unsubscribe(sub)

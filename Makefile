@@ -1,6 +1,8 @@
 # Fin — Local-First Development & Verification Runner
-SHELL := /bin/zsh
+SHELL := /bin/sh
+ifneq ($(wildcard /opt/homebrew/bin),)
 export PATH := /opt/homebrew/opt/node@22/bin:/opt/homebrew/opt/python@3.12/libexec/bin:/opt/homebrew/bin:/usr/local/bin:$(PATH)
+endif
 
 HOST ?= 127.0.0.1
 PORT ?= 8420

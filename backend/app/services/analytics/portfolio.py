@@ -2,25 +2,16 @@
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 from decimal import Decimal, ROUND_HALF_EVEN
 
-from sqlalchemy import and_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
-    Account,
-    BalanceSnapshot,
-    Category,
     Holding,
-    HouseholdWealthSnapshot,
-    PortfolioStatement,
-    ProjectionSettings,
     Security,
-    SecurityQuote,
-    Transaction,
 )
 from app.db.repository import (
     ScopeType,
@@ -53,7 +44,6 @@ def compute_portfolio(
     by_account_class: dict[str, int] = defaultdict(int)
     total_value_minor = 0
     total_cost_basis_minor = 0
-    has_any_cost_basis = False
     has_stale_quotes = False
     latest_quote_as_of: str | None = None
     accounts_with_holdings: set[str] = set()
@@ -84,7 +74,6 @@ def compute_portfolio(
             total_value_minor += mv
             if cb is not None:
                 total_cost_basis_minor += cb
-                has_any_cost_basis = True
 
             q_as_of = holding.quote_as_of or holding.as_of
             if latest_quote_as_of is None or (q_as_of and q_as_of > latest_quote_as_of):
@@ -181,7 +170,7 @@ def compute_portfolio(
         # Largest-remainder rounding so sum(pct_bps) == 10000
         floors: list[int] = []
         remainders: list[tuple[int, int, int]] = []
-        for idx, (k, v) in enumerate(active):
+        for idx, (_k, v) in enumerate(active):
             numer = v * 10000
             fl = numer // total
             rem = numer % total

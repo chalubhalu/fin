@@ -68,7 +68,7 @@ def derive_kek(passphrase: str, salt: bytes) -> bytes:
 def wrap_dek(dek: bytes, kek: bytes, slot_id: str) -> dict[str, Any]:
     """Wrap the 256-bit SQLCipher DEK with AES-256-GCM bound to slot_id AAD."""
     nonce = secrets.token_bytes(12)
-    aad = f"fin-vault-slot:{slot_id}".encode("utf-8")
+    aad = f"fin-vault-slot:{slot_id}".encode()
     ciphertext = AESGCM(kek).encrypt(nonce, dek, aad)
     return {
         "slot_id": slot_id,
@@ -82,7 +82,7 @@ def unwrap_dek(slot: dict[str, Any], kek: bytes) -> bytes:
     slot_id = str(slot["slot_id"])
     nonce = _b64d(slot["nonce"])
     ciphertext = _b64d(slot["wrapped_dek"])
-    aad = f"fin-vault-slot:{slot_id}".encode("utf-8")
+    aad = f"fin-vault-slot:{slot_id}".encode()
     return AESGCM(kek).decrypt(nonce, ciphertext, aad)
 
 
@@ -100,7 +100,7 @@ class KeyEnvelope:
         passphrase: str,
         display_name: str = "Owner",
         role: str = "owner",
-    ) -> tuple["KeyEnvelope", bytes, str]:
+    ) -> tuple[KeyEnvelope, bytes, str]:
         """Generate a random 256-bit DEK and wrap it for the initial user + recovery key."""
         dek = secrets.token_bytes(KEY_LEN)
         user_salt = secrets.token_bytes(16)
@@ -206,7 +206,7 @@ class KeyEnvelope:
         os.chmod(path, 0o600)
 
     @classmethod
-    def load(cls, path: Path) -> "KeyEnvelope":
+    def load(cls, path: Path) -> KeyEnvelope:
         raw = json.loads(path.read_text(encoding="utf-8"))
         return cls(version=int(raw["version"]), slots=list(raw["slots"]))
 
@@ -241,7 +241,7 @@ def encrypt_connection_secret(
     """Envelope-encrypt connection credentials/cookies with AES-256-GCM + AAD (SEC-13)."""
     subkey = derive_subkey(dek, "fin-connection-credentials-v1")
     nonce = secrets.token_bytes(12)
-    aad = f"{connection_id}|{connector_type}|{owner_user_id}".encode("utf-8")
+    aad = f"{connection_id}|{connector_type}|{owner_user_id}".encode()
     plaintext = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     ciphertext = AESGCM(subkey).encrypt(nonce, plaintext, aad)
     return ciphertext, nonce
@@ -257,6 +257,6 @@ def decrypt_connection_secret(
 ) -> dict[str, Any]:
     """Decrypt connection credentials/cookies, verifying AAD binding (SEC-13)."""
     subkey = derive_subkey(dek, "fin-connection-credentials-v1")
-    aad = f"{connection_id}|{connector_type}|{owner_user_id}".encode("utf-8")
+    aad = f"{connection_id}|{connector_type}|{owner_user_id}".encode()
     plaintext = AESGCM(subkey).decrypt(nonce, ciphertext, aad)
     return dict(json.loads(plaintext.decode("utf-8")))

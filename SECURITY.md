@@ -18,7 +18,7 @@
 
 ## Supported Versions
 
-Security fixes are applied to the latest `main` release series (`2.x`). Please ensure you run the latest tagged release.
+Security fixes are applied to the latest `main` release series (`3.x`). Please ensure you run the latest tagged release.
 
 ## Reporting a Vulnerability
 

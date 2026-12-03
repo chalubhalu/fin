@@ -10,6 +10,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from app.config import Settings
+
 _ALLOWED_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
 
 MCP_TOOLS: list[dict[str, Any]] = [
@@ -130,7 +132,7 @@ def handle_mcp_request(
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "fin-mcp", "version": "2.31.0"},
+                "serverInfo": {"name": "fin-mcp", "version": Settings().app_version},
             },
         }
     if method == "tools/list":

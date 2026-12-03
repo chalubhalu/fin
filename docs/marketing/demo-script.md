@@ -1,6 +1,6 @@
 # Fin - Personal Wealth — Product Demo Script & Marketing Highlights
 
-**Video Deliverable:** [`docs/marketing/fin-demo.mp4`](./fin-demo.mp4) (`1440×900` H.264, `30 fps`, `~46.7s` / `1,401` frames)  
+**Video Deliverable:** [`fin-demo.mp4` (`v3.3.1` release asset)](https://github.com/chalubhalu/fin/releases/download/v3.3.1/fin-demo.mp4) (`1440×900` H.264, `30 fps`, `~46.7s` / `1,401` frames)  
 **Key Journey Frames:** [`docs/marketing/frames/`](./frames/) (`01`–`07`, `1440×900` PNG)  
 **Synthetic Demo Household:** *Rivera–Chen Household* (`Alex Rivera` & `Jordan Chen`, 100% synthetic data across 8 accounts — `$894,780` net worth)
 

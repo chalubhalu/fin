@@ -6,7 +6,7 @@ import base64
 import json
 import logging
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any, Protocol
 from urllib.parse import urlparse
@@ -36,9 +36,9 @@ from app.db.repository import ViewerContext, get_owned_connection_or_404
 from app.errors import ApiError
 from app.security.crypto import decrypt_connection_secret, encrypt_connection_secret
 from app.services.statement_scanner import suggest_category
+from app.services.transfer_matcher import deduplicate_transactions, match_internal_transfers, tx_texts_match
 
 logger = logging.getLogger(__name__)
-from app.services.transfer_matcher import deduplicate_transactions, match_internal_transfers, tx_texts_match
 
 ALLOWED_PLAID_HOSTS = {"sandbox.plaid.com", "production.plaid.com"}
 READ_ONLY_PLAID_PRODUCTS = {"transactions", "investments", "liabilities"}
@@ -431,7 +431,7 @@ def save_plaid_config(
         rec.client_id_masked = _mask_client_id(cid)
         rec.encrypted_secret_blob = blob
         rec.nonce = nonce
-        rec.updated_at = datetime.now(timezone.utc).isoformat()
+        rec.updated_at = datetime.now(UTC).isoformat()
 
     db.add(
         AuditLog(
@@ -779,7 +779,7 @@ def sync_plaid_connection(
     is_batch_sync: bool = False,
 ) -> dict[str, Any]:
     """Execute incremental Plaid sync (accounts, transactions/sync, investments/holdings/get)."""
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
     run = SyncRun(
         id=new_uuid(),
         connection_id=conn.id,
@@ -802,7 +802,7 @@ def sync_plaid_connection(
         if conn.last_synced_at:
             try:
                 last_dt = datetime.fromisoformat(conn.last_synced_at.replace("Z", "+00:00"))
-                if (datetime.now(timezone.utc) - last_dt) < timedelta(days=7):
+                if (datetime.now(UTC) - last_dt) < timedelta(days=7):
                     recently_synced = True
             except ValueError:
                 pass
@@ -1534,7 +1534,7 @@ def sync_plaid_connection(
         run.status = "success"
         run.accounts_updated = accounts_updated
         run.txns_added = txns_added
-        run.finished_at = datetime.now(timezone.utc).isoformat()
+        run.finished_at = datetime.now(UTC).isoformat()
         db.commit()
     except PlaidItemLoginRequired as exc:
         conn.status = "needs_reauth"
@@ -1549,7 +1549,7 @@ def sync_plaid_connection(
         run.status = "needs_reauth"
         run.error_code = "ITEM_LOGIN_REQUIRED"
         run.error_summary = str(exc)
-        run.finished_at = datetime.now(timezone.utc).isoformat()
+        run.finished_at = datetime.now(UTC).isoformat()
         db.commit()
     except ApiError as exc:
         if _is_reauth_error_msg(exc.message) or _is_reauth_error_msg(exc.code):
@@ -1558,7 +1558,7 @@ def sync_plaid_connection(
             run.status = "needs_reauth"
             run.error_code = "ITEM_LOGIN_REQUIRED"
             run.error_summary = exc.message
-            run.finished_at = datetime.now(timezone.utc).isoformat()
+            run.finished_at = datetime.now(UTC).isoformat()
             db.commit()
         else:
             conn.status = "error"
@@ -1566,7 +1566,7 @@ def sync_plaid_connection(
             run.status = "failed"
             run.error_code = exc.code
             run.error_summary = exc.message
-            run.finished_at = datetime.now(timezone.utc).isoformat()
+            run.finished_at = datetime.now(UTC).isoformat()
             db.commit()
             raise
     except Exception as exc:
@@ -1576,7 +1576,7 @@ def sync_plaid_connection(
             run.status = "needs_reauth"
             run.error_code = "ITEM_LOGIN_REQUIRED"
             run.error_summary = str(exc)
-            run.finished_at = datetime.now(timezone.utc).isoformat()
+            run.finished_at = datetime.now(UTC).isoformat()
             db.commit()
         else:
             raise

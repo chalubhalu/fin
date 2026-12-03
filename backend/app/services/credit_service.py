@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
@@ -267,7 +267,7 @@ def create_account_from_tradeline(db: Session, ctx: ViewerContext, tradeline_id:
         is_active=True,
         is_hidden=False,
         sync_health="manual",
-        last_synced_at=datetime.now(timezone.utc).isoformat(),
+        last_synced_at=datetime.now(UTC).isoformat(),
     )
     db.add(acc)
     db.flush()

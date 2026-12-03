@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta, UTC
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -28,9 +28,9 @@ _NON_OAUTH_COOLDOWN_DAYS = 7
 
 def is_us_market_open(now_utc: datetime | None = None) -> bool:
     """Return True during regular NYSE/NASDAQ trading hours (Mon-Fri 09:30-16:00 ET)."""
-    now = now_utc or datetime.now(timezone.utc)
+    now = now_utc or datetime.now(UTC)
     if now.tzinfo is None:
-        now = now.replace(tzinfo=timezone.utc)
+        now = now.replace(tzinfo=UTC)
     et = now.astimezone(_ET_TZ)
     if et.weekday() >= 5:
         return False
@@ -44,15 +44,15 @@ def is_plaid_connection_due(conn: InstitutionConnection, now_utc: datetime | Non
 
     if conn.connector_type != "plaid" or conn.status not in ("healthy", "active"):
         return False
-    now = now_utc or datetime.now(timezone.utc)
+    now = now_utc or datetime.now(UTC)
     if now.tzinfo is None:
-        now = now.replace(tzinfo=timezone.utc)
+        now = now.replace(tzinfo=UTC)
     if not conn.last_synced_at:
         return True
     try:
         last_dt = datetime.fromisoformat(conn.last_synced_at.replace("Z", "+00:00"))
         if last_dt.tzinfo is None:
-            last_dt = last_dt.replace(tzinfo=timezone.utc)
+            last_dt = last_dt.replace(tzinfo=UTC)
     except Exception:
         return True
     inst = (conn.institution_id or "").lower()
@@ -174,7 +174,7 @@ class AutonomousScheduler:
                 logger.warning("scheduler_tick_error: %s", exc)
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=60.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
 
     async def run_tick(self) -> None:
@@ -203,7 +203,7 @@ class AutonomousScheduler:
             primary = users[0]
             ctx = ViewerContext(user_id=primary.id, household_id=primary.household_id, session_id="scheduler")
             res = refresh_portfolio_quotes(db, ctx, quote_fetcher=getattr(self.app.state, "quote_fetcher", None))
-            self.last_quote_sync_at = datetime.now(timezone.utc).isoformat()
+            self.last_quote_sync_at = datetime.now(UTC).isoformat()
             if int(res.get("updated_count") or 0) > 0 and self._loop is not None:
                 broker = self.app.state.sse_broker
                 for u in users:
@@ -252,7 +252,7 @@ class AutonomousScheduler:
                                     self._loop,
                                 )
                     elif st in ("success", "partial"):
-                        self.last_plaid_sync_at = datetime.now(timezone.utc).isoformat()
+                        self.last_plaid_sync_at = datetime.now(UTC).isoformat()
                         if self._loop is not None:
                             for u in users:
                                 asyncio.run_coroutine_threadsafe(
@@ -284,7 +284,7 @@ class AutonomousScheduler:
                 return [u.id for u in users], res
 
         user_ids, res = await asyncio.to_thread(_scan)
-        self.last_inbox_event_at = datetime.now(timezone.utc).isoformat()
+        self.last_inbox_event_at = datetime.now(UTC).isoformat()
         broker = self.app.state.sse_broker
         for uid in user_ids:
             await broker.publish_to_user(

@@ -243,7 +243,7 @@ def _parse_ofx_bytes(content: bytes, account_id: str) -> tuple[list[ParsedRow], 
 
         posted_dt = _parse_date_str(dt_el.text.strip())
         amount_minor = _parse_amount_minor(amt_el.text.strip())
-        desc = sanitize_csv_text((name_el.text if name_el is not None and name_el.text else "OFX Transaction"))
+        desc = sanitize_csv_text(name_el.text if name_el is not None and name_el.text else "OFX Transaction")
         fitid = fitid_el.text.strip() if fitid_el is not None and fitid_el.text else None
 
         norm_key = re.sub(r"\s+", " ", desc.lower())

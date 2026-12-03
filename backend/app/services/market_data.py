@@ -6,9 +6,10 @@ import csv
 import io
 import threading
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 import httpx
 from sqlalchemy import and_, select
@@ -229,7 +230,7 @@ def refresh_portfolio_quotes(
     """Refresh quotes for all securities in viewer's visible accounts and revalue holdings."""
     accounts = list(db.scalars(scoped_accounts_stmt(ctx, "household")))
     acc_ids = [a.id for a in accounts if a.is_active and not a.is_hidden]
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
 
     if not acc_ids:
         return {"updated_count": 0, "stale_count": 0, "as_of": now_iso}

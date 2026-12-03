@@ -40,6 +40,22 @@ dev = [
 line-length = 140
 target-version = "py312"
 
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "S"]
+ignore = [
+    "B008",  # FastAPI Depends(...) in function parameter defaults
+    "B023",  # Loop variable capture intentionally scoped cleanly
+    "B904",  # Direct ApiError / HTTPException raises inside handlers
+    "E501",  # Handled pragmatically with line-length = 140 target
+    "S101",  # Assert statements used for SQLAlchemy non-None invariants
+    "S104",  # Explicit 0.0.0.0 bind when requested via FIN_HOST
+    "S110",  # Best-effort fallback try/except pass blocks
+    "S112",  # Best-effort loop continue on optional parse rows
+    "S311",  # Deterministic seeded Monte Carlo PRNG (not cryptographic)
+    "S603",  # Subprocess invocation of local git/uv helpers
+    "S607",  # Partial path subprocess for local tools (scutil)
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -193,7 +193,7 @@ def post_manual_account(
     ctx: ViewerContext = Depends(get_viewer_context),
     db: Session = Depends(get_db),
 ) -> dict:
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
     acc = Account(
         id=new_uuid(),
         household_id=ctx.household_id,
@@ -308,7 +308,7 @@ def patch_account(
         acc.is_hidden = payload.is_hidden
     if payload.current_balance_minor is not None:
         acc.current_balance_minor = payload.current_balance_minor
-        acc.last_synced_at = datetime.now(timezone.utc).isoformat()
+        acc.last_synced_at = datetime.now(UTC).isoformat()
         today = date.today()
         snap = db.scalar(
             select(BalanceSnapshot).where(
@@ -601,7 +601,7 @@ def post_account_snapshot(
     db: Session = Depends(get_db),
 ) -> dict:
     acc = get_owned_account_or_404(db, ctx, account_id)
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
 
     snap = db.scalar(
         select(BalanceSnapshot).where(

@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import copy
-import re
 import threading
 import time
 from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
@@ -33,7 +32,6 @@ from app.db.repository import (
     scoped_accounts_stmt,
 )
 from app.services.analytics.shared import (
-    STALE_AFTER_DAYS,
     _build_inv_tokens,
     _classify_portfolio_account_type,
     _is_equity_trade_text,
@@ -375,7 +373,7 @@ def compute_net_worth_summary(db: Session, ctx: ViewerContext, scope: ScopeType)
         "liabilities_minor": liabilities_minor,
         "net_worth_minor": net_worth_minor,
         "delta_30d_minor": delta_30d_minor,
-        "as_of": datetime.now(timezone.utc).isoformat(),
+        "as_of": datetime.now(UTC).isoformat(),
         "account_count": len(active_accounts),
         "has_multi_currency": has_multi_currency,
         "currency_breakdowns": currency_breakdowns,
@@ -506,7 +504,7 @@ def compute_realtime_net_worth(db: Session, ctx: ViewerContext, scope: ScopeType
         "untracked_accounts": untracked_accounts,
         "crash_anomalies": crash_anomalies,
         "accounts": account_dtos,
-        "as_of": datetime.now(timezone.utc).isoformat(),
+        "as_of": datetime.now(UTC).isoformat(),
     }
 
 

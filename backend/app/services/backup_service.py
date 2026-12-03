@@ -11,7 +11,7 @@ import shutil
 import tarfile
 import tempfile
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +52,7 @@ def create_encrypted_backup(
         db_bytes = snap_db_path.read_bytes()
         key_bytes = settings.key_envelope_path.read_bytes()
 
-        created_at = datetime.now(timezone.utc).isoformat()
+        created_at = datetime.now(UTC).isoformat()
         manifest = {
             "format_version": BACKUP_FORMAT_VERSION,
             "created_at": created_at,
@@ -84,7 +84,7 @@ def create_encrypted_backup(
         )
         db.commit()
 
-        filename = f"fin-backup-{datetime.now(timezone.utc).strftime('%Y%m%d')}.finbackup"
+        filename = f"fin-backup-{datetime.now(UTC).strftime('%Y%m%d')}.finbackup"
         return bundle, filename
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -252,7 +252,7 @@ def create_sync_encrypted_backup(
 
         key_bytes = settings.key_envelope_path.read_bytes()
         db_sha256 = hashlib.sha256(db_bytes).hexdigest()
-        created_at = datetime.now(timezone.utc).isoformat()
+        created_at = datetime.now(UTC).isoformat()
         manifest = {
             "format_version": "fin-sync-backup-v1",
             "app_version": settings.app_version,
@@ -263,7 +263,7 @@ def create_sync_encrypted_backup(
         }
         manifest_bytes = json.dumps(manifest, indent=2).encode("utf-8")
 
-        ts_slug = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        ts_slug = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         filename = f"fin-vault-{ts_slug}-{secrets.token_hex(3)}.finbackup"
         dest_path = out_dir / filename
 
@@ -372,7 +372,7 @@ def list_sync_backups(settings: Settings) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
     for p in sorted(bdir.glob("*.finbackup"), key=lambda x: x.stat().st_mtime, reverse=True):
         st = p.stat()
-        created_at = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
+        created_at = datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat()
         db_sha256 = ""
         try:
             with tarfile.open(p, "r:gz") as tf:

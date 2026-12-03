@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     public_origin: str | None = None
     cf_access_team_domain: str | None = None
     cf_access_aud: str | None = None
+    trusted_proxy_cidrs: str = ""
 
     host: str = "127.0.0.1"
     port: int = 8420
@@ -142,6 +143,36 @@ class Settings(BaseSettings):
             )
         except ValueError:
             return False
+
+    def is_trusted_proxy_peer(self, peer_ip: str) -> bool:
+        """Return True if socket peer is a trusted reverse proxy allowed to supply X-Forwarded-* headers."""
+        raw = (peer_ip or "").strip().strip("[]")
+        if raw in ("127.0.0.1", "::1", "testclient"):
+            return True
+        try:
+            addr = ipaddress.ip_address(raw)
+        except ValueError:
+            return False
+        if addr.is_loopback:
+            return True
+
+        for token in (self.trusted_proxy_cidrs or "").split(","):
+            cidr = token.strip()
+            if not cidr:
+                continue
+            try:
+                if addr in ipaddress.ip_network(cidr, strict=False):
+                    return True
+            except ValueError:
+                continue
+
+        if self.deployment_mode == "remote" and self.remote_proxy == "render":
+            if isinstance(addr, ipaddress.IPv4Address) and any(
+                addr in ipaddress.ip_network(net)
+                for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
+            ):
+                return True
+        return False
 
     def is_allowed_host(self, host_header: str) -> bool:
         """Validate Host header (expands to private LAN/mDNS/Tailscale IPs only when local + 0.0.0.0)."""

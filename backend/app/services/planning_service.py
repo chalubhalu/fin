@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import calendar
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
@@ -313,13 +313,12 @@ def get_annual_goals(db: Session, ctx: ViewerContext, year: int, scope: ScopeTyp
             latest_by_partner[s.partner_user_id] = s
 
     total_401k = sum(s.ytd_pretax_401k_minor for s in latest_by_partner.values())
-    total_er_match = sum(s.ytd_employer_401k_match_minor for s in latest_by_partner.values())
     total_aftertax_401k = sum(s.ytd_aftertax_401k_minor for s in latest_by_partner.values())
     total_hsa = sum(s.ytd_pretax_hsa_minor + s.ytd_hsa_er_seed_minor for s in latest_by_partner.values())
     total_529 = sum(s.ytd_529_minor for s in latest_by_partner.values())
 
     # Augment total_529 with actual YTD 529 account funding transactions + bank-to-529 transfers + statement fallback
-    from app.db.models import Account, PortfolioStatement, Transaction
+    from app.db.models import PortfolioStatement, Transaction
     from app.db.repository import scoped_accounts_stmt
     from app.services.cashflow_service import match_investment_account_from_tx
     from app.services.portfolio_math import _classify_portfolio_account_type, attribute_minor
@@ -617,7 +616,7 @@ def update_annual_goal(
         rec.contributed_minor = max(0, contributed_minor)
     if target_minor is not None:
         rec.target_minor = max(0, target_minor)
-    rec.updated_at = datetime.now(timezone.utc).isoformat()
+    rec.updated_at = datetime.now(UTC).isoformat()
     db.commit()
     db.refresh(rec)
     today = date.today()
@@ -816,7 +815,7 @@ def update_checklist_item(
             rec.document_id = document_id
         if notes is not None:
             rec.notes = notes
-        rec.updated_at = datetime.now(timezone.utc).isoformat()
+        rec.updated_at = datetime.now(UTC).isoformat()
     db.commit()
     title = dict(ESTATE_CHECKLIST_CATALOG)[item_key]
     return {
@@ -958,7 +957,7 @@ def update_strategy_status(db: Session, ctx: ViewerContext, strategy_id: str, st
         db.add(rec)
     else:
         rec.status = status
-        rec.updated_at = datetime.now(timezone.utc).isoformat()
+        rec.updated_at = datetime.now(UTC).isoformat()
     db.commit()
     all_strats = get_wealth_strategies(db, ctx, scope="household")["strategies"]
     match = next((s for s in all_strats if s["id"] == strategy_id), None)

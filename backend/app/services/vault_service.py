@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -47,7 +47,7 @@ def _seed_default_categories(db: Session, household_id: str) -> None:
 def _create_session(db: Session, user_id: str, settings: Settings) -> tuple[str, str]:
     raw_session = secrets.token_urlsafe(32)
     raw_csrf = secrets.token_urlsafe(32)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires = now + timedelta(seconds=settings.session_ttl_seconds)
     db.add(
         AuthSession(
@@ -91,6 +91,7 @@ def init_vault(
 
     engine = create_sqlcipher_engine(settings.db_path, dek)
     Base.metadata.create_all(engine)
+    ensure_schema(engine)
     enforce_db_file_permissions(settings.db_path)
 
     runtime.set_unlocked(engine, dek)
@@ -283,7 +284,7 @@ def enroll_household_member(
 
 def lock_vault(db: Session, runtime: VaultRuntime, user_id: str, household_id: str, session_id: str) -> None:
     """Revoke current session, write audit log, and dispose SQLCipher engine."""
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
     sess = db.scalar(select(AuthSession).where(AuthSession.id == session_id))
     if sess is not None:
         sess.revoked_at = now_iso

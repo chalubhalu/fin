@@ -6,7 +6,7 @@ import json
 import re
 import uuid
 from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
@@ -18,7 +18,6 @@ from app.db.models import (
     Account,
     AuditLog,
     CashflowModelRecord,
-    Category,
     PaystubSnapshot,
     PlaidRecurringStream,
     PortfolioStatement,
@@ -112,7 +111,7 @@ def _default_effective_tax_bps(db: Session, ctx: ViewerContext, scope: str) -> i
     try:
         from app.services.tax_service import compute_tax_estimate
 
-        est = compute_tax_estimate(db, ctx, datetime.now(timezone.utc).year, scope=scope)  # type: ignore[arg-type]
+        est = compute_tax_estimate(db, ctx, datetime.now(UTC).year, scope=scope)  # type: ignore[arg-type]
         gross = int(est.get("annualized_gross_minor", 0))
         if gross > 0:
             total_tax = int(est.get("total_liability_minor", 0)) + int(est.get("fica_total_liability_minor", 0))
@@ -309,7 +308,7 @@ def update_cashflow_model(
     record.sporadic_buckets_json = json.dumps(payload.get("sporadic_buckets", []))
     if "investment_allocations" in payload:
         record.investment_allocations_json = json.dumps(payload.get("investment_allocations", []))
-    record.updated_at = datetime.now(timezone.utc).isoformat()
+    record.updated_at = datetime.now(UTC).isoformat()
 
     db.add(
         AuditLog(
