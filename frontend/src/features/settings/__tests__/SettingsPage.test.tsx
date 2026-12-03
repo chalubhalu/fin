@@ -387,4 +387,114 @@ describe('v2.24.0 SettingsPage First-Principles Finance System Audit', () => {
       qc.clear();
     }
   });
+
+  it('v3.7.0: uses progressive disclosure in LocalLlmCard (Off hides advanced controls, On shows simple model picker + collapsed advanced drawer)', async () => {
+    const putPayloads: unknown[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'test-csrf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/system/llm/test') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            reachable: true,
+            provider: 'ollama',
+            base_url: 'http://127.0.0.1:11434',
+            model: 'gemma3:4b',
+            installed_models: ['gemma3:4b', 'qwen2.5:7b'],
+            error: null,
+            install_hint: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/system/llm')) {
+        if (method === 'PUT') {
+          const parsed = JSON.parse(String(init?.body ?? '{}'));
+          putPayloads.push(parsed);
+          return new Response(
+            JSON.stringify({
+              provider: parsed.provider,
+              base_url: parsed.base_url,
+              model: parsed.model,
+              default_model: 'gemma3:4b',
+              timeout_seconds: 15,
+              source: 'vault',
+              recommended_models: [{ id: 'gemma3:4b', label: 'Gemma 3 4B' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            provider: 'disabled',
+            base_url: 'http://127.0.0.1:11434',
+            model: 'gemma3:4b',
+            default_model: 'gemma3:4b',
+            timeout_seconds: 15,
+            source: 'default',
+            recommended_models: [{ id: 'gemma3:4b', label: 'Gemma 3 4B' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <SettingsPage
+            session={{
+              user: {
+                id: 'u-1',
+                household_id: 'hh-1',
+                email: 'alex@synthetic.example',
+                display_name: 'Alex Chen',
+                role: 'owner',
+              },
+              household: { id: 'hh-1', name: 'Chen Household', base_currency: 'USD' },
+            }}
+            onLockVault={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+
+      const card = await screen.findByTestId('local-llm-settings-card');
+      expect(card).toHaveTextContent('Off (Exact Search Only)');
+      expect(screen.queryByTestId('llm-model-select')).toBeNull();
+      expect(screen.queryByTestId('llm-advanced-settings')).toBeNull();
+
+      // Switch On (Local AI Assistant)
+      fireEvent.click(screen.getByTestId('llm-mode-on-btn'));
+      expect(screen.getByTestId('llm-model-select')).toBeInTheDocument();
+      const details = screen.getByTestId('llm-advanced-settings') as HTMLDetailsElement;
+      expect(details.open).toBe(false);
+      expect(screen.getByTestId('llm-provider-select')).toBeInTheDocument();
+      expect(screen.getByTestId('llm-base-url-input')).toBeInTheDocument();
+
+      // Check Local AI & discover models
+      fireEvent.click(screen.getByTestId('test-llm-btn'));
+      expect(await screen.findByTestId('llm-test-result')).toHaveTextContent(
+        'Local AI is ready (2 models detected)',
+      );
+
+      // Save Local AI
+      fireEvent.click(screen.getByTestId('save-llm-btn'));
+      await waitFor(() => {
+        expect(putPayloads).toEqual([
+          { provider: 'ollama', base_url: 'http://127.0.0.1:11434', model: 'gemma3:4b' },
+        ]);
+      });
+    } finally {
+      fetchSpy.mockRestore();
+      qc.clear();
+    }
+  });
 });

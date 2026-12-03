@@ -21,9 +21,12 @@ import { CurrencyInput, formatCurrencyInputDisplay } from '../../components/ui/C
 import { TextInput } from '../../components/ui/TextInput';
 import { Select } from '../../components/ui/Select';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
-import { formatBpsPercent, formatMinorMoney, formatMinorToInputString, parseAmountToMinor } from '../../lib/money';
+import { formatMinorMoney, formatMinorToInputString, parseAmountToMinor } from '../../lib/money';
 import { generateClientId } from '../../lib/id';
 import { useUiStore } from '../../stores/ui-store';
+import { CashflowWaterfallStrip } from './CashflowWaterfallStrip';
+import { InvestmentAllocationsCard, type AllocationRow } from './InvestmentAllocationsCard';
+import { YtdModelSuggestionsPanel } from './YtdModelSuggestionsPanel';
 
 interface IncomeRow {
   id: string;
@@ -48,17 +51,6 @@ interface SporadicRow {
   id: string;
   name: string;
   annualStr: string;
-}
-
-interface AllocationRow {
-  id: string;
-  label: string;
-  target_account_id: string;
-  monthlyStr: string;
-  source: CashflowInvestmentAllocation['source'];
-  source_document_id: string | null;
-  source_document_title: string | null;
-  is_overridden: boolean;
 }
 
 function minorToStr(minor: number): string {
@@ -425,229 +417,79 @@ export function CashflowModeler({
         </div>
       )}
 
-      {/* Tinted Read-Only Cashflow Waterfall Strip */}
-      <section
-        data-testid="cashflow-waterfall-strip"
-        className="rounded-[14px] border p-5 space-y-4"
-        style={{
-          backgroundColor: 'var(--bg-surface-subtle)',
-          borderColor: 'var(--border-subtle)',
-          boxShadow: 'var(--shadow-card)',
-        }}
-      >
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-              {cadenceTitle} Surplus ({everydayScenario} spend)
-            </div>
-            <div
-              className="text-3xl font-semibold mt-1"
-              data-testid="projected-monthly-savings"
-              style={{ color: projectedSavingsMinor >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)' }}
-            >
-              <SensitiveValue kind="money" amountMinor={projectedSavingsMinor * mult} showCents={false} />
-            </div>
-            <div className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-              Savings Rate: <span className="font-semibold">{formatBpsPercent(savingsRateBps)}</span> of net take-home
-            </div>
-          </div>
+      <CashflowWaterfallStrip
+        cadenceTitle={cadenceTitle}
+        everydayScenario={everydayScenario}
+        mult={mult}
+        projectedSavingsMinor={projectedSavingsMinor}
+        savingsRateBps={savingsRateBps}
+        monthlyGrossMinor={monthlyGrossMinor}
+        monthlyTaxMinor={monthlyTaxMinor}
+        monthlyNetMinor={monthlyNetMinor}
+        totalExpensesMinor={totalExpensesMinor}
+        allocatedInvestmentsMinor={allocatedInvestmentsMinor}
+        unallocatedCashMinor={unallocatedCashMinor}
+      />
 
-          <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs">
-            <div>
-              <div style={{ color: 'var(--text-muted)' }}>Gross Income</div>
-              <div className="text-sm font-semibold mt-0.5">
-                <SensitiveValue kind="money" amountMinor={monthlyGrossMinor * mult} showCents={false} />
-              </div>
-            </div>
-            <div>
-              <div style={{ color: 'var(--text-muted)' }}>− Taxes</div>
-              <div className="text-sm font-semibold mt-0.5" style={{ color: 'var(--fin-loss)' }}>
-                <SensitiveValue kind="money" amountMinor={monthlyTaxMinor * mult} showCents={false} />
-              </div>
-            </div>
-            <div>
-              <div style={{ color: 'var(--text-muted)' }}>= Net Take-Home</div>
-              <div className="text-sm font-semibold mt-0.5" style={{ color: 'var(--fin-gain)' }}>
-                <SensitiveValue kind="money" amountMinor={monthlyNetMinor * mult} showCents={false} />
-              </div>
-            </div>
-            <div>
-              <div style={{ color: 'var(--text-muted)' }}>− Total Expenses</div>
-              <div className="text-sm font-semibold mt-0.5">
-                <SensitiveValue kind="money" amountMinor={totalExpensesMinor * mult} showCents={false} />
-              </div>
-            </div>
-            <div>
-              <div style={{ color: 'var(--text-muted)' }}>→ Invested</div>
-              <div className="text-sm font-semibold mt-0.5" style={{ color: 'var(--brand-primary)' }}>
-                <SensitiveValue
-                  kind="money"
-                  amountMinor={allocatedInvestmentsMinor * mult}
-                  showCents={false}
-                  testId="invested-total-value"
-                />
-              </div>
-            </div>
-            <div>
-              <div style={{ color: 'var(--text-muted)' }}>Unallocated Cash</div>
-              <div className="text-sm font-semibold mt-0.5">
-                <SensitiveValue
-                  kind="money"
-                  amountMinor={unallocatedCashMinor * mult}
-                  showCents={false}
-                  testId="unallocated-cash-value"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {(ytdQuery.data?.income_items.length || ytdQuery.data?.contribution_items.length) ? (
-        <section
-          data-testid="ytd-model-suggestions-card"
-          className="rounded-[14px] border p-4 space-y-3"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-subtle)',
-          }}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-semibold">Modeled from Uploaded YTD Summary</h3>
-              <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                {(ytdQuery.data?.sources ?? []).map((src) => (
-                  <button
-                    key={src.document_id}
-                    type="button"
-                    data-testid={`ytd-source-citation-${src.document_id}`}
-                    onClick={() => openCitedDocument(src.document_id)}
-                    className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:underline cursor-pointer"
-                    style={{
-                      borderColor: 'var(--border-subtle)',
-                      backgroundColor: 'var(--bg-surface-subtle)',
-                      color: 'var(--brand-primary)',
-                    }}
-                  >
-                    <FileText className="h-3 w-3" />
-                    <span>{src.title}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              data-testid="apply-ytd-model-btn"
-              onClick={() => {
-                const ytd = ytdQuery.data;
-                if (!ytd) return;
-                setIncomes((prev) => {
-                  const next = [...prev];
-                  for (const item of ytd.income_items) {
-                    const idx = next.findIndex(
-                      (r) =>
-                        r.name.trim().toLowerCase() === item.name.trim().toLowerCase() ||
-                        (item.source_document_id &&
-                          r.source_document_id === item.source_document_id &&
-                          r.name.trim().toLowerCase().includes(item.name.trim().toLowerCase())),
-                    );
-                    if (idx >= 0 && next[idx]!.is_overridden) continue;
-                    const updated: IncomeRow = {
-                      id: idx >= 0 ? next[idx]!.id : generateClientId(),
-                      name: item.name,
-                      cadence: item.cadence,
-                      amountStr: minorToStr(item.monthly_amount_minor),
-                      taxPctStr: formatTaxPctStr(item.effective_tax_bps),
-                      is_pretax: false,
-                      source_document_id: item.source_document_id ?? null,
-                      source_document_title: item.source_document_title ?? null,
-                      is_overridden: false,
-                    };
-                    if (idx >= 0) next[idx] = updated;
-                    else next.push(updated);
-                  }
-                  return next;
-                });
-                setAllocations((prev) => {
-                  const next = [...prev];
-                  for (const item of ytd.contribution_items) {
-                    const idx = next.findIndex(
-                      (r) =>
-                        r.source === item.source &&
-                        r.label.trim().toLowerCase() === item.label.trim().toLowerCase(),
-                    );
-                    if (idx >= 0 && next[idx]!.is_overridden) continue;
-                    const updated: AllocationRow = {
-                      id: idx >= 0 ? next[idx]!.id : generateClientId(),
-                      label: item.label,
-                      target_account_id: item.target_account_id ?? '',
-                      monthlyStr: minorToStr(item.monthly_amount_minor),
-                      source: item.source,
-                      source_document_id: item.source_document_id ?? null,
-                      source_document_title: item.source_document_title ?? null,
-                      is_overridden: false,
-                    };
-                    if (idx >= 0) next[idx] = updated;
-                    else next.push(updated);
-                  }
-                  return next;
-                });
-              }}
-            >
-              Apply Modeled Values
-            </Button>
-          </div>
-
-          <div className="flex flex-wrap gap-2 text-xs">
-            {(ytdQuery.data?.income_items ?? []).map((item) => (
-              <div
-                key={`ytd-inc-${item.name}`}
-                className="rounded-lg border px-2.5 py-1.5 flex items-center gap-2"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                }}
-              >
-                <span className="font-medium">{item.name}</span>
-                <span className="font-semibold tabular-nums" style={{ color: 'var(--fin-gain)' }}>
-                  <SensitiveValue kind="money" amountMinor={item.monthly_amount_minor} showCents={false} />/mo
-                </span>
-                {item.basis_label && (
-                  <span style={{ color: 'var(--text-muted)' }}>({item.basis_label})</span>
-                )}
-              </div>
-            ))}
-            {(ytdQuery.data?.contribution_items ?? []).map((item) => {
-              const targetAcctName = item.target_account_name ?? item.account_name;
-              return (
-                <div
-                  key={`ytd-contrib-${item.source}-${item.label}`}
-                  className="rounded-lg border px-2.5 py-1.5 flex items-center gap-2"
-                  style={{
-                    borderColor: 'var(--border-subtle)',
-                    backgroundColor: 'var(--bg-surface-subtle)',
-                  }}
-                >
-                  <span className="font-medium">{item.label}</span>
-                  <span className="font-semibold tabular-nums" style={{ color: 'var(--brand-primary)' }}>
-                    <SensitiveValue kind="money" amountMinor={item.monthly_amount_minor} showCents={false} />/mo
-                  </span>
-                  {targetAcctName && (
-                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                      → {targetAcctName}
-                    </span>
-                  )}
-                  {item.basis_label && (
-                    <span style={{ color: 'var(--text-muted)' }}>({item.basis_label})</span>
-                  )}
-                </div>
+      <YtdModelSuggestionsPanel
+        ytd={ytdQuery.data}
+        onOpenDocument={openCitedDocument}
+        onApplyModeledValues={() => {
+          const ytd = ytdQuery.data;
+          if (!ytd) return;
+          setIncomes((prev) => {
+            const next = [...prev];
+            for (const item of ytd.income_items) {
+              const idx = next.findIndex(
+                (r) =>
+                  r.name.trim().toLowerCase() === item.name.trim().toLowerCase() ||
+                  (item.source_document_id &&
+                    r.source_document_id === item.source_document_id &&
+                    r.name.trim().toLowerCase().includes(item.name.trim().toLowerCase())),
               );
-            })}
-          </div>
-        </section>
-      ) : null}
+              if (idx >= 0 && next[idx]!.is_overridden) continue;
+              const updated: IncomeRow = {
+                id: idx >= 0 ? next[idx]!.id : generateClientId(),
+                name: item.name,
+                cadence: item.cadence,
+                amountStr: minorToStr(item.monthly_amount_minor),
+                taxPctStr: formatTaxPctStr(item.effective_tax_bps),
+                is_pretax: false,
+                source_document_id: item.source_document_id ?? null,
+                source_document_title: item.source_document_title ?? null,
+                is_overridden: false,
+              };
+              if (idx >= 0) next[idx] = updated;
+              else next.push(updated);
+            }
+            return next;
+          });
+          setAllocations((prev) => {
+            const next = [...prev];
+            for (const item of ytd.contribution_items) {
+              const idx = next.findIndex(
+                (r) =>
+                  r.source === item.source &&
+                  r.label.trim().toLowerCase() === item.label.trim().toLowerCase(),
+              );
+              if (idx >= 0 && next[idx]!.is_overridden) continue;
+              const updated: AllocationRow = {
+                id: idx >= 0 ? next[idx]!.id : generateClientId(),
+                label: item.label,
+                target_account_id: item.target_account_id ?? '',
+                monthlyStr: minorToStr(item.monthly_amount_minor),
+                source: item.source,
+                source_document_id: item.source_document_id ?? null,
+                source_document_title: item.source_document_title ?? null,
+                is_overridden: false,
+              };
+              if (idx >= 0) next[idx] = updated;
+              else next.push(updated);
+            }
+            return next;
+          });
+        }}
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* 1. W-2 Gross / Tax Cut / Net Take-Home */}
@@ -1238,289 +1080,20 @@ export function CashflowModeler({
         </section>
       </div>
 
-      {/* 5. Account-Linked Investment Allocations */}
-      <section
-        data-testid="investment-allocations-card"
-        className="rounded-[14px] border p-5 space-y-4"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold">
-              5. Account-Linked Investment Allocations (
-              <SensitiveValue kind="money" amountMinor={allocatedInvestmentsMinor * mult} showCents={false} />
-              {unitSuffix})
-            </h3>
-            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Route monthly surplus &amp; payroll contributions directly to specific accounts (feeds Forecast)
-            </p>
-          </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            data-testid="add-investment-alloc-btn"
-            onClick={() =>
-              setAllocations((prev) => [
-                ...prev,
-                {
-                  id: generateClientId(),
-                  label: 'Monthly Investing',
-                  target_account_id: accounts[0]?.id ?? '',
-                  monthlyStr: '',
-                  source: 'post_tax_surplus',
-                  source_document_id: null,
-                  source_document_title: null,
-                  is_overridden: false,
-                },
-              ])
-            }
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Add Allocation</span>
-          </Button>
-        </div>
-
-        {/* Allocated vs Surplus bar */}
-        <div className="space-y-1.5 text-xs">
-          <div className="flex justify-between">
-            <span style={{ color: 'var(--text-secondary)' }}>
-              Employee-Funded Allocated:{' '}
-              <strong>
-                <SensitiveValue kind="money" amountMinor={employeeFundedAllocatedMinor} showCents={false} />
-              </strong>{' '}
-              / <SensitiveValue kind="money" amountMinor={Math.max(0, projectedSavingsMinor)} showCents={false} />
-            </span>
-            <span className="tabular-nums font-semibold">{allocPct}%</span>
-          </div>
-          <div className="h-2 w-full rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-surface-subtle)' }}>
-            <div className="h-full rounded-full" style={{ width: `${allocPct}%`, backgroundColor: 'var(--brand-primary)' }} />
-          </div>
-        </div>
-
-        {(actualsQuery.data?.inferred_investment_flows?.length ?? 0) > 0 && (
-          <div
-            data-testid="inferred-investment-flows-strip"
-            className="rounded-xl border px-3 py-2.5 space-y-2"
-            style={{
-              borderColor: 'var(--border-subtle)',
-              backgroundColor: 'var(--bg-surface-subtle)',
-            }}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                Inferred Monthly Investment Inflows
-              </div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                data-testid="apply-inferred-flows-btn"
-                onClick={() => {
-                  const flows = actualsQuery.data?.inferred_investment_flows ?? [];
-                  if (flows.length === 0) return;
-                  setAllocations((prev) => {
-                    const next = [...prev];
-                    for (const f of flows) {
-                      const existingIdx = next.findIndex(
-                        (r) => r.target_account_id === f.target_account_id && r.source === f.source,
-                      );
-                      const updatedRow: AllocationRow = {
-                        id: existingIdx >= 0 ? next[existingIdx]!.id : generateClientId(),
-                        label: f.account_name,
-                        target_account_id: f.target_account_id,
-                        monthlyStr: minorToStr(f.monthly_amount_minor),
-                        source: f.source,
-                        source_document_id: null,
-                        source_document_title: null,
-                        is_overridden: false,
-                      };
-                      if (existingIdx >= 0) {
-                        next[existingIdx] = updatedRow;
-                      } else {
-                        next.push(updatedRow);
-                      }
-                    }
-                    return next;
-                  });
-                }}
-              >
-                Apply Inferred Flows
-              </Button>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {actualsQuery.data!.inferred_investment_flows.map((flow) => (
-                <div
-                  key={`${flow.target_account_id}-${flow.source}`}
-                  className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px]"
-                  style={{
-                    borderColor: 'var(--border-subtle)',
-                    backgroundColor: 'var(--bg-surface)',
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                    {flow.account_name}
-                  </span>
-                  <span className="tabular-nums font-semibold" style={{ color: 'var(--brand-primary)' }}>
-                    {formatMinorMoney(flow.monthly_amount_minor, 'USD', { showCents: false })}/mo
-                  </span>
-                  <span style={{ color: 'var(--text-muted)' }}>· {flow.basis_label}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {allocations.length > 0 && (
-          <div className="space-y-2">
-            {allocations.map((row, idx) => (
-              <div key={row.id} className="space-y-1">
-                <div className="grid grid-cols-12 gap-2 items-center">
-                  <div className="col-span-3">
-                    <TextInput
-                      compact
-                      placeholder="Label"
-                      value={row.label}
-                      onChange={(e) =>
-                        setAllocations((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, label: e.target.value } : r)),
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="col-span-3">
-                    <Select
-                      compact
-                      value={row.target_account_id}
-                      onChange={(e) =>
-                        setAllocations((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, target_account_id: e.target.value } : r)),
-                        )
-                      }
-                    >
-                      <option value="">Unlinked / Cash</option>
-                      {accounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                  <div className="col-span-3">
-                    <Select
-                      compact
-                      value={row.source}
-                      onChange={(e) =>
-                        setAllocations((prev) =>
-                          prev.map((r, i) =>
-                            i === idx
-                              ? { ...r, source: e.target.value as AllocationRow['source'] }
-                              : r,
-                          ),
-                        )
-                      }
-                    >
-                      <option value="post_tax_surplus">Post-Tax Surplus</option>
-                      <option value="payroll_pretax">401(k) Pre-Tax</option>
-                      <option value="payroll_aftertax">Mega Backdoor</option>
-                      <option value="employer_match">Employer Match</option>
-                      <option value="payroll_rsu">RSU / Equity Vest</option>
-                    </Select>
-                  </div>
-                  <div className="col-span-2">
-                    <CurrencyInput
-                      compact
-                      placeholder="$/mo"
-                      value={row.monthlyStr}
-                      onValueChange={(val) =>
-                        setAllocations((prev) =>
-                          prev.map((r, i) =>
-                            i === idx
-                              ? {
-                                  ...r,
-                                  monthlyStr: val,
-                                  is_overridden: Boolean(r.source_document_id) || r.is_overridden,
-                                }
-                              : r,
-                          ),
-                        )
-                      }
-                    />
-                  </div>
-                  <div className="col-span-1 flex justify-end">
-                    <button
-                      type="button"
-                      aria-label={`Remove ${row.label}`}
-                      onClick={() => setAllocations((prev) => prev.filter((_, i) => i !== idx))}
-                      className="p-1.5 cursor-pointer"
-                      style={{ color: 'var(--status-error)' }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-                {(row.source_document_id || row.is_overridden) && (
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] px-1">
-                    {row.source_document_id && (
-                      <button
-                        type="button"
-                        onClick={() => openCitedDocument(row.source_document_id!)}
-                        className="inline-flex items-center gap-1 hover:underline cursor-pointer"
-                        style={{ color: 'var(--brand-primary)' }}
-                      >
-                        <FileText className="h-3 w-3" />
-                        <span>{row.source_document_title ?? 'Source Document'}</span>
-                      </button>
-                    )}
-                    {row.is_overridden && (
-                      <>
-                        <span
-                          className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                          style={{ backgroundColor: 'rgba(217, 119, 6, 0.14)', color: '#B45309' }}
-                        >
-                          Overridden
-                        </span>
-                        {(() => {
-                          const match = ytdQuery.data?.contribution_items.find(
-                            (item) =>
-                              item.source === row.source &&
-                              item.label.trim().toLowerCase() === row.label.trim().toLowerCase(),
-                          );
-                          if (!match) return null;
-                          return (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setAllocations((prev) =>
-                                  prev.map((r, i) =>
-                                    i === idx
-                                      ? {
-                                          ...r,
-                                          monthlyStr: minorToStr(match.monthly_amount_minor),
-                                          is_overridden: false,
-                                        }
-                                      : r,
-                                  ),
-                                )
-                              }
-                              className="inline-flex items-center gap-0.5 hover:underline cursor-pointer"
-                              style={{ color: 'var(--text-secondary)' }}
-                            >
-                              <RotateCcw className="h-2.5 w-2.5" />
-                              <span>Reset</span>
-                            </button>
-                          );
-                        })()}
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+      <InvestmentAllocationsCard
+        allocations={allocations}
+        setAllocations={setAllocations}
+        accounts={accounts}
+        allocatedInvestmentsMinor={allocatedInvestmentsMinor}
+        employeeFundedAllocatedMinor={employeeFundedAllocatedMinor}
+        projectedSavingsMinor={projectedSavingsMinor}
+        allocPct={allocPct}
+        mult={mult}
+        unitSuffix={unitSuffix}
+        inferredFlows={actualsQuery.data?.inferred_investment_flows}
+        ytdContributionItems={ytdQuery.data?.contribution_items}
+        onOpenDocument={openCitedDocument}
+      />
     </div>
   );
 }
