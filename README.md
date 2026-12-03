@@ -95,7 +95,7 @@ Click [**Open the Live Interactive Demo**](https://chalubhalu.github.io/fin/) to
 
 ### 1. Quickstart (macOS & Linux)
 
-Make sure you have [`uv`](https://docs.astral.sh/uv/) and **Node.js 20+** installed, then run:
+Make sure you have [`uv`](https://docs.astral.sh/uv/) and **Node.js 20+** installed, then run: *(Note: Python dependencies pin `sqlcipher3>=0.6.5` with self-contained prebuilt binary wheels on macOS, Linux, and Windows—so no manual `libsqlcipher` C build setup is needed on standard platforms.)*
 
 ```bash
 git clone https://github.com/chalubhalu/fin.git
@@ -134,10 +134,10 @@ FIN_DEPLOYMENT_MODE=remote FIN_REMOTE_PROXY=tailscale_serve FIN_PUBLIC_ORIGIN=ht
 
 ## Ways to Bring In Your Data
 
-1. **Connect Banks Automatically via Plaid (Free Personal Keys):**
-   - Create a free developer account at [dashboard.plaid.com](https://dashboard.plaid.com/) (Plaid's Trial / Limited Production tier supports up to **10 free live bank/brokerage connections per partner**).
-   - Enable read-only **`transactions`**, **`investments`**, and **`liabilities`** products, then paste your **`Client ID`** and **`Secret`** in **Accounts → Connect Plaid**.
-   - Your Plaid keys stay encrypted inside your own vault. For banks requiring 2FA on every sync, switch to **Statement Mode** anytime without losing history.
+1. **Connect Banks Automatically via Plaid (Personal Keys + Tested E2E Workflows):**
+   - Fin's Plaid integration and end-to-end sync workflows (`accounts`, `transactions`, `investments`, `liabilities`, `recurring`, OAuth re-auth, transfer matching, and duplicate prevention) are tested across major US bank and brokerage schemas using personal-key credentials.
+   - Create a free developer account at [dashboard.plaid.com](https://dashboard.plaid.com/), enable read-only **`transactions`**, **`investments`**, and **`liabilities`** products, and paste your **`Client ID`** and **`Secret`** in **Accounts → Connect Plaid** (keys stay encrypted inside your vault).
+   - **Important note on Plaid Limited Production:** Plaid's personal Limited Production tier caps active connections (typically up to **10 live items**) and may restrict certain major US OAuth banks (such as Chase or Capital One) or hit rate/consent limits unless full Plaid Production review is approved. If an institution is unavailable in Limited Production or forces 2FA on every sync, switch that connection to **Statement Mode** (PDF/XLSX/CSV/OFX/QFX drop or `~/FinInbox`) anytime with zero history loss.
 2. **Drop Bank / Brokerage Statements or Tax PDFs (No Bank Logins Needed):**
    - Drag and drop **`.pdf`, `.xlsx`, `.csv`, `.ofx`, or `.qfx`** files directly into **Documents** or **Accounts**, or drop them into your local **`~/FinInbox`** folder.
 3. **Encrypted Backups & Multi-Device Sync:**
@@ -165,15 +165,18 @@ Fin/
 │   └── app/
 │       ├── main.py                       # FastAPI app, security headers, CSP, SPA serving
 │       ├── config.py                     # Settings & fail-closed remote perimeter checks
-│       ├── db/                           # SQLCipher AES-256 engine, models, migrate.py, scoped queries
+│       ├── db/                           # SQLCipher AES-256 engine, models/ package, migrate.py, legacy_backfills.py, scoped queries
+│       ├── data/tax_tables/              # Year-versioned IRS federal tables (2025.json, 2026.json)
 │       ├── routers/                      # Versioned /api/v1/* endpoints
 │       └── services/
 │           ├── analytics/                # Net worth, portfolio, quant/TLH, loan amortization & Cashflow Sankey
 │           ├── cashflow/                 # Modular recurring, flex budget & insights (facade: cashflow_service.py)
 │           ├── ingestion/                # Modular router, extractors & postprocess (facade: document_pipeline.py)
+│           ├── plaid/                    # Modular Plaid accounts/txns & holdings/liabilities (facade: plaid_service.py)
 │           ├── planning/                 # Modular calendar, goals & estate strategies (facade: planning_service.py)
-│           ├── tax_tables.py & tax_service.py   # 50 states + DC + Non-US, 5 filing statuses, tax packet parser
-│           ├── llm_provider.py           # Loopback-only Local LLM manager (Ollama / LM Studio / llama.cpp / MLX)
+│           ├── market_data.py            # Quote/history fallback (yfinance + circuit breaker -> Stooq -> CoinGecko; FIN_QUOTE_PROVIDER)
+│           ├── tax_tables.py & tax_service.py   # 50 states + DC + Non-US, 5 filing statuses, JSON IRS brackets & tax packet parser
+│           ├── llm_provider.py           # Loopback-only Local LLM manager (Ollama auto-discovery & pull / LM Studio / llama.cpp / MLX)
 │           ├── rag_search.py & rag_service.py   # Encrypted Document Vault, preview & offline BM25 RAG
 │           ├── projection_service.py     # Deterministic forecast + 500-path Monte Carlo
 │           ├── statement_scanner.py      # Hardened PDF/XLSX/CSV/OFX parser

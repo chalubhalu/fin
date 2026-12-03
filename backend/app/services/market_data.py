@@ -1,9 +1,10 @@
-"""Decoupled MarketDataService ($0, zero dev keys) using yfinance / CoinGecko with offline fallback."""
+"""Decoupled MarketDataService ($0, zero dev keys) using yfinance / Stooq / CoinGecko with circuit breaker."""
 
 from __future__ import annotations
 
 import csv
 import io
+import os
 import threading
 import time
 from datetime import date, datetime, timedelta, UTC
@@ -31,6 +32,59 @@ _INTRADAY_IN_FLIGHT: set[tuple[str, ...]] = set()
 
 _NON_MARKET_TICKERS = {"MY529-PLAN"}
 _KNOWN_INDEX_TICKERS = {"^GSPC", "^DJI", "^IXIC", "^RUT", "^VIX"}
+
+_VALID_QUOTE_PROVIDERS = {"auto", "stooq", "offline"}
+
+
+class _YfinanceCircuitBreaker:
+    """Thread-safe cooldown circuit breaker when unofficial yfinance endpoints fail or rate-limit."""
+
+    def __init__(self, failure_threshold: int = 3, cooldown_seconds: float = 600.0) -> None:
+        self.failure_threshold = failure_threshold
+        self.cooldown_seconds = cooldown_seconds
+        self._lock = threading.Lock()
+        self._failures = 0
+        self._open_until = 0.0
+
+    @property
+    def is_open(self) -> bool:
+        with self._lock:
+            return time.monotonic() < self._open_until
+
+    def allow(self) -> bool:
+        with self._lock:
+            now = time.monotonic()
+            if now < self._open_until:
+                return False
+            if self._open_until > 0.0:
+                self._open_until = 0.0
+                self._failures = 0
+            return True
+
+    def record_success(self) -> None:
+        with self._lock:
+            self._failures = 0
+            self._open_until = 0.0
+
+    def record_failure(self) -> None:
+        with self._lock:
+            self._failures += 1
+            if self._failures >= self.failure_threshold:
+                self._open_until = time.monotonic() + self.cooldown_seconds
+
+    def reset(self) -> None:
+        with self._lock:
+            self._failures = 0
+            self._open_until = 0.0
+
+
+_YFINANCE_BREAKER = _YfinanceCircuitBreaker()
+
+
+def get_configured_quote_provider() -> str:
+    """Return configured quote provider mode: 'auto', 'stooq', or 'offline'."""
+    raw = os.environ.get("FIN_QUOTE_PROVIDER", "auto").strip().lower()
+    return raw if raw in _VALID_QUOTE_PROVIDERS else "auto"
 
 
 def _is_market_ticker(sym: str) -> bool:
@@ -178,45 +232,109 @@ def _fetch_coingecko_quotes(
     return results
 
 
+def _fetch_stooq_history(
+    symbols: list[str],
+    start_date: date,
+    end_date: date,
+    http_get: Callable[[str], httpx.Response] | None = None,
+) -> dict[str, dict[date, Decimal]]:
+    """Fetch weekly historical closing prices from Stooq CSV as resilient fallback."""
+    out: dict[str, dict[date, Decimal]] = {}
+    d1 = start_date.strftime("%Y%m%d")
+    d2 = end_date.strftime("%Y%m%d")
+    for sym in symbols:
+        if _normalize_crypto_base(sym) is not None or sym.strip().upper().startswith("^"):
+            continue
+        clean = sym.strip().lower().replace(".", "-")
+        if not clean:
+            continue
+        url = f"https://stooq.com/q/d/l/?s={clean}.us&d1={d1}&d2={d2}&i=w"
+        allowed, _reason = egress_monitor.check_outbound(url, provider="stooq", method="GET")
+        if not allowed:
+            break
+        try:
+            if http_get is not None:
+                resp = http_get(url)
+            else:
+                with httpx.Client(timeout=8.0, follow_redirects=False) as client:
+                    resp = client.get(url)
+            egress_monitor.record_allowed(
+                url,
+                provider="stooq",
+                method="GET",
+                status_code=resp.status_code,
+                bytes_received=len(resp.content or b""),
+            )
+            if resp.status_code != 200:
+                continue
+            sym_map: dict[date, Decimal] = {}
+            reader = csv.DictReader(io.StringIO(resp.text))
+            for row in reader:
+                dt_raw = (row.get("Date") or "").strip()
+                close_raw = (row.get("Close") or "").strip()
+                if not dt_raw or not close_raw or close_raw.upper() == "N/D":
+                    continue
+                try:
+                    dt = date.fromisoformat(dt_raw[:10])
+                    px = Decimal(close_raw).quantize(Decimal("0.0001"))
+                    if px > 0:
+                        sym_map[dt] = px
+                except Exception:
+                    continue
+            if sym_map:
+                out[sym] = sym_map
+        except Exception:
+            continue
+    return out
+
+
 def default_quote_fetcher(symbols: list[str]) -> dict[str, tuple[str, str, str | None]]:
-    """Fetch latest quotes via yfinance -> Stooq CSV -> CoinGecko, respecting egress_monitor."""
+    """Fetch latest quotes via FIN_QUOTE_PROVIDER chain (yfinance w/ circuit breaker -> Stooq -> CoinGecko)."""
     clean_symbols = [s for s in symbols if _is_market_ticker(s)]
     if not clean_symbols:
         return {}
-    results: dict[str, tuple[str, str, str | None]] = {}
-    allowed, _reason = egress_monitor.check_outbound("https://query1.finance.yahoo.com", provider="yfinance", method="GET")
-    if not allowed:
+    mode = get_configured_quote_provider()
+    if mode == "offline":
         return {}
-    try:
-        import yfinance as yf  # type: ignore[import-untyped]
 
-        tickers = yf.Tickers(" ".join(clean_symbols))
-        for sym in clean_symbols:
-            try:
-                t = tickers.tickers.get(sym)
-                if t is None:
+    results: dict[str, tuple[str, str, str | None]] = {}
+    if mode == "auto" and _YFINANCE_BREAKER.allow():
+        allowed, _reason = egress_monitor.check_outbound("https://query1.finance.yahoo.com", provider="yfinance", method="GET")
+        if not allowed:
+            return {}
+        try:
+            import yfinance as yf  # type: ignore[import-untyped]
+
+            tickers = yf.Tickers(" ".join(clean_symbols))
+            for sym in clean_symbols:
+                try:
+                    t = tickers.tickers.get(sym)
+                    if t is None:
+                        continue
+                    info = t.fast_info
+                    last_price = getattr(info, "last_price", None)
+                    prev_close = getattr(info, "previous_close", None)
+                    prev_dec = (
+                        str(Decimal(str(prev_close)).quantize(Decimal("0.0001")))
+                        if prev_close is not None and float(prev_close) > 0
+                        else None
+                    )
+                    if last_price is not None and float(last_price) > 0:
+                        results[sym] = (str(Decimal(str(last_price)).quantize(Decimal("0.0001"))), "yfinance", prev_dec)
+                except Exception:
                     continue
-                info = t.fast_info
-                last_price = getattr(info, "last_price", None)
-                prev_close = getattr(info, "previous_close", None)
-                prev_dec = (
-                    str(Decimal(str(prev_close)).quantize(Decimal("0.0001")))
-                    if prev_close is not None and float(prev_close) > 0
-                    else None
-                )
-                if last_price is not None and float(last_price) > 0:
-                    results[sym] = (str(Decimal(str(last_price)).quantize(Decimal("0.0001"))), "yfinance", prev_dec)
-            except Exception:
-                continue
-        if results:
-            egress_monitor.record_allowed("https://query1.finance.yahoo.com", provider="yfinance", method="GET", status_code=200)
-    except Exception:
-        pass
+            if results:
+                _YFINANCE_BREAKER.record_success()
+                egress_monitor.record_allowed("https://query1.finance.yahoo.com", provider="yfinance", method="GET", status_code=200)
+            else:
+                _YFINANCE_BREAKER.record_failure()
+        except Exception:
+            _YFINANCE_BREAKER.record_failure()
 
-    missing = [s for s in symbols if s not in results]
+    missing = [s for s in clean_symbols if s not in results]
     if missing:
         results.update(_fetch_stooq_quotes(missing))
-    missing = [s for s in symbols if s not in results]
+    missing = [s for s in clean_symbols if s not in results]
     if missing:
         results.update(_fetch_coingecko_quotes(missing))
     return results
@@ -316,47 +434,58 @@ def refresh_portfolio_quotes(
 
 
 def default_history_fetcher(symbols: list[str], start_date: date, end_date: date) -> dict[str, dict[date, Decimal]]:
-    """Fetch weekly historical closing prices via yfinance; returns {symbol: {date: close_price}}."""
+    """Fetch weekly historical closing prices via yfinance (with circuit breaker) + Stooq fallback."""
     if not symbols:
         return {}
-    allowed, _reason = egress_monitor.check_outbound("https://query1.finance.yahoo.com", provider="yfinance", method="GET")
-    if not allowed:
+    mode = get_configured_quote_provider()
+    if mode == "offline":
         return {}
     out: dict[str, dict[date, Decimal]] = {}
-    try:
-        import yfinance as yf  # type: ignore[import-untyped]
-
-        df = yf.download(
-            tickers=symbols,
-            start=start_date.isoformat(),
-            end=(end_date + timedelta(days=1)).isoformat(),
-            interval="1wk",
-            progress=False,
-            group_by="ticker",
-        )
-        if df is None or df.empty:
+    if mode == "auto" and _YFINANCE_BREAKER.allow():
+        allowed, _reason = egress_monitor.check_outbound("https://query1.finance.yahoo.com", provider="yfinance", method="GET")
+        if not allowed:
             return {}
-        for sym in symbols:
-            series = None
-            if len(symbols) == 1 and "Close" in df:
-                series = df["Close"]
-            elif sym in df and "Close" in df[sym]:
-                series = df[sym]["Close"]
-            if series is None:
-                continue
-            sym_map: dict[date, Decimal] = {}
-            for idx, val in series.dropna().items():
-                try:
-                    dt = idx.date() if hasattr(idx, "date") else date.fromisoformat(str(idx)[:10])
-                    price = Decimal(str(float(val)))
-                    if price > 0:
-                        sym_map[dt] = price
-                except Exception:
-                    continue
-            if sym_map:
-                out[sym] = sym_map
-    except Exception:
-        pass
+        try:
+            import yfinance as yf  # type: ignore[import-untyped]
+
+            df = yf.download(
+                tickers=symbols,
+                start=start_date.isoformat(),
+                end=(end_date + timedelta(days=1)).isoformat(),
+                interval="1wk",
+                progress=False,
+                group_by="ticker",
+            )
+            if df is not None and not df.empty:
+                for sym in symbols:
+                    series = None
+                    if len(symbols) == 1 and "Close" in df:
+                        series = df["Close"]
+                    elif sym in df and "Close" in df[sym]:
+                        series = df[sym]["Close"]
+                    if series is None:
+                        continue
+                    sym_map: dict[date, Decimal] = {}
+                    for idx, val in series.dropna().items():
+                        try:
+                            dt = idx.date() if hasattr(idx, "date") else date.fromisoformat(str(idx)[:10])
+                            price = Decimal(str(float(val)))
+                            if price > 0:
+                                sym_map[dt] = price
+                        except Exception:
+                            continue
+                    if sym_map:
+                        out[sym] = sym_map
+            if out:
+                _YFINANCE_BREAKER.record_success()
+            else:
+                _YFINANCE_BREAKER.record_failure()
+        except Exception:
+            _YFINANCE_BREAKER.record_failure()
+
+    missing = [s for s in symbols if s not in out]
+    if missing:
+        out.update(_fetch_stooq_history(missing, start_date, end_date))
     return out
 
 
@@ -395,7 +524,12 @@ def _fetch_intraday_raw_bars(clean_syms: tuple[str, ...]) -> dict[str, list[tupl
                 if bars:
                     bars.sort(key=lambda b: b[0])
                     raw_bars[sym] = bars
+        if raw_bars:
+            _YFINANCE_BREAKER.record_success()
+        else:
+            _YFINANCE_BREAKER.record_failure()
     except Exception:
+        _YFINANCE_BREAKER.record_failure()
         return {}
 
     with _INTRADAY_CACHE_LOCK:
@@ -447,6 +581,8 @@ def default_intraday_fetcher(
         cached = _INTRADAY_CACHE.get(clean_syms)
     if cached is not None and (now_mono - cached[0]) < _INTRADAY_CACHE_TTL_SECONDS:
         return _slice_intraday_bars(cached[1], range_key)
+    if get_configured_quote_provider() != "auto" or not _YFINANCE_BREAKER.allow():
+        return _slice_intraday_bars(cached[1], range_key) if cached is not None else {}
 
     allowed, _reason = egress_monitor.check_outbound("https://query1.finance.yahoo.com", provider="yfinance", method="GET")
     if not allow_blocking:

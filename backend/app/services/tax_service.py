@@ -13,18 +13,14 @@ from sqlalchemy.orm import Session
 from app.db.models import Household, PaystubSnapshot, TaxProfile, User, VaultDocument, new_uuid
 from app.db.repository import ScopeType, ViewerContext
 from app.services.tax_tables import (
-    ADDL_MEDICARE_THRESHOLD_MINOR,
-    CTC_PHASEOUT_THRESHOLD_MINOR,
     FED_BRACKETS,
     FED_STD_DEDUCTION_MINOR,
     FILING_STATUS_LABELS,
     FILING_STATUS_SHORT,
-    HSA_FAMILY_LIMIT_MINOR,
-    HSA_INDIVIDUAL_LIMIT_MINOR,
-    SAFE_HARBOR_110_AGI_THRESHOLD_MINOR,
     US_STATE_TAX_RULES,
     compute_progressive_tax,
     compute_state_tax,
+    get_federal_tax_table,
     normalize_filing_status,
     normalize_tax_state,
 )
@@ -94,6 +90,7 @@ def compute_tax_estimate(
     scope: ScopeType = "household",
 ) -> dict[str, Any]:
     prof = get_or_create_tax_profile(db, ctx.household_id, tax_year)
+    fed_table = get_federal_tax_table(tax_year)
     filing_status = normalize_filing_status(prof.filing_status)
     state_code = normalize_tax_state(prof.state)
     state_rule = US_STATE_TAX_RULES[state_code]
@@ -168,7 +165,7 @@ def compute_tax_estimate(
         p_401k = s.ytd_pretax_401k_minor if as_is else min(cap_401k_ee, _annualize(s.ytd_pretax_401k_minor, s.pay_periods_per_year, s.periods_elapsed))
 
         cap_hsa_total = (
-            HSA_FAMILY_LIMIT_MINOR if filing_status == "mfj" else HSA_INDIVIDUAL_LIMIT_MINOR
+            fed_table.hsa_family_limit_minor if filing_status == "mfj" else fed_table.hsa_individual_limit_minor
         ) + (100_000 if partner_age >= 55 else 0)
         cap_hsa_ee = max(0, cap_hsa_total - s.ytd_hsa_er_seed_minor)
         p_hsa = s.ytd_pretax_hsa_minor if as_is else min(cap_hsa_ee, _annualize(s.ytd_pretax_hsa_minor, s.pay_periods_per_year, s.periods_elapsed))
@@ -222,14 +219,14 @@ def compute_tax_estimate(
         fed_liability = 0
         state_liability = 0
     else:
-        fed_deduction = max(FED_STD_DEDUCTION_MINOR[filing_status], prof.itemized_deductions_minor)
+        fed_deduction = max(fed_table.standard_deduction_minor[filing_status], prof.itemized_deductions_minor)
         fed_taxable = max(0, fed_agi - fed_deduction)
-        fed_liability = compute_progressive_tax(fed_taxable, FED_BRACKETS[filing_status])
+        fed_liability = compute_progressive_tax(fed_taxable, fed_table.brackets[filing_status])
 
         # Child Tax Credit ($2,000 per dependent, phasing out above $400k MFJ or $200k Single/MFS/HOH)
         if prof.dependents_count > 0:
             raw_ctc = prof.dependents_count * 200_000
-            ctc_threshold = CTC_PHASEOUT_THRESHOLD_MINOR[filing_status]
+            ctc_threshold = fed_table.ctc_phaseout_threshold_minor[filing_status]
             phaseout_excess = max(0, fed_agi - ctc_threshold)
             reduction = ((phaseout_excess + 99_999) // 100_000) * 5_000 if phaseout_excess > 0 else 0
             fed_liability = max(0, fed_liability - max(0, raw_ctc - reduction))
@@ -251,7 +248,7 @@ def compute_tax_estimate(
     if is_non_us:
         safe_harbor_target = 0
     elif prior_total > 0:
-        agi_thresh = SAFE_HARBOR_110_AGI_THRESHOLD_MINOR[filing_status]
+        agi_thresh = fed_table.safe_harbor_110_agi_threshold_minor[filing_status]
         mult = Decimal("1.10") if fed_agi > agi_thresh else Decimal("1.00")
         prior_safe = int((Decimal(prior_total) * mult).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
         safe_harbor_target = min(ninety_pct, prior_safe)
@@ -291,7 +288,7 @@ def compute_tax_estimate(
 
         medicare_base = max(0, annual_w2_gross - annual_health_fsa)
         medicare_liability = int((Decimal(medicare_base) * Decimal("0.0145")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-        addl_med_thresh = ADDL_MEDICARE_THRESHOLD_MINOR[filing_status]
+        addl_med_thresh = fed_table.addl_medicare_threshold_minor[filing_status]
         addl_medicare_excess = max(0, medicare_base - addl_med_thresh)
         additional_medicare = int((Decimal(addl_medicare_excess) * Decimal("0.009")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
         fica_total_liability = ss_liability + medicare_liability + additional_medicare
@@ -410,6 +407,9 @@ def compute_tax_estimate(
         "data_source": data_source,
         "missing": missing,
         "tax_year": tax_year,
+        "tax_table_year": fed_table.tax_year,
+        "tax_table_citation": fed_table.source_citation,
+        "tax_table_is_fallback": fed_table.is_fallback,
         "tax_regime": "non_us" if is_non_us else "us",
         "filing_status": filing_status,
         "filing_status_label": filing_label,

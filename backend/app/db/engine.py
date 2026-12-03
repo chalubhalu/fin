@@ -6,7 +6,15 @@ import os
 from pathlib import Path
 from collections.abc import Callable
 
-import sqlcipher3
+try:
+    import sqlcipher3
+except ImportError as exc:
+    raise RuntimeError(
+        "Failed to import 'sqlcipher3'. Fin uses SQLCipher AES-256 encryption via prebuilt wheels "
+        "(sqlcipher3>=0.6.5 on macOS, Linux, and Windows). If your platform has no prebuilt wheel, "
+        "either upgrade with `uv sync`, install system SQLCipher headers (`brew install sqlcipher` on "
+        "macOS or `sudo apt-get install libsqlcipher-dev sqlcipher` on Debian/Ubuntu), or run via Docker."
+    ) from exc
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker

@@ -1,9 +1,12 @@
-"""Multi-state (all 50 US states + DC + NONE) and all-filing-status 2026 tax tables & calculators."""
+"""Multi-state (all 50 US states + DC + NONE) and year-versioned federal tax tables & calculators."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_EVEN
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 VALID_FILING_STATUSES: tuple[str, ...] = ("single", "mfj", "mfs", "hoh", "non_us")
@@ -26,82 +29,89 @@ FILING_STATUS_SHORT: dict[str, str] = {
 
 Brackets = list[tuple[int | None, Decimal]]
 
-# Exact 2026 Federal standard deductions (minor units) — keeps exact MFJ=$30,000 parity
-FED_STD_DEDUCTION_MINOR: dict[str, int] = {
-    "single": 1_500_000,
-    "mfj": 3_000_000,
-    "mfs": 1_500_000,
-    "hoh": 2_250_000,
-    "non_us": 0,
-}
+TAX_TABLES_DIR = Path(__file__).resolve().parent.parent / "data" / "tax_tables"
 
-# Exact 2026 Federal progressive brackets (minor units) — keeps exact MFJ parity
-FED_BRACKETS: dict[str, Brackets] = {
-    "mfj": [
-        (2_385_000, Decimal("0.10")),
-        (9_695_000, Decimal("0.12")),
-        (20_670_000, Decimal("0.22")),
-        (39_460_000, Decimal("0.24")),
-        (50_105_000, Decimal("0.32")),
-        (75_160_000, Decimal("0.35")),
-        (None, Decimal("0.37")),
-    ],
-    "single": [
-        (1_192_500, Decimal("0.10")),
-        (4_847_500, Decimal("0.12")),
-        (10_335_000, Decimal("0.22")),
-        (19_730_000, Decimal("0.24")),
-        (25_052_500, Decimal("0.32")),
-        (62_635_000, Decimal("0.35")),
-        (None, Decimal("0.37")),
-    ],
-    "mfs": [
-        (1_192_500, Decimal("0.10")),
-        (4_847_500, Decimal("0.12")),
-        (10_335_000, Decimal("0.22")),
-        (19_730_000, Decimal("0.24")),
-        (25_052_500, Decimal("0.32")),
-        (37_580_000, Decimal("0.35")),
-        (None, Decimal("0.37")),
-    ],
-    "hoh": [
-        (1_700_000, Decimal("0.10")),
-        (6_485_000, Decimal("0.12")),
-        (10_335_000, Decimal("0.22")),
-        (19_730_000, Decimal("0.24")),
-        (25_050_000, Decimal("0.32")),
-        (62_635_000, Decimal("0.35")),
-        (None, Decimal("0.37")),
-    ],
-    "non_us": [],
-}
 
-CTC_PHASEOUT_THRESHOLD_MINOR: dict[str, int] = {
-    "mfj": 40_000_000,
-    "single": 20_000_000,
-    "mfs": 20_000_000,
-    "hoh": 20_000_000,
-    "non_us": 0,
-}
+@dataclass(frozen=True)
+class FederalTaxTable:
+    """Year-versioned federal IRS brackets, standard deductions, and thresholds."""
 
-ADDL_MEDICARE_THRESHOLD_MINOR: dict[str, int] = {
-    "mfj": 25_000_000,
-    "single": 20_000_000,
-    "mfs": 12_500_000,
-    "hoh": 20_000_000,
-    "non_us": 0,
-}
+    tax_year: int
+    source_citation: str
+    standard_deduction_minor: dict[str, int]
+    brackets: dict[str, Brackets]
+    hsa_individual_limit_minor: int
+    hsa_family_limit_minor: int
+    ctc_phaseout_threshold_minor: dict[str, int]
+    addl_medicare_threshold_minor: dict[str, int]
+    safe_harbor_110_agi_threshold_minor: dict[str, int]
+    is_fallback: bool = False
 
-SAFE_HARBOR_110_AGI_THRESHOLD_MINOR: dict[str, int] = {
-    "mfj": 15_000_000,
-    "single": 15_000_000,
-    "mfs": 7_500_000,
-    "hoh": 15_000_000,
-    "non_us": 0,
-}
 
-HSA_FAMILY_LIMIT_MINOR = 875_000
-HSA_INDIVIDUAL_LIMIT_MINOR = 440_000
+def list_available_tax_years() -> list[int]:
+    """Return sorted list of available JSON tax year tables."""
+    if not TAX_TABLES_DIR.exists():
+        return []
+    years: list[int] = []
+    for path in TAX_TABLES_DIR.glob("*.json"):
+        if path.stem.isdigit():
+            years.append(int(path.stem))
+    return sorted(years)
+
+
+def _load_federal_tax_table_file(path: Path, *, is_fallback: bool) -> FederalTaxTable:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    brackets: dict[str, Brackets] = {}
+    for status, rows in raw["brackets"].items():
+        brackets[status] = [(int(cap) if cap is not None else None, Decimal(str(rate))) for cap, rate in rows]
+    std_ded = {str(k): int(v) for k, v in raw["standard_deduction_minor"].items()}
+    hsa = raw.get("hsa_limits_minor", {})
+    return FederalTaxTable(
+        tax_year=int(raw["tax_year"]),
+        source_citation=str(raw["source_citation"]),
+        standard_deduction_minor=std_ded,
+        brackets=brackets,
+        hsa_individual_limit_minor=int(hsa.get("individual", 440_000)),
+        hsa_family_limit_minor=int(hsa.get("family", 875_000)),
+        ctc_phaseout_threshold_minor={str(k): int(v) for k, v in raw["ctc_phaseout_threshold_minor"].items()},
+        addl_medicare_threshold_minor={str(k): int(v) for k, v in raw["addl_medicare_threshold_minor"].items()},
+        safe_harbor_110_agi_threshold_minor={
+            str(k): int(v) for k, v in raw["safe_harbor_110_agi_threshold_minor"].items()
+        },
+        is_fallback=is_fallback,
+    )
+
+
+@lru_cache(maxsize=16)
+def get_federal_tax_table(tax_year: int) -> FederalTaxTable:
+    """Load exact IRS federal tax tables for `tax_year`, falling back to latest available year."""
+    exact_path = TAX_TABLES_DIR / f"{int(tax_year)}.json"
+    if exact_path.exists():
+        return _load_federal_tax_table_file(exact_path, is_fallback=False)
+    years = list_available_tax_years()
+    if not years:
+        raise RuntimeError(f"No federal tax table JSON files found in {TAX_TABLES_DIR}")
+    prior = [y for y in years if y <= int(tax_year)]
+    chosen_year = prior[-1] if prior else years[-1]
+    return _load_federal_tax_table_file(TAX_TABLES_DIR / f"{chosen_year}.json", is_fallback=True)
+
+
+_DEFAULT_2026_TABLE = get_federal_tax_table(2026)
+
+# 2026 Federal standard deductions (minor units) per IRS Rev. Proc. 2025-32
+FED_STD_DEDUCTION_MINOR: dict[str, int] = dict(_DEFAULT_2026_TABLE.standard_deduction_minor)
+
+# 2026 Federal progressive brackets (minor units) per IRS Rev. Proc. 2025-32
+FED_BRACKETS: dict[str, Brackets] = {k: list(v) for k, v in _DEFAULT_2026_TABLE.brackets.items()}
+
+CTC_PHASEOUT_THRESHOLD_MINOR: dict[str, int] = dict(_DEFAULT_2026_TABLE.ctc_phaseout_threshold_minor)
+
+ADDL_MEDICARE_THRESHOLD_MINOR: dict[str, int] = dict(_DEFAULT_2026_TABLE.addl_medicare_threshold_minor)
+
+SAFE_HARBOR_110_AGI_THRESHOLD_MINOR: dict[str, int] = dict(_DEFAULT_2026_TABLE.safe_harbor_110_agi_threshold_minor)
+
+HSA_FAMILY_LIMIT_MINOR = _DEFAULT_2026_TABLE.hsa_family_limit_minor
+HSA_INDIVIDUAL_LIMIT_MINOR = _DEFAULT_2026_TABLE.hsa_individual_limit_minor
 
 
 def normalize_filing_status(value: str | None, default: str = "mfj") -> str:

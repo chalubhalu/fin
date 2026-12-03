@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     cf_access_team_domain: str | None = None
     cf_access_aud: str | None = None
     trusted_proxy_cidrs: str = ""
+    quote_provider: str = "auto"  # auto | stooq | offline
 
     host: str = "127.0.0.1"
     port: int = 8420

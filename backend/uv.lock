@@ -550,7 +550,7 @@ requires-dist = [
     { name = "pypdf", specifier = ">=5.1.0" },
     { name = "python-multipart", specifier = ">=0.0.17" },
     { name = "sqlalchemy", specifier = ">=2.0.36" },
-    { name = "sqlcipher3", specifier = ">=0.5.4" },
+    { name = "sqlcipher3", specifier = ">=0.6.5" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32.0" },
     { name = "watchdog", specifier = ">=5.0.0" },
     { name = "yfinance", specifier = ">=0.2.50" },

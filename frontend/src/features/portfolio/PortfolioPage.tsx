@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, FileUp, History, RefreshCw, TrendingUp, X } from 'lucide-react';
+import { FileUp, History, RefreshCw } from 'lucide-react';
 import { apiRequest, ApiError } from '../../lib/api-client';
 import {
   AccountsListResponseSchema,
@@ -19,13 +19,12 @@ import { SensitiveValue } from '../../components/ui/SensitiveValue';
 import { AllocationChart } from '../../components/charts/AllocationChart';
 import { SemiCircleGauge } from '../../components/charts/SemiCircleGauge';
 import { Button } from '../../components/ui/Button';
-import { CurrencyInput } from '../../components/ui/CurrencyInput';
-import { DatePicker } from '../../components/ui/DatePicker';
-import { FileDropzone } from '../../components/ui/FileDropzone';
 import { Select } from '../../components/ui/Select';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { PortfolioAccountView } from './PortfolioAccountView';
-import { formatBpsPercent, formatRelativeTime, parseAmountToMinor } from '../../lib/money';
+import { HoldingDetailDrawer, PortfolioStatementModal } from './HoldingDetailDrawer';
+import { PortfolioQuantSection } from './PortfolioQuantSection';
+import { formatBpsPercent, formatRelativeTime } from '../../lib/money';
 
 const QUOTE_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 let lastQuoteRefreshAt = 0;
@@ -91,62 +90,58 @@ export function PortfolioPage() {
   });
 
   const [docOpen, setDocOpen] = useState(false);
-  const [docAcctId, setDocAcctId] = useState('');
-  const [docStart, setDocStart] = useState('2026-01-01');
-  const [docEnd, setDocEnd] = useState(() => new Date().toISOString().slice(0, 10));
-  const [docBeg, setDocBeg] = useState('');
-  const [docEndVal, setDocEndVal] = useState('');
-  const [docContrib, setDocContrib] = useState('');
-  const [docDiv, setDocDiv] = useState('');
-  const [docFile, setDocFile] = useState<File | null>(null);
-  const [docError, setDocError] = useState<string | null>(null);
 
-  const handleIngestDoc = async (e: FormEvent) => {
-    e.preventDefault();
-    setDocError(null);
-    const acctId = docAcctId || accountsQuery.data?.accounts[0]?.id;
-    if (!acctId) {
-      setDocError('Select an investment account first.');
-      return;
+  const handleIngestDoc = async ({
+    file,
+    accountId,
+    periodStart,
+    periodEnd,
+    beginningValueMinor,
+    endingValueMinor,
+    netContributionsMinor,
+    dividendsMinor,
+  }: {
+    file: File | null;
+    accountId: string;
+    periodStart: string;
+    periodEnd: string;
+    beginningValueMinor?: number | undefined;
+    endingValueMinor?: number | undefined;
+    netContributionsMinor?: number | undefined;
+    dividendsMinor?: number | undefined;
+  }) => {
+    if (file) {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('account_id', accountId);
+      fd.append('period_start', periodStart);
+      fd.append('period_end', periodEnd);
+      if (beginningValueMinor !== undefined) fd.append('beginning_value_minor', String(beginningValueMinor));
+      if (endingValueMinor !== undefined) fd.append('ending_value_minor', String(endingValueMinor));
+      if (netContributionsMinor !== undefined) fd.append('net_contributions_minor', String(netContributionsMinor));
+      if (dividendsMinor !== undefined) fd.append('dividends_minor', String(dividendsMinor));
+      await apiRequest('/api/v1/portfolio/documents/ingest', {
+        method: 'POST',
+        formData: fd,
+        schema: PortfolioDocIngestResponseSchema,
+      });
+    } else {
+      await apiRequest('/api/v1/portfolio/documents/ingest', {
+        method: 'POST',
+        body: {
+          account_id: accountId,
+          period_start: periodStart,
+          period_end: periodEnd,
+          beginning_value_minor: beginningValueMinor ?? 0,
+          ending_value_minor: endingValueMinor ?? 0,
+          net_contributions_minor: netContributionsMinor ?? 0,
+          dividends_minor: dividendsMinor ?? 0,
+        },
+        schema: PortfolioDocIngestResponseSchema,
+      });
     }
-    const toMinor = (v: string) => parseAmountToMinor(v.trim() === '' ? '0' : v, 'USD') ?? 0;
-    try {
-      if (docFile) {
-        const fd = new FormData();
-        fd.append('file', docFile);
-        fd.append('account_id', acctId);
-        fd.append('period_start', docStart);
-        fd.append('period_end', docEnd);
-        if (docBeg.trim()) fd.append('beginning_value_minor', String(toMinor(docBeg)));
-        if (docEndVal.trim()) fd.append('ending_value_minor', String(toMinor(docEndVal)));
-        if (docContrib.trim()) fd.append('net_contributions_minor', String(toMinor(docContrib)));
-        if (docDiv.trim()) fd.append('dividends_minor', String(toMinor(docDiv)));
-        await apiRequest('/api/v1/portfolio/documents/ingest', {
-          method: 'POST',
-          formData: fd,
-          schema: PortfolioDocIngestResponseSchema,
-        });
-      } else {
-        await apiRequest('/api/v1/portfolio/documents/ingest', {
-          method: 'POST',
-          body: {
-            account_id: acctId,
-            period_start: docStart,
-            period_end: docEnd,
-            beginning_value_minor: toMinor(docBeg),
-            ending_value_minor: toMinor(docEndVal),
-            net_contributions_minor: toMinor(docContrib),
-            dividends_minor: toMinor(docDiv),
-          },
-          schema: PortfolioDocIngestResponseSchema,
-        });
-      }
-      void queryClient.invalidateQueries({ queryKey: ['portfolio'] });
-      setDocOpen(false);
-      setDocFile(null);
-    } catch (err) {
-      setDocError(err instanceof ApiError ? err.message : 'Failed to ingest statement.');
-    }
+    void queryClient.invalidateQueries({ queryKey: ['portfolio'] });
+    setDocOpen(false);
   };
 
   const [backfillMsg, setBackfillMsg] = useState<string | null>(null);
@@ -563,225 +558,7 @@ export function PortfolioPage() {
       )}
 
       {/* Quantitative Performance & Household Tax-Loss Harvesting (v2.31.0) */}
-      {quantQuery.data && (
-        <section
-          data-testid="portfolio-quant-card"
-          className="rounded-[14px] border p-5 space-y-4"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <TrendingUp className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
-              <div>
-                <h2 className="text-[15px] font-semibold">
-                  Quantitative Performance &amp; Tax-Loss Harvesting
-                </h2>
-                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  Time-weighted return (TWRR), money-weighted XIRR, dividend yield &amp; 30-day household wash-sale guard
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span
-                data-testid="benchmark-spy-badge"
-                className="rounded-full border px-2.5 py-0.5 font-medium tabular-nums"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                SPY:{' '}
-                {quantQuery.data.spy_return_bps != null
-                  ? formatBpsPercent(quantQuery.data.spy_return_bps, true)
-                  : 'Offline / N/A'}
-              </span>
-              <span
-                data-testid="benchmark-vti-badge"
-                className="rounded-full border px-2.5 py-0.5 font-medium tabular-nums"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                VTI:{' '}
-                {quantQuery.data.vti_return_bps != null
-                  ? formatBpsPercent(quantQuery.data.vti_return_bps, true)
-                  : 'Offline / N/A'}
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div
-              className="rounded-xl border p-3"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
-            >
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                TWRR (Time-Weighted)
-              </div>
-              <div
-                className="text-lg font-semibold mt-0.5 tabular-nums"
-                data-testid="quant-twrr"
-                style={{
-                  color:
-                    (quantQuery.data.twrr_bps ?? 0) >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)',
-                }}
-              >
-                {quantQuery.data.twrr_bps != null
-                  ? formatBpsPercent(quantQuery.data.twrr_bps, true)
-                  : 'Insufficient history'}
-              </div>
-            </div>
-
-            <div
-              className="rounded-xl border p-3"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
-            >
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                MWRR (XIRR)
-              </div>
-              <div
-                className="text-lg font-semibold mt-0.5 tabular-nums"
-                data-testid="quant-xirr"
-                style={{
-                  color:
-                    (quantQuery.data.xirr_bps ?? 0) >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)',
-                }}
-              >
-                {quantQuery.data.xirr_bps != null
-                  ? formatBpsPercent(quantQuery.data.xirr_bps, true)
-                  : 'Insufficient history'}
-              </div>
-            </div>
-
-            <div
-              className="rounded-xl border p-3"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
-            >
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                Projected Annual Dividends
-              </div>
-              <div className="text-lg font-semibold mt-0.5" data-testid="quant-projected-dividends">
-                <SensitiveValue
-                  kind="money"
-                  amountMinor={quantQuery.data.projected_annual_dividend_minor}
-                  showCents={false}
-                />
-              </div>
-            </div>
-
-            <div
-              className="rounded-xl border p-3"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
-            >
-              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                Portfolio Dividend Yield
-              </div>
-              <div className="text-lg font-semibold mt-0.5 tabular-nums" data-testid="quant-yield">
-                {formatBpsPercent(quantQuery.data.portfolio_yield_bps)}
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <div
-              className="text-[11px] font-semibold uppercase tracking-wider"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              Household Tax-Loss Harvesting Opportunities
-            </div>
-
-            {quantQuery.data.tlh_opportunities.length === 0 ? (
-              <div
-                data-testid="tlh-empty-state"
-                className="rounded-xl border px-3 py-3 text-xs"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                  color: 'var(--text-muted)',
-                }}
-              >
-                No taxable unrealized losses above $100 detected in this scope.
-              </div>
-            ) : (
-              <div
-                className="overflow-x-auto rounded-lg border"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <table className="w-full text-xs tabular-nums" data-testid="tlh-opportunities-table">
-                  <thead style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}>
-                    <tr>
-                      <th className="text-left px-3 py-2 font-medium">Symbol</th>
-                      <th className="text-left px-3 py-2 font-medium">Account</th>
-                      <th className="text-right px-3 py-2 font-medium">Unrealized Loss</th>
-                      <th className="text-right px-3 py-2 font-medium">Est. Tax Savings</th>
-                      <th className="text-left px-3 py-2 font-medium">30-Day Wash-Sale Guard</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {quantQuery.data.tlh_opportunities.map((opp, idx) => (
-                      <tr
-                        key={`${opp.account_id}-${opp.symbol}-${idx}`}
-                        data-testid={`tlh-row-${opp.symbol}`}
-                        className="border-t"
-                        style={{ borderColor: 'var(--border-subtle)' }}
-                      >
-                        <td className="px-3 py-2 font-mono-ticker font-semibold">{opp.symbol}</td>
-                        <td className="px-3 py-2" style={{ color: 'var(--text-secondary)' }}>
-                          {opp.account_name}
-                        </td>
-                        <td className="px-3 py-2 text-right font-medium" style={{ color: 'var(--fin-loss)' }}>
-                          <SensitiveValue kind="money" amountMinor={opp.unrealized_loss_minor} showCents={false} />
-                        </td>
-                        <td className="px-3 py-2 text-right font-medium" style={{ color: 'var(--fin-gain)' }}>
-                          <SensitiveValue kind="money" amountMinor={opp.est_tax_savings_minor} showCents={false} />
-                        </td>
-                        <td className="px-3 py-2">
-                          {opp.wash_sale_risk ? (
-                            <div className="space-y-0.5">
-                              <span
-                                data-testid={`wash-sale-badge-${opp.symbol}`}
-                                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                                style={{
-                                  backgroundColor: 'var(--status-error-bg)',
-                                  color: 'var(--status-error)',
-                                }}
-                              >
-                                <AlertTriangle className="h-3 w-3" />
-                                <span>Wash-Sale Risk (30d)</span>
-                              </span>
-                              {opp.wash_sale_reason && (
-                                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                  {opp.wash_sale_reason}
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <span
-                              data-testid={`wash-sale-badge-${opp.symbol}`}
-                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                              style={{
-                                backgroundColor: 'var(--status-fresh-bg)',
-                                color: 'var(--status-fresh)',
-                              }}
-                            >
-                              <CheckCircle2 className="h-3 w-3" />
-                              <span>Clear (30d)</span>
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </section>
-      )}
+      {quantQuery.data && <PortfolioQuantSection data={quantQuery.data} />}
 
       {(summaryQuery.data?.account_summaries?.length ?? 0) > 0 && (
         <section
@@ -1226,205 +1003,22 @@ export function PortfolioPage() {
 
       {/* Statement Ingest Modal */}
       {docOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Ingest Portfolio Statement"
-        >
-          <div
-            className="w-full max-w-md rounded-[14px] border p-6 space-y-4"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              boxShadow: 'var(--shadow-popover)',
-            }}
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">Ingest Portfolio Statement</h2>
-              <button
-                type="button"
-                onClick={() => setDocOpen(false)}
-                aria-label="Close modal"
-                className="p-1 cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            {docError && (
-              <div
-                role="alert"
-                className="rounded-lg px-3 py-2 text-xs font-medium"
-                style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
-              >
-                {docError}
-              </div>
-            )}
-            <form onSubmit={handleIngestDoc} className="space-y-3 text-xs">
-              <select
-                value={docAcctId || accountsQuery.data?.accounts[0]?.id || ''}
-                onChange={(e) => setDocAcctId(e.target.value)}
-                className="w-full rounded-lg border px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
-                style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
-              >
-                {(accountsQuery.data?.accounts ?? []).map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-              <div className="grid grid-cols-2 gap-2">
-                <DatePicker
-                  value={docStart}
-                  onChange={setDocStart}
-                  ariaLabel="Statement Start Date"
-                  placeholder="Start date"
-                  allowClear
-                  className="w-full"
-                />
-                <DatePicker
-                  value={docEnd}
-                  onChange={setDocEnd}
-                  ariaLabel="Statement End Date"
-                  placeholder="End date"
-                  allowClear
-                  className="w-full"
-                />
-              </div>
-              <FileDropzone
-                accept=".pdf,.csv,.xlsx"
-                selectedFile={docFile}
-                testId="portfolio-doc-dropzone"
-                label="Drag & drop Brokerage / 401(k) / HSA / 529 statement (.pdf, .csv, or .xlsx)"
-                hint="Max 10 MB"
-                onFileSelect={setDocFile}
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <CurrencyInput
-                  compact
-                  placeholder="Beginning Value"
-                  value={docBeg}
-                  onValueChange={setDocBeg}
-                />
-                <CurrencyInput
-                  compact
-                  placeholder="Ending Value"
-                  value={docEndVal}
-                  onValueChange={setDocEndVal}
-                />
-                <CurrencyInput
-                  compact
-                  placeholder="Net Contributions"
-                  value={docContrib}
-                  onValueChange={setDocContrib}
-                />
-                <CurrencyInput
-                  compact
-                  placeholder="Dividends"
-                  value={docDiv}
-                  onValueChange={setDocDiv}
-                />
-              </div>
-              <div className="flex justify-end gap-2">
-                <Button variant="secondary" size="sm" onClick={() => setDocOpen(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" variant="primary" size="sm">
-                  Save Statement
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <PortfolioStatementModal
+          accounts={accountsQuery.data?.accounts ?? []}
+          onClose={() => setDocOpen(false)}
+          onIngest={handleIngestDoc}
+        />
       )}
         </>
       )}
 
       {/* Holding Detail Drawer */}
       {drawerSymbol && drawerHoldings.length > 0 && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/40"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Holding details for ${drawerSymbol}`}
-        >
-          <div
-            className="w-full max-w-md h-full overflow-y-auto border-l p-6 space-y-5"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              boxShadow: 'var(--shadow-popover)',
-            }}
-          >
-            <div className="flex items-start justify-between">
-              <div>
-                <div className="font-mono-ticker text-lg font-semibold">{drawerSymbol}</div>
-                <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  {drawerHoldings[0]?.name}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDrawerSymbol(null)}
-                aria-label="Close drawer"
-                className="p-1.5 rounded-lg cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                Positions by Account
-              </div>
-              {drawerHoldings.map((pos) => (
-                <div
-                  key={pos.id}
-                  className="rounded-xl border p-4 space-y-2 text-xs"
-                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
-                >
-                  <div className="flex items-center justify-between font-medium text-sm">
-                    <span>{pos.account_name}</span>
-                    <SensitiveValue kind="money" amountMinor={pos.market_value_minor} />
-                  </div>
-                  <div className="flex justify-between" style={{ color: 'var(--text-secondary)' }}>
-                    <span>Quantity</span>
-                    <SensitiveValue kind="quantity" quantityDecimal={pos.quantity_decimal} />
-                  </div>
-                  <div className="flex justify-between" style={{ color: 'var(--text-secondary)' }}>
-                    <span>Unit Price ({pos.quote_source ?? 'manual'})</span>
-                    <span className="tabular-nums">${pos.unit_price_decimal}</span>
-                  </div>
-                  <div className="flex justify-between" style={{ color: 'var(--text-secondary)' }}>
-                    <span>Cost Basis ({pos.cost_basis_method})</span>
-                    {pos.cost_basis_minor !== null ? (
-                      <SensitiveValue kind="money" amountMinor={pos.cost_basis_minor} />
-                    ) : (
-                      <span>—</span>
-                    )}
-                  </div>
-                  <div className="flex justify-between font-medium">
-                    <span style={{ color: 'var(--text-secondary)' }}>Unrealized Gain/Loss</span>
-                    {pos.unrealized_gain_minor !== null ? (
-                      <span
-                        style={{
-                          color:
-                            pos.unrealized_gain_minor >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)',
-                        }}
-                      >
-                        <SensitiveValue kind="money" amountMinor={pos.unrealized_gain_minor} signed />
-                      </span>
-                    ) : (
-                      <span>—</span>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+        <HoldingDetailDrawer
+          symbol={drawerSymbol}
+          holdings={drawerHoldings}
+          onClose={() => setDrawerSymbol(null)}
+        />
       )}
     </div>
   );

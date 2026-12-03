@@ -1,35 +1,33 @@
-"""Encrypted Plaid Link, Account Reconciliation, and Read-Only Sync Service (v3.4.0)."""
+"""Encrypted Plaid Link, Account Reconciliation, and Read-Only Sync Orchestrator (v3.8.0)."""
 
 from __future__ import annotations
 
 import logging
 from datetime import date, datetime, timedelta, UTC
-from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
     Account,
-    AccountLiabilityDetail,
-    BalanceSnapshot,
     Category,
-    Holding,
     InstitutionConnection,
-    PlaidRecurringStream,
-    PortfolioStatement,
-    Security,
     SyncRun,
-    Transaction,
     new_uuid,
 )
 from app.db.repository import ViewerContext, get_owned_connection_or_404
 from app.errors import ApiError
 from app.security.crypto import decrypt_connection_secret, encrypt_connection_secret
-from app.services.statement_scanner import suggest_category
-from app.services.transfer_matcher import deduplicate_transactions, match_internal_transfers, tx_texts_match
-
+from app.services.plaid import (
+    purge_overlapping_pdf_transactions,
+    sync_plaid_accounts,
+    sync_plaid_holdings,
+    sync_plaid_investment_txns,
+    sync_plaid_liabilities,
+    sync_plaid_recurring_streams,
+    sync_plaid_transactions,
+)
 from app.services.plaid_config import (
     _BROKERAGE_INSTITUTION_IDS as _BROKERAGE_INSTITUTION_IDS,
     _CANONICAL_INSTITUTION_IDS as _CANONICAL_INSTITUTION_IDS,
@@ -62,8 +60,18 @@ from app.services.plaid_config import (
     save_plaid_config as save_plaid_config,
     switch_connection_to_statement as switch_connection_to_statement,
 )
+from app.services.transfer_matcher import deduplicate_transactions, match_internal_transfers
 
 logger = logging.getLogger(__name__)
+
+
+def _my529_mfa_expired_message() -> str:
+    return (
+        "Plaid MFA session expired — my529 uses non-OAuth 2FA that Plaid expires periodically. "
+        "Click Switch to Statement Mode to track via quarterly statements without losing history, "
+        "or Re-auth (Plaid) for a one-time balance refresh."
+    )
+
 
 def sync_plaid_connection(
     *,
@@ -74,7 +82,7 @@ def sync_plaid_connection(
     conn: InstitutionConnection,
     is_batch_sync: bool = False,
 ) -> dict[str, Any]:
-    """Execute incremental Plaid sync (accounts, transactions/sync, investments/holdings/get)."""
+    """Execute incremental Plaid sync (accounts, transactions, investments, liabilities, recurring streams)."""
     now_iso = datetime.now(UTC).isoformat()
     run = SyncRun(
         id=new_uuid(),
@@ -143,615 +151,101 @@ def sync_plaid_connection(
     partial_mfa_notice = False
 
     try:
-        # 1. Refresh account balances
-        acct_res = transport.post_json(
-            creds["env"],
-            "/accounts/get",
-            {"client_id": creds["client_id"], "secret": creds["secret"], "access_token": access_token},
-        )
-        conn_accounts = list(
-            db.scalars(
-                select(Account).where(and_(Account.household_id == ctx.household_id, Account.connection_id == conn.id))
-            )
-        )
-        linked_accounts = {a.external_account_id: a for a in conn_accounts if a.external_account_id}
-        plaid_accts = list(acct_res.get("accounts", []))
-        matched_acc_ids: set[str] = set()
         today_dt = date.today()
-        for pa in plaid_accts:
-            ext_id = f"plaid:{pa['account_id']}"
-            acc = linked_accounts.get(ext_id)
-            if acc is None:
-                pa_mask = str(pa.get("mask") or "").strip()
-                unmatched = [a for a in conn_accounts if a.id not in matched_acc_ids]
-                if pa_mask:
-                    acc = next((a for a in unmatched if (a.mask_last4 or "").strip() == pa_mask), None)
-                if acc is None and len(plaid_accts) == 1 and len(conn_accounts) == 1 and len(unmatched) == 1:
-                    acc = unmatched[0]
-                if acc is not None:
-                    if acc.external_account_id in linked_accounts:
-                        del linked_accounts[acc.external_account_id]
-                    acc.external_account_id = ext_id
-                    linked_accounts[ext_id] = acc
-            if acc is None:
-                continue
-            matched_acc_ids.add(acc.id)
-            balances = pa.get("balances") or {}
-            bal_minor = _to_minor(balances.get("current") if balances.get("current") is not None else balances.get("available"))
-            acc.current_balance_minor = bal_minor
-            acc.sync_health = "fresh"
-            acc.last_synced_at = now_iso
-            existing_snap = db.scalar(
-                select(BalanceSnapshot).where(and_(BalanceSnapshot.account_id == acc.id, BalanceSnapshot.snapshot_date == today_dt))
-            )
-            if existing_snap:
-                existing_snap.balance_minor = bal_minor
-                existing_snap.source = "plaid"
-            else:
-                db.add(BalanceSnapshot(account_id=acc.id, snapshot_date=today_dt, balance_minor=bal_minor, source="plaid"))
-            accounts_updated += 1
+        linked_accounts, accounts_updated = sync_plaid_accounts(
+            db=db,
+            ctx=ctx,
+            transport=transport,
+            creds=creds,
+            access_token=access_token,
+            conn=conn,
+            now_iso=now_iso,
+            today_dt=today_dt,
+        )
 
-        # 2. Incremental /transactions/sync (best-effort for investment-only items that return PRODUCTS_NOT_SUPPORTED)
         cat_cache = {
             c.name.strip().lower(): c
             for c in db.scalars(select(Category).where(Category.household_id == ctx.household_id))
         }
-        try:
-            has_more = True
-            while has_more:
-                sync_payload: dict[str, Any] = {
-                    "client_id": creds["client_id"],
-                    "secret": creds["secret"],
-                    "access_token": access_token,
-                }
-                if cursor:
-                    sync_payload["cursor"] = cursor
-                tx_res = transport.post_json(creds["env"], "/transactions/sync", sync_payload)
+        txns_added, cursor, tx_mfa_notice = sync_plaid_transactions(
+            db=db,
+            ctx=ctx,
+            transport=transport,
+            creds=creds,
+            access_token=access_token,
+            cursor=cursor,
+            linked_accounts=linked_accounts,
+            cat_cache=cat_cache,
+            accounts_updated=accounts_updated,
+            today_dt=today_dt,
+        )
+        partial_mfa_notice = partial_mfa_notice or tx_mfa_notice
 
-                for ptx in list(tx_res.get("added", [])) + list(tx_res.get("modified", [])):
-                    ext_acc_id = f"plaid:{ptx['account_id']}"
-                    acc = linked_accounts.get(ext_acc_id)
-                    if acc is None:
-                        continue
-                    ext_tx_id = f"plaid:{ptx['transaction_id']}"
-                    # Plaid positive = debit/outflow, negative = credit/inflow -> negate for Fin
-                    amt_minor = -_to_minor(ptx.get("amount"))
-                    desc = str(ptx.get("name") or ptx.get("merchant_name") or "Transaction")[:160]
-                    from app.services.statement_scanner import is_balance_or_summary_row
-
-                    if is_balance_or_summary_row(desc):
-                        continue
-                    merch = str(ptx.get("merchant_name") or desc)[:160]
-                    posted_dt = date.fromisoformat(str(ptx.get("date") or today_dt.isoformat()))
-                    status_val = "pending" if ptx.get("pending") else "posted"
-
-                    pfc = ptx.get("personal_finance_category") or {}
-                    raw_cat = pfc.get("primary") or (ptx.get("category") or [None])[0]
-                    cat_name = str(raw_cat).replace("_", " ").title() if raw_cat else suggest_category(desc, amt_minor)
-                    cat = _resolve_category(db, ctx.household_id, cat_name, amt_minor > 0, cat_cache)
-
-                    existing_tx = db.scalar(
-                        select(Transaction).where(and_(Transaction.account_id == acc.id, Transaction.external_tx_id == ext_tx_id))
-                    )
-                    if existing_tx is not None:
-                        existing_tx.amount_minor = amt_minor
-                        existing_tx.posted_date = posted_dt
-                        existing_tx.status = status_val
-                        existing_tx.category_id = cat.id
-                        existing_tx.merchant_normalized = merch
-                    else:
-                        # Adopt matching active non-Plaid statement/manual row in-place to avoid duplicates
-                        non_plaid_cands = list(
-                            db.scalars(
-                                select(Transaction).where(
-                                    and_(
-                                        Transaction.account_id == acc.id,
-                                        Transaction.external_tx_id.is_(None),
-                                        Transaction.status.notin_(("removed", "split_parent")),
-                                        Transaction.amount_minor == amt_minor,
-                                    )
-                                )
-                            )
-                        )
-                        adopted = next(
-                            (
-                                cand
-                                for cand in non_plaid_cands
-                                if abs((posted_dt - cand.posted_date).days) <= 3
-                                and tx_texts_match(
-                                    merch or desc,
-                                    cand.merchant_normalized or cand.description_raw or cand.merchant_raw,
-                                )
-                            ),
-                            None,
-                        )
-                        if adopted is not None:
-                            adopted.external_tx_id = ext_tx_id
-                            adopted.idempotency_fingerprint = ext_tx_id
-                            adopted.posted_date = posted_dt
-                            adopted.status = status_val
-                            adopted.category_id = cat.id
-                            adopted.merchant_normalized = merch
-                        else:
-                            db.add(
-                                Transaction(
-                                    household_id=ctx.household_id,
-                                    account_id=acc.id,
-                                    external_tx_id=ext_tx_id,
-                                    idempotency_fingerprint=ext_tx_id,
-                                    posted_date=posted_dt,
-                                    amount_minor=amt_minor,
-                                    currency=acc.currency or "USD",
-                                    status=status_val,
-                                    merchant_raw=desc,
-                                    merchant_normalized=merch,
-                                    description_raw=desc,
-                                    category_id=cat.id,
-                                )
-                            )
-                            txns_added += 1
-
-                for rem in tx_res.get("removed", []):
-                    ext_tx_id = f"plaid:{rem.get('transaction_id')}"
-                    rem_tx = db.scalar(
-                        select(Transaction).where(
-                            and_(Transaction.household_id == ctx.household_id, Transaction.external_tx_id == ext_tx_id)
-                        )
-                    )
-                    if rem_tx is not None:
-                        rem_tx.status = "removed"
-
-                cursor = tx_res.get("next_cursor") or cursor
-                has_more = bool(tx_res.get("has_more", False))
-        except PlaidItemLoginRequired:
-            if accounts_updated == 0:
-                raise
-            partial_mfa_notice = True
-        except ApiError:
-            pass
-
-        # 3. Best-effort /investments/holdings/get when investment/retirement accounts or brokerages are linked
         is_inv_conn = conn.institution_id in _BROKERAGE_INSTITUTION_IDS
         if is_inv_conn or any(a.account_class in ("investment", "retirement") for a in linked_accounts.values()):
-            _sec_subtype_map = {
-                "etf": "etf",
-                "mutual fund": "mutual_fund",
-                "common stock": "us_equity",
-                "equity": "us_equity",
-                "money market": "cash",
-                "bond": "fixed_income",
-                "treasury": "fixed_income",
-            }
-            _sec_type_map = {
-                "equity": "us_equity",
-                "etf": "etf",
-                "mutual fund": "mutual_fund",
-                "fixed income": "fixed_income",
-                "cash": "cash",
-            }
-            try:
-                inv_res = transport.post_json(
-                    creds["env"],
-                    "/investments/holdings/get",
-                    {"client_id": creds["client_id"], "secret": creds["secret"], "access_token": access_token},
-                )
-                sec_by_plaid_id = {str(s["security_id"]): s for s in inv_res.get("securities", [])}
-                for ph in inv_res.get("holdings", []):
-                    acc = linked_accounts.get(f"plaid:{ph['account_id']}")
-                    p_sec = sec_by_plaid_id.get(str(ph.get("security_id") or ""))
-                    if acc is None or p_sec is None:
-                        continue
-                    sym = str(p_sec.get("ticker_symbol") or p_sec.get("name") or "UNKNOWN")[:32].upper()
-                    sub_key = str(p_sec.get("subtype") or "").strip().lower()
-                    type_key = str(p_sec.get("type") or "").strip().lower()
-                    asset_cls = _sec_subtype_map.get(sub_key) or _sec_type_map.get(type_key, "other")
-                    sec_row = db.scalar(select(Security).where(Security.symbol == sym))
-                    if sec_row is None:
-                        sec_row = Security(
-                            symbol=sym,
-                            name=str(p_sec.get("name") or sym)[:160],
-                            asset_class=asset_cls,
-                            currency="USD",
-                        )
-                        db.add(sec_row)
-                        db.flush()
-                    elif sec_row.asset_class == "other" and asset_cls != "other":
-                        sec_row.asset_class = asset_cls
-                    qty_str = str(ph.get("quantity") or "0")
-                    price_str = str(ph.get("institution_price") or "0")
-                    mv_minor = _to_minor(ph.get("institution_value"))
-                    if mv_minor <= 0:
-                        try:
-                            computed = _to_minor(Decimal(qty_str) * Decimal(price_str))
-                            if computed > 0:
-                                mv_minor = computed
-                        except Exception:
-                            pass
-                    cb_minor = _to_minor(ph.get("cost_basis")) if ph.get("cost_basis") is not None else None
-                    existing_h = db.scalar(
-                        select(Holding).where(and_(Holding.account_id == acc.id, Holding.security_id == sec_row.id))
-                    )
-                    if existing_h is None:
-                        db.add(
-                            Holding(
-                                account_id=acc.id,
-                                security_id=sec_row.id,
-                                quantity_decimal=qty_str,
-                                unit_price_decimal=price_str,
-                                market_value_minor=mv_minor,
-                                cost_basis_minor=cb_minor,
-                                as_of=today_dt.isoformat(),
-                                quote_source="plaid",
-                            )
-                        )
-                    else:
-                        existing_h.quantity_decimal = qty_str
-                        existing_h.unit_price_decimal = price_str
-                        existing_h.market_value_minor = mv_minor
-                        if cb_minor is not None:
-                            existing_h.cost_basis_minor = cb_minor
-                        existing_h.as_of = today_dt.isoformat()
-                    holdings_synced += 1
-                if holdings_synced == 0:
-                    investments_checked_empty = True
-            except PlaidItemLoginRequired:
-                if accounts_updated == 0:
-                    raise
-                partial_mfa_notice = True
-            except ApiError as exc:
-                msg_up = (exc.message or "").upper()
-                if "PRODUCTS_NOT_SUPPORTED" in msg_up or "NOT_SUPPORTED" in msg_up or "NO_INVESTMENT_ACCOUNTS" in msg_up:
-                    investments_unsupported = True
-                elif "ADDITIONAL_CONSENT_REQUIRED" in msg_up or "CONSENT" in msg_up:
-                    investments_consent_needed = True
+            h_res = sync_plaid_holdings(
+                db=db,
+                transport=transport,
+                creds=creds,
+                access_token=access_token,
+                linked_accounts=linked_accounts,
+                accounts_updated=accounts_updated,
+                today_dt=today_dt,
+            )
+            holdings_synced = h_res["holdings_synced"]
+            investments_checked_empty = h_res["investments_checked_empty"]
+            investments_unsupported = h_res["investments_unsupported"]
+            investments_consent_needed = h_res["investments_consent_needed"]
+            partial_mfa_notice = partial_mfa_notice or h_res["partial_mfa_notice"]
 
-            # 3b. Best-effort /investments/transactions/get (paginated trailing 180d contributions/vests/deposits)
             if not is_my529_conn:
-                try:
-                    all_inv_txns: list[dict[str, Any]] = []
-                    inv_sec_by_id: dict[str, dict[str, Any]] = {}
-                    offset = 0
-                    for _page in range(10):
-                        inv_tx_res = transport.post_json(
-                            creds["env"],
-                            "/investments/transactions/get",
-                            {
-                                "client_id": creds["client_id"],
-                                "secret": creds["secret"],
-                                "access_token": access_token,
-                                "start_date": (today_dt - timedelta(days=180)).isoformat(),
-                                "end_date": today_dt.isoformat(),
-                                "options": {"count": 100, "offset": offset},
-                            },
-                        )
-                        for sec_obj in inv_tx_res.get("securities", []):
-                            if sec_obj.get("security_id"):
-                                inv_sec_by_id[str(sec_obj["security_id"])] = sec_obj
-                        page_txns = list(inv_tx_res.get("investment_transactions", []))
-                        if not page_txns:
-                            break
-                        all_inv_txns.extend(page_txns)
-                        total_inv_txns = int(inv_tx_res.get("total_investment_transactions") or len(all_inv_txns))
-                        if len(all_inv_txns) >= total_inv_txns or len(all_inv_txns) >= 1000:
-                            break
-                        offset += len(page_txns)
-
-                    inv_txns_raw = len(all_inv_txns)
-                    for itx in all_inv_txns:
-                        acc = linked_accounts.get(f"plaid:{itx.get('account_id')}")
-                        if acc is None:
-                            inv_other_skipped += 1
-                            continue
-                        itype = str(itx.get("type") or "").lower()
-                        isub = str(itx.get("subtype") or "").lower()
-                        iname = str(itx.get("name") or "").lower()
-                        sec_info = inv_sec_by_id.get(str(itx.get("security_id") or "")) or {}
-                        from app.services.portfolio_math import _is_equity_trade_text, _is_rsu_vest_text
-
-                        ext_inv_tx_id = f"plaid_inv:{itx.get('investment_transaction_id')}"
-                        existing_itx = db.scalar(
-                            select(Transaction).where(
-                                and_(Transaction.account_id == acc.id, Transaction.external_tx_id == ext_inv_tx_id)
-                            )
-                        )
-                        if (
-                            itype in ("buy", "sell")
-                            or isub in ("buy", "sell", "dividend reinvestment")
-                            or _is_equity_trade_text(iname)
-                        ):
-                            if existing_itx is not None:
-                                existing_itx.status = "removed"
-                                existing_itx.is_excluded_from_cashflow = True
-                            inv_trades_skipped += 1
-                            continue
-
-                        is_rsu_or_vest = _is_rsu_vest_text(iname) or isub == "stock distribution"
-                        is_inflow = (
-                            itype == "transfer"
-                            or isub in ("stock distribution", "transfer", "deposit", "contribution")
-                            or (itype == "cash" and isub in ("contribution", "deposit", "transfer"))
-                            or any(
-                                w in iname
-                                for w in (
-                                    "contribution",
-                                    "deposit",
-                                    "vest",
-                                    "transfer in",
-                                    "stock plan",
-                                    "rsu",
-                                    "gsu",
-                                    "lapse",
-                                    "equity award",
-                                    "restricted stock",
-                                    "journal",
-                                    "share deposit",
-                                )
-                            )
-                        )
-                        raw_amt = Decimal(str(itx.get("amount") or "0"))
-                        inflow_minor = abs(_to_minor(raw_amt))
-                        if inflow_minor <= 0:
-                            qty = abs(Decimal(str(itx.get("quantity") or "0")))
-                            px = abs(Decimal(str(itx.get("price") or "0")))
-                            if px <= 0:
-                                px = abs(Decimal(str(sec_info.get("close_price") or "0")))
-                            if qty > 0 and px > 0:
-                                inflow_minor = _to_minor(qty * px)
-                        if not is_inflow or inflow_minor <= 0:
-                            inv_other_skipped += 1
-                            continue
-                        cat_name = "RSU / Equity Vesting" if is_rsu_or_vest else "Investment Contribution"
-                        cat = _resolve_category(db, ctx.household_id, cat_name, True, cat_cache)
-                        if existing_itx is not None:
-                            if existing_itx.amount_minor <= 0:
-                                existing_itx.amount_minor = inflow_minor
-                            if is_rsu_or_vest:
-                                existing_itx.category_id = cat.id
-                            inv_txns_saved += 1
-                        else:
-                            desc = str(itx.get("name") or "Investment Contribution")[:160]
-                            posted_dt = date.fromisoformat(str(itx.get("date") or today_dt.isoformat()))
-                            db.add(
-                                Transaction(
-                                    household_id=ctx.household_id,
-                                    account_id=acc.id,
-                                    external_tx_id=ext_inv_tx_id,
-                                    idempotency_fingerprint=ext_inv_tx_id,
-                                    posted_date=posted_dt,
-                                    amount_minor=inflow_minor,
-                                    currency=acc.currency or "USD",
-                                    status="posted",
-                                    merchant_raw=desc,
-                                    merchant_normalized=desc,
-                                    description_raw=desc,
-                                    category_id=cat.id,
-                                    is_internal_transfer=True,
-                                )
-                            )
-                            inv_txns_saved += 1
-                    # Sum YTD dividends/distributions per account and upsert into current month's PortfolioStatement
-                    div_by_acc: dict[str, int] = {}
-                    for itx in all_inv_txns:
-                        acc = linked_accounts.get(f"plaid:{itx.get('account_id')}")
-                        if acc is None:
-                            continue
-                        itype = str(itx.get("type") or "").lower()
-                        isub = str(itx.get("subtype") or "").lower()
-                        iname = str(itx.get("name") or "").lower()
-                        tx_dt_str = str(itx.get("date") or today_dt.isoformat())
-                        if not tx_dt_str.startswith(str(today_dt.year)):
-                            continue
-                        if isub == "dividend" or (itype == "cash" and "dividend" in f"{isub} {iname}"):
-                            div_amt = abs(_to_minor(itx.get("amount") or "0"))
-                            if div_amt > 0:
-                                div_by_acc[acc.id] = div_by_acc.get(acc.id, 0) + div_amt
-                    if div_by_acc:
-                        p_start = date(today_dt.year, today_dt.month, 1)
-                        p_end = (
-                            date(today_dt.year + 1, 1, 1) - timedelta(days=1)
-                            if today_dt.month == 12
-                            else date(today_dt.year, today_dt.month + 1, 1) - timedelta(days=1)
-                        )
-                        for acc_id, div_minor in div_by_acc.items():
-                            acc_obj = next(a for a in linked_accounts.values() if a.id == acc_id)
-                            st = db.scalar(
-                                select(PortfolioStatement).where(
-                                    and_(
-                                        PortfolioStatement.account_id == acc_id,
-                                        PortfolioStatement.period_start == p_start,
-                                        PortfolioStatement.period_end == p_end,
-                                    )
-                                )
-                            )
-                            if st is None:
-                                if acc_obj.current_balance_minor > 0:
-                                    db.add(
-                                        PortfolioStatement(
-                                            household_id=ctx.household_id,
-                                            account_id=acc_id,
-                                            period_start=p_start,
-                                            period_end=p_end,
-                                            beginning_value_minor=acc_obj.current_balance_minor,
-                                            ending_value_minor=acc_obj.current_balance_minor,
-                                            net_contributions_minor=0,
-                                            dividends_minor=div_minor,
-                                            organic_growth_minor=0,
-                                            growth_bps=0,
-                                            source_type="plaid",
-                                        )
-                                    )
-                            else:
-                                st.dividends_minor = div_minor
-                except PlaidItemLoginRequired:
-                    if accounts_updated == 0:
-                        raise
-                    partial_mfa_notice = True
-                except ApiError as exc:
-                    inv_txns_err = (exc.message or exc.code or "API_ERROR")[:80]
-                    if "ADDITIONAL_CONSENT_REQUIRED" in inv_txns_err.upper() or "CONSENT" in inv_txns_err.upper():
-                        investments_consent_needed = True
-
-        # 4. Best-effort /liabilities/get (credit APRs/due dates, mortgage/student loan details)
-        if not is_my529_conn and any(a.account_class in ("credit", "liability") or a.is_liability for a in linked_accounts.values()):
-            try:
-                liab_res = transport.post_json(
-                    creds["env"],
-                    "/liabilities/get",
-                    {"client_id": creds["client_id"], "secret": creds["secret"], "access_token": access_token},
+                itx_res = sync_plaid_investment_txns(
+                    db=db,
+                    ctx=ctx,
+                    transport=transport,
+                    creds=creds,
+                    access_token=access_token,
+                    linked_accounts=linked_accounts,
+                    cat_cache=cat_cache,
+                    accounts_updated=accounts_updated,
+                    today_dt=today_dt,
                 )
-                liab_data = liab_res.get("liabilities") or {}
+                inv_txns_raw = itx_res["inv_txns_raw"]
+                inv_txns_saved = itx_res["inv_txns_saved"]
+                inv_trades_skipped = itx_res["inv_trades_skipped"]
+                inv_other_skipped = itx_res["inv_other_skipped"]
+                inv_txns_err = itx_res["inv_txns_err"]
+                investments_consent_needed = investments_consent_needed or itx_res["investments_consent_needed"]
+                partial_mfa_notice = partial_mfa_notice or itx_res["partial_mfa_notice"]
 
-                def _pct_to_bps(pct_val: Any) -> int | None:
-                    if pct_val is None:
-                        return None
-                    try:
-                        return int((Decimal(str(pct_val)) * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-                    except Exception:
-                        return None
+        if not is_my529_conn and any(
+            a.account_class in ("credit", "liability") or a.is_liability for a in linked_accounts.values()
+        ):
+            liabilities_updated, liab_mfa_notice = sync_plaid_liabilities(
+                db=db,
+                ctx=ctx,
+                transport=transport,
+                creds=creds,
+                access_token=access_token,
+                linked_accounts=linked_accounts,
+                accounts_updated=accounts_updated,
+                now_iso=now_iso,
+            )
+            partial_mfa_notice = partial_mfa_notice or liab_mfa_notice
 
-                def _upsert_liab(acc_id: str, ltype: str, fields: dict[str, Any]) -> None:
-                    nonlocal liabilities_updated
-                    row = db.scalar(select(AccountLiabilityDetail).where(AccountLiabilityDetail.account_id == acc_id))
-                    if row is None:
-                        row = AccountLiabilityDetail(
-                            household_id=ctx.household_id,
-                            account_id=acc_id,
-                            liability_type=ltype,
-                        )
-                        db.add(row)
-                    else:
-                        row.liability_type = ltype
-                    for k, v in fields.items():
-                        setattr(row, k, v)
-                    row.updated_at = now_iso
-                    liabilities_updated += 1
-
-                for cr in liab_data.get("credit") or []:
-                    acc = linked_accounts.get(f"plaid:{cr.get('account_id')}")
-                    if acc is None:
-                        continue
-                    aprs = cr.get("aprs") or []
-                    purchase_apr = next(
-                        (a.get("apr_percentage") for a in aprs if str(a.get("apr_type") or "").lower() == "purchase_apr"),
-                        aprs[0].get("apr_percentage") if aprs else None,
-                    )
-                    _upsert_liab(
-                        acc.id,
-                        "credit",
-                        {
-                            "apr_bps": _pct_to_bps(purchase_apr),
-                            "minimum_payment_minor": _to_minor(cr.get("minimum_payment_amount")) if cr.get("minimum_payment_amount") is not None else None,
-                            "last_statement_balance_minor": _to_minor(cr.get("last_statement_balance")) if cr.get("last_statement_balance") is not None else None,
-                            "next_payment_due_date": str(cr.get("next_payment_due_date"))[:10] if cr.get("next_payment_due_date") else None,
-                            "last_payment_amount_minor": _to_minor(cr.get("last_payment_amount")) if cr.get("last_payment_amount") is not None else None,
-                            "is_overdue": bool(cr.get("is_overdue", False)),
-                        },
-                    )
-
-                for mg in liab_data.get("mortgage") or []:
-                    acc = linked_accounts.get(f"plaid:{mg.get('account_id')}")
-                    if acc is None:
-                        continue
-                    ir = mg.get("interest_rate") or {}
-                    _upsert_liab(
-                        acc.id,
-                        "mortgage",
-                        {
-                            "apr_bps": _pct_to_bps(ir.get("percentage")),
-                            "minimum_payment_minor": _to_minor(mg.get("next_monthly_payment")) if mg.get("next_monthly_payment") is not None else None,
-                            "next_payment_due_date": str(mg.get("next_payment_due_date"))[:10] if mg.get("next_payment_due_date") else None,
-                            "last_payment_amount_minor": _to_minor(mg.get("last_payment_amount")) if mg.get("last_payment_amount") is not None else None,
-                            "origination_principal_minor": _to_minor(mg.get("origination_principal_amount")) if mg.get("origination_principal_amount") is not None else None,
-                            "ytd_interest_paid_minor": _to_minor(mg.get("ytd_interest_paid")) if mg.get("ytd_interest_paid") is not None else None,
-                            "ytd_principal_paid_minor": _to_minor(mg.get("ytd_principal_paid")) if mg.get("ytd_principal_paid") is not None else None,
-                            "maturity_date": str(mg.get("maturity_date"))[:10] if mg.get("maturity_date") else None,
-                            "is_overdue": bool(mg.get("is_past_due", False)),
-                        },
-                    )
-
-                for st_loan in liab_data.get("student") or []:
-                    acc = linked_accounts.get(f"plaid:{st_loan.get('account_id')}")
-                    if acc is None:
-                        continue
-                    _upsert_liab(
-                        acc.id,
-                        "student",
-                        {
-                            "apr_bps": _pct_to_bps(st_loan.get("interest_rate_percentage")),
-                            "minimum_payment_minor": _to_minor(st_loan.get("minimum_payment_amount")) if st_loan.get("minimum_payment_amount") is not None else None,
-                            "next_payment_due_date": str(st_loan.get("next_payment_due_date"))[:10] if st_loan.get("next_payment_due_date") else None,
-                            "last_payment_amount_minor": _to_minor(st_loan.get("last_payment_amount")) if st_loan.get("last_payment_amount") is not None else None,
-                            "origination_principal_minor": _to_minor(st_loan.get("origination_principal_amount")) if st_loan.get("origination_principal_amount") is not None else None,
-                            "ytd_interest_paid_minor": _to_minor(st_loan.get("ytd_interest_paid")) if st_loan.get("ytd_interest_paid") is not None else None,
-                            "ytd_principal_paid_minor": _to_minor(st_loan.get("ytd_principal_paid")) if st_loan.get("ytd_principal_paid") is not None else None,
-                            "is_overdue": bool(st_loan.get("is_overdue", False)),
-                        },
-                    )
-            except PlaidItemLoginRequired:
-                if accounts_updated == 0:
-                    raise
-                partial_mfa_notice = True
-            except ApiError:
-                pass
-
-        # 5. Best-effort /transactions/recurring/get (ML-detected recurring inflows & outflows)
         if not is_my529_conn:
-            try:
-                rec_res = transport.post_json(
-                    creds["env"],
-                    "/transactions/recurring/get",
-                    {"client_id": creds["client_id"], "secret": creds["secret"], "access_token": access_token},
-                )
-                for direction_key, direction_val in (("inflow_streams", "inflow"), ("outflow_streams", "outflow")):
-                    for st in rec_res.get(direction_key) or []:
-                        acc = linked_accounts.get(f"plaid:{st.get('account_id')}")
-                        stream_id = str(st.get("stream_id") or "").strip()
-                        if acc is None or not stream_id:
-                            continue
-                        avg_amt = st.get("average_amount") or {}
-                        last_amt = st.get("last_amount") or {}
-                        pfc = st.get("personal_finance_category") or {}
-                        cat_lbl = str(pfc.get("primary") or (st.get("category") or ["Uncategorized"])[0]).replace("_", " ").title()[:80]
-                        avg_minor = abs(_to_minor(avg_amt.get("amount") if isinstance(avg_amt, dict) else avg_amt))
-                        last_minor = abs(_to_minor(last_amt.get("amount") if isinstance(last_amt, dict) else last_amt))
+            recurring_streams_synced, rec_mfa_notice = sync_plaid_recurring_streams(
+                db=db,
+                ctx=ctx,
+                transport=transport,
+                creds=creds,
+                access_token=access_token,
+                linked_accounts=linked_accounts,
+                accounts_updated=accounts_updated,
+                now_iso=now_iso,
+            )
+            partial_mfa_notice = partial_mfa_notice or rec_mfa_notice
 
-                        existing_rec = db.scalar(
-                            select(PlaidRecurringStream).where(
-                                and_(
-                                    PlaidRecurringStream.household_id == ctx.household_id,
-                                    PlaidRecurringStream.plaid_stream_id == stream_id,
-                                )
-                            )
-                        )
-                        if existing_rec is None:
-                            existing_rec = PlaidRecurringStream(
-                                household_id=ctx.household_id,
-                                account_id=acc.id,
-                                plaid_stream_id=stream_id,
-                                direction=direction_val,
-                            )
-                            db.add(existing_rec)
-                        existing_rec.account_id = acc.id
-                        existing_rec.direction = direction_val
-                        existing_rec.merchant_name = str(st.get("merchant_name") or st.get("description") or "Recurring")[:160]
-                        existing_rec.description = str(st.get("description") or "")[:240]
-                        existing_rec.category_name = cat_lbl
-                        existing_rec.frequency = str(st.get("frequency") or "MONTHLY").upper()[:32]
-                        existing_rec.average_amount_minor = avg_minor
-                        existing_rec.last_amount_minor = last_minor
-                        existing_rec.predicted_next_date = str(st.get("predicted_next_date"))[:10] if st.get("predicted_next_date") else None
-                        existing_rec.is_active = bool(st.get("is_active", True))
-                        existing_rec.status = str(st.get("status") or "MATURE")[:32]
-                        existing_rec.updated_at = now_iso
-                        recurring_streams_synced += 1
-            except PlaidItemLoginRequired:
-                if accounts_updated == 0:
-                    raise
-                partial_mfa_notice = True
-            except ApiError:
-                pass
-
-        # Persist updated cursor
         new_blob, new_nonce = encrypt_connection_secret(
             dek,
             conn.id,
@@ -790,38 +284,7 @@ def sync_plaid_connection(
         conn.last_synced_at = now_iso
 
         _heal_connection_institution(db, conn)
-        # Enforce Plaid-first authority: mark any overlapping PDF-ingested txns on/after min Plaid date as removed.
-        for linked_acc in db.scalars(select(Account).where(Account.connection_id == conn.id)):
-            min_plaid_dt = db.scalar(
-                select(func.min(Transaction.posted_date)).where(
-                    and_(
-                        Transaction.account_id == linked_acc.id,
-                        Transaction.status.notin_(("removed", "split_parent")),
-                        or_(
-                            Transaction.external_tx_id.like("plaid:%"),
-                            Transaction.external_tx_id.like("plaid_inv:%"),
-                        ),
-                    )
-                )
-            )
-            if min_plaid_dt is None:
-                continue
-            for pdf_tx in db.scalars(
-                select(Transaction).where(
-                    and_(
-                        Transaction.account_id == linked_acc.id,
-                        Transaction.status.notin_(("removed", "split_parent")),
-                        Transaction.external_tx_id.is_(None),
-                        Transaction.posted_date >= min_plaid_dt,
-                        or_(
-                            Transaction.notes.like("Auto-fed from %"),
-                            Transaction.notes.like("Statement PDF%"),
-                        ),
-                    )
-                )
-            ):
-                pdf_tx.status = "removed"
-                pdf_tx.is_excluded_from_cashflow = True
+        purge_overlapping_pdf_transactions(db, conn.id)
         deduplicate_transactions(db, ctx)
         match_internal_transfers(db, ctx)
         from app.services.rules_service import apply_rules
@@ -834,14 +297,7 @@ def sync_plaid_connection(
         db.commit()
     except PlaidItemLoginRequired as exc:
         conn.status = "needs_reauth"
-        if is_my529_conn:
-            conn.status_message = (
-                "Plaid MFA session expired — my529 uses non-OAuth 2FA that Plaid expires periodically. "
-                "Click Switch to Statement Mode to track via quarterly statements without losing history, "
-                "or Re-auth (Plaid) for a one-time balance refresh."
-            )
-        else:
-            conn.status_message = str(exc) or "Plaid login required"
+        conn.status_message = _my529_mfa_expired_message() if is_my529_conn else (str(exc) or "Plaid login required")
         run.status = "needs_reauth"
         run.error_code = "ITEM_LOGIN_REQUIRED"
         run.error_summary = str(exc)
@@ -929,11 +385,7 @@ def finalize_plaid_connection(
         conn.status = "needs_reauth"
         _remap_label_low = (getattr(conn, "institution_name", None) or conn.display_name or "").lower()
         if conn.institution_id == "my529" or "my529" in _remap_label_low or "utah educational" in _remap_label_low:
-            conn.status_message = (
-                "Plaid MFA session expired — my529 uses non-OAuth 2FA that Plaid expires periodically. "
-                "Click Switch to Statement Mode to track via quarterly statements without losing history, "
-                "or Re-auth (Plaid) for a one-time balance refresh."
-            )
+            conn.status_message = _my529_mfa_expired_message()
         else:
             conn.status_message = str(exc) or "Plaid login required"
         db.commit()

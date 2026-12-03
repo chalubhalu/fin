@@ -1,8 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Calculator, Eye, History, Lock, Pencil, RefreshCw, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Calculator, Eye, History, Lock, Pencil, RefreshCw, Trash2 } from 'lucide-react';
 import { apiRequest, ApiError } from '../../lib/api-client';
-import { DatePicker } from '../../components/ui/DatePicker';
 import {
   AccountsListResponseSchema,
   AccountDTOSchema,
@@ -18,20 +17,16 @@ import { InstitutionBadge } from '../../components/ui/InstitutionBadge';
 import { MemberAvatar, OverlappingAvatars } from '../../components/ui/MemberAvatar';
 import { SyncHealthBadge } from '../../components/ui/SyncHealthBadge';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
-import {
-  formatMinorToInputString,
-  formatRelativeTime,
-  parseAmountToMinor,
-} from '../../lib/money';
+import { formatRelativeTime } from '../../lib/money';
 import { Button } from '../../components/ui/Button';
-import { CurrencyInput, formatCurrencyInputDisplay } from '../../components/ui/CurrencyInput';
-import { TextInput } from '../../components/ui/TextInput';
-import { Select } from '../../components/ui/Select';
+import {
+  AccountHistoryModal,
+  DeleteAccountModal,
+  EditAccountModal,
+} from './AccountModals';
 import { LoanAmortizationModal } from './LoanAmortizationModal';
 import { PlaidConnectModal } from './PlaidConnectModal';
 import { WatchFolderInbox } from './WatchFolderInbox';
-
-const CURRENCIES = ['USD', 'CAD', 'EUR', 'GBP', 'INR', 'JPY', 'CHF', 'AUD'] as const;
 
 const INVESTMENT_INSTITUTION_IDS = new Set([
   'schwab',
@@ -70,14 +65,6 @@ export function AccountsPage({
   const queryClient = useQueryClient();
 
   const [editingAcct, setEditingAcct] = useState<AccountDTO | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editInstId, setEditInstId] = useState('chase');
-  const [editCustomInst, setEditCustomInst] = useState('');
-  const [editClass, setEditClass] = useState('depository');
-  const [editCurrency, setEditCurrency] = useState('USD');
-  const [editBalanceInput, setEditBalanceInput] = useState('');
-  const [editVisibility, setEditVisibility] = useState<'household' | 'private'>('household');
-  const [editOwnership, setEditOwnership] = useState<'individual' | 'shared'>('individual');
   const [editError, setEditError] = useState<string | null>(null);
 
   const [confirmDeleteAcct, setConfirmDeleteAcct] = useState<AccountDTO | null>(null);
@@ -88,8 +75,6 @@ export function AccountsPage({
   const [confirmPermanentDeleteConnId, setConfirmPermanentDeleteConnId] = useState<string | null>(null);
   const [historyAcct, setHistoryAcct] = useState<AccountDTO | null>(null);
   const [amortAcct, setAmortAcct] = useState<AccountDTO | null>(null);
-  const [snapDateInput, setSnapDateInput] = useState(() => new Date().toISOString().slice(0, 10));
-  const [snapBalInput, setSnapBalInput] = useState('');
   const [snapError, setSnapError] = useState<string | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
 
@@ -126,7 +111,6 @@ export function AccountsPage({
     mutationFn: ({ accountId, body }: { accountId: string; body: { snapshot_date: string; balance_minor: number } }) =>
       apiRequest(`/api/v1/accounts/${accountId}/snapshots`, { method: 'POST', body }),
     onSuccess: () => {
-      setSnapBalInput('');
       setSnapError(null);
       void queryClient.invalidateQueries({ queryKey: ['accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['account-snapshots'] });
@@ -221,54 +205,7 @@ export function AccountsPage({
 
   const openEditModal = (acct: AccountDTO) => {
     setEditingAcct(acct);
-    setEditName(acct.name);
-    setEditInstId(acct.institution_id ?? 'custom');
-    setEditCustomInst(acct.custom_institution_name ?? '');
-    setEditClass(acct.account_class);
-    setEditCurrency(acct.currency);
-    setEditBalanceInput(
-      formatCurrencyInputDisplay(
-        formatMinorToInputString(acct.current_balance_minor, acct.currency),
-        acct.currency,
-      ),
-    );
-    setEditVisibility(acct.visibility);
-    setEditOwnership(acct.ownership_scope);
     setEditError(null);
-  };
-
-  const handleSaveEdit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!editingAcct) return;
-    setEditError(null);
-
-    const raw = editBalanceInput.trim() === '' ? '0' : editBalanceInput;
-    const minor = parseAmountToMinor(raw, editCurrency);
-    if (minor === null) {
-      setEditError('Enter a valid numeric balance.');
-      return;
-    }
-    if (editInstId === 'custom' && !editCustomInst.trim()) {
-      setEditError('Enter the custom institution name.');
-      return;
-    }
-
-    patchAccount.mutate({
-      id: editingAcct.id,
-      body: {
-        name: editName.trim(),
-        institution_id: editInstId,
-        ...(editInstId === 'custom'
-          ? { custom_institution_name: editCustomInst.trim() }
-          : { custom_institution_name: null }),
-        account_class: editClass,
-        is_liability: editClass === 'credit' || editClass === 'loan',
-        currency: editCurrency,
-        current_balance_minor: minor,
-        visibility: editOwnership === 'shared' ? 'household' : editVisibility,
-        ownership_scope: editOwnership,
-      },
-    });
   };
 
   const allAccounts = accountsQuery.data?.accounts ?? [];
@@ -1075,364 +1012,37 @@ export function AccountsPage({
         </div>
       )}
 
-      {/* Edit Account Modal */}
       {editingAcct && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Edit Account"
-        >
-          <div
-            className="w-full max-w-lg rounded-[14px] border p-6 space-y-4"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              boxShadow: 'var(--shadow-popover)',
-            }}
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">Edit Account</h2>
-              <button
-                type="button"
-                onClick={() => setEditingAcct(null)}
-                aria-label="Close modal"
-                className="p-1 rounded-lg cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {editError && (
-              <div
-                role="alert"
-                className="rounded-lg px-3 py-2 text-xs font-medium"
-                style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
-              >
-                {editError}
-              </div>
-            )}
-
-            <form onSubmit={handleSaveEdit} className="space-y-3">
-              <TextInput
-                label="Account Name"
-                required
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-              />
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Select
-                  label="Institution"
-                  value={editInstId}
-                  onChange={(e) => setEditInstId(e.target.value)}
-                >
-                  <option value="chase">Chase</option>
-                  <option value="stanford_fcu">Stanford FCU</option>
-                  <option value="robinhood_banking">Robinhood Banking</option>
-                  <option value="robinhood_brokerage">Robinhood Brokerage</option>
-                  <option value="schwab">Charles Schwab</option>
-                  <option value="vanguard">Vanguard</option>
-                  <option value="my529">my529</option>
-                  <option value="healthequity">HealthEquity</option>
-                  <option value="custom">Other / Custom</option>
-                </Select>
-
-                <Select
-                  label="Account Class"
-                  value={editClass}
-                  onChange={(e) => setEditClass(e.target.value)}
-                >
-                  <option value="depository">Cash &amp; Banking</option>
-                  <option value="credit">Credit Card</option>
-                  <option value="investment">Taxable Brokerage</option>
-                  <option value="retirement">Retirement (IRA / 401k)</option>
-                  <option value="hsa">HSA</option>
-                  <option value="529">529 Education</option>
-                  <option value="crypto">Crypto</option>
-                  <option value="loan">Loan / Liability</option>
-                  <option value="real_asset">Real Asset</option>
-                </Select>
-              </div>
-
-              {editInstId === 'custom' && (
-                <TextInput
-                  label="Custom Institution Name"
-                  required
-                  value={editCustomInst}
-                  onChange={(e) => setEditCustomInst(e.target.value)}
-                />
-              )}
-
-              <div className="grid grid-cols-3 gap-3">
-                <Select
-                  label="Currency"
-                  value={editCurrency}
-                  onChange={(e) => setEditCurrency(e.target.value)}
-                >
-                  {CURRENCIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </Select>
-                <div className="col-span-2">
-                  <CurrencyInput
-                    label={`Current Balance (${editCurrency})`}
-                    currency={editCurrency}
-                    placeholder="0"
-                    value={editBalanceInput}
-                    onValueChange={setEditBalanceInput}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 pt-1">
-                <Select
-                  label="Ownership"
-                  value={editOwnership}
-                  onChange={(e) => setEditOwnership(e.target.value as 'individual' | 'shared')}
-                >
-                  <option value="individual">Individual</option>
-                  <option value="shared">Joint (Shared)</option>
-                </Select>
-                <Select
-                  label="Visibility"
-                  value={editOwnership === 'shared' ? 'household' : editVisibility}
-                  disabled={editOwnership === 'shared'}
-                  onChange={(e) => setEditVisibility(e.target.value as 'household' | 'private')}
-                >
-                  <option value="household">Household</option>
-                  <option value="private">Private</option>
-                </Select>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <Button variant="secondary" size="sm" onClick={() => setEditingAcct(null)}>
-                  Cancel
-                </Button>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  loading={patchAccount.isPending}
-                  data-testid="save-account-edit-btn"
-                >
-                  Save Changes
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <EditAccountModal
+          account={editingAcct}
+          isPending={patchAccount.isPending}
+          serverError={editError}
+          onClose={() => setEditingAcct(null)}
+          onSave={(body) => patchAccount.mutate({ id: editingAcct.id, body })}
+        />
       )}
 
-      {/* Delete Confirmation Modal */}
       {confirmDeleteAcct && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Confirm Delete Account"
-        >
-          <div
-            className="w-full max-w-sm rounded-[14px] border p-6 space-y-4"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              boxShadow: 'var(--shadow-popover)',
-            }}
-          >
-            <h2 className="text-base font-semibold">Delete Account?</h2>
-            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Permanently remove <strong>{confirmDeleteAcct.name}</strong> and its balance history
-              and transactions from your local vault?
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteAcct(null)}
-                className="rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                data-testid="confirm-delete-account-btn"
-                disabled={deleteAccount.isPending}
-                onClick={() => deleteAccount.mutate(confirmDeleteAcct.id)}
-                className="rounded-lg px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
-                style={{ backgroundColor: 'var(--status-error)' }}
-              >
-                {deleteAccount.isPending ? 'Deleting…' : 'Delete Account'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <DeleteAccountModal
+          account={confirmDeleteAcct}
+          isPending={deleteAccount.isPending}
+          onClose={() => setConfirmDeleteAcct(null)}
+          onConfirm={() => deleteAccount.mutate(confirmDeleteAcct.id)}
+        />
       )}
 
-      {/* Account Historical States Modal (v2.1.0) */}
       {historyAcct && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Account Historical States"
-          data-testid="account-history-modal"
-        >
-          <div
-            className="w-full max-w-lg max-h-[85vh] flex flex-col rounded-[14px] border overflow-hidden"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              boxShadow: 'var(--shadow-popover)',
-            }}
-          >
-            <div
-              className="px-5 py-3.5 border-b flex items-center justify-between gap-3"
-              style={{ borderColor: 'var(--border-subtle)' }}
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <History className="h-4 w-4 shrink-0" style={{ color: 'var(--brand-primary)' }} />
-                <div className="min-w-0">
-                  <h3 className="text-sm font-semibold truncate">{historyAcct.name} — Historical States</h3>
-                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    Chronological balance snapshots &amp; statements
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setHistoryAcct(null)}
-                aria-label="Close history modal"
-                className="p-1.5 rounded-lg cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {snapError && (
-                <div
-                  role="alert"
-                  className="rounded-lg px-3 py-2 text-xs font-medium"
-                  style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
-                >
-                  {snapError}
-                </div>
-              )}
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  setSnapError(null);
-                  const balMinor = parseAmountToMinor(snapBalInput.trim() || '0', historyAcct.currency);
-                  if (balMinor === null) {
-                    setSnapError('Enter a valid numeric balance.');
-                    return;
-                  }
-                  createAcctSnapshot.mutate({
-                    accountId: historyAcct.id,
-                    body: { snapshot_date: snapDateInput, balance_minor: balMinor },
-                  });
-                }}
-                className="rounded-xl border p-3 space-y-2.5"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
-              >
-                <div className="text-xs font-semibold">Add Historical Balance Point</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] font-medium mb-1" htmlFor="acct-snap-date">
-                      Date
-                    </label>
-                    <DatePicker
-                      id="acct-snap-date"
-                      value={snapDateInput}
-                      onChange={setSnapDateInput}
-                      ariaLabel="Snapshot Date"
-                      required
-                      className="w-full"
-                    />
-                  </div>
-                  <CurrencyInput
-                    compact
-                    label="Balance"
-                    currency={historyAcct.currency}
-                    placeholder="0"
-                    value={snapBalInput}
-                    onValueChange={setSnapBalInput}
-                  />
-                </div>
-                <div className="flex justify-end">
-                  <Button type="submit" variant="primary" size="sm" loading={createAcctSnapshot.isPending}>
-                    Save Historical State
-                  </Button>
-                </div>
-              </form>
-
-              {acctSnapshotsQuery.isLoading ? (
-                <div className="text-xs py-6 text-center" style={{ color: 'var(--text-muted)' }}>
-                  Loading account history…
-                </div>
-              ) : (acctSnapshotsQuery.data?.snapshots.length ?? 0) === 0 ? (
-                <div className="text-xs py-6 text-center" style={{ color: 'var(--text-muted)' }}>
-                  No historical snapshots recorded for this account yet.
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {(() => {
-                    const snaps = acctSnapshotsQuery.data?.snapshots ?? [];
-                    const first = snaps[0];
-                    const last = snaps[snaps.length - 1];
-                    const growthPct =
-                      first && last && snaps.length >= 2 && first.balance_minor !== 0
-                        ? ((last.balance_minor - first.balance_minor) / Math.abs(first.balance_minor)) * 100
-                        : null;
-                    return (
-                      <>
-                        {growthPct !== null && (
-                          <div className="text-xs flex items-center justify-between px-1">
-                            <span style={{ color: 'var(--text-secondary)' }}>
-                              Period Growth ({first!.snapshot_date} → {last!.snapshot_date})
-                            </span>
-                            <span
-                              className="font-semibold tabular-nums"
-                              style={{ color: growthPct >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)' }}
-                            >
-                              {growthPct >= 0 ? '+' : ''}
-                              {growthPct.toFixed(1)}%
-                            </span>
-                          </div>
-                        )}
-                        <div className="rounded-xl border divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                          {[...snaps].reverse().map((s) => (
-                            <div key={s.id} className="px-3 py-2 flex items-center justify-between text-xs">
-                              <div>
-                                <span className="font-medium tabular-nums">{s.snapshot_date}</span>
-                                <span className="ml-2 text-[10px] uppercase" style={{ color: 'var(--text-muted)' }}>
-                                  {s.source}
-                                </span>
-                              </div>
-                              <span className="font-semibold tabular-nums">
-                                <SensitiveValue
-                                  kind="money"
-                                  currency={historyAcct.currency}
-                                  amountMinor={s.balance_minor}
-                                />
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </>
-                    );
-                  })()}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <AccountHistoryModal
+          account={historyAcct}
+          snapshotsData={acctSnapshotsQuery.data}
+          isLoading={acctSnapshotsQuery.isLoading}
+          isPending={createAcctSnapshot.isPending}
+          serverError={snapError}
+          onClose={() => setHistoryAcct(null)}
+          onSubmitSnapshot={(body) =>
+            createAcctSnapshot.mutate({ accountId: historyAcct.id, body })
+          }
+        />
       )}
 
       {amortAcct && (

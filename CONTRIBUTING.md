@@ -7,9 +7,8 @@ Thank you for helping make **Fin - Personal Wealth** a rock-solid, privacy-prese
 ## Development Setup
 
 ### Prerequisites
-- **Python 3.12+** and [`uv`](https://docs.astral.sh/uv/)
+- **Python 3.12+** and [`uv`](https://docs.astral.sh/uv/) *(uses `sqlcipher3>=0.6.5` prebuilt binary wheels on macOS/Linux/Windows; system `sqlcipher`/`libsqlcipher-dev` is only needed when building from source on unsupported architectures)*
 - **Node.js 20+** (Node 22 recommended) and `pnpm` (`corepack enable`)
-- **SQLCipher** (`brew install sqlcipher` on macOS; `sudo apt-get install -y sqlcipher libsqlcipher-dev` on Debian/Ubuntu)
 - **Gitleaks** (`brew install gitleaks` on macOS) for secret scanning
 
 ### Quick Install & Local Dev Servers
@@ -33,7 +32,7 @@ Or build and run everything in a single command:
 
 ---
 
-## Modular Repository Architecture (`v3.7.0`)
+## Modular Repository Architecture (`v3.8.0`)
 
 Fin organizes core domain logic into focused packages behind backward-compatible facades so contributors can work in small, isolated modules without touching unrelated code:
 
@@ -46,15 +45,18 @@ Fin/
 │   │   └── versions/                     # Ordered schema revisions (starting from 0001_v350_baseline.py)
 │   └── app/
 │       ├── main.py                       # FastAPI app, Host/Origin middleware, CSP headers, static SPA serving
-│       ├── config.py                     # Runtime Settings (FIN_* env vars, loopback/remote guardrails)
-│       ├── db/                           # SQLCipher engine, SQLAlchemy models, migrate.py, scoped queries
+│       ├── config.py                     # Runtime Settings (FIN_* env vars, FIN_QUOTE_PROVIDER, loopback/remote guardrails)
+│       ├── data/tax_tables/              # Year-versioned IRS federal tax JSON tables (2025.json, 2026.json)
+│       ├── db/                           # SQLCipher engine, models/ package, migrate.py, legacy_backfills.py, scoped queries
 │       ├── routers/                      # Versioned /api/v1/* endpoints
 │       └── services/
 │           ├── analytics/                # Net worth, portfolio, quant/TLH, loan amortization & Cashflow Sankey (facade: portfolio_math.py)
 │           ├── cashflow/                 # recurring.py, flex_budget.py, insights.py (facade: cashflow_service.py)
 │           ├── ingestion/                # router.py, extractors.py, postprocess.py (facade: document_pipeline.py)
+│           ├── plaid/                    # accounts_and_txns.py, investments_and_liabilities.py (facade: plaid_service.py)
 │           ├── planning/                 # calendar.py, goals.py, estate_strategies.py (facade: planning_service.py)
-│           ├── tax_tables.py & tax_service.py   # 50 states + DC + Non-US, 5 filing statuses, tax packet parser
+│           ├── market_data.py            # Quote & history chain (yfinance w/ circuit breaker -> Stooq -> CoinGecko)
+│           ├── tax_tables.py & tax_service.py   # 50 states + DC + Non-US, 5 filing statuses, year-versioned JSON IRS tables
 │           ├── llm_provider.py           # Loopback-only Local LLM manager (Ollama / LM Studio / llama.cpp / MLX)
 │           ├── rag_search.py & rag_service.py   # Local BM25 search, document vault CRUD & previews
 │           ├── tx_classifier.py & transfer_matcher.py # Canonical transaction roles & double-entry transfer pairing
@@ -80,7 +82,7 @@ Fin/
 
 Fin encrypts its SQLite database with **SQLCipher AES-256**, so standard offline Alembic CLI commands cannot open `vault.sqlcipher` directly. Instead, migrations run programmatically inside `ensure_schema()` (`backend/app/db/migrate.py`) against the already-unlocked `VaultRuntime` connection using `render_as_batch=True`:
 
-1. Update the SQLAlchemy model in `backend/app/db/models.py`.
+1. Update the SQLAlchemy model in the appropriate module under `backend/app/db/models/` (`core.py`, `ledger.py`, `planning.py`, or `documents.py`) and ensure `models/__init__.py` exports any new model class.
 2. Add a new revision file under `backend/alembic/versions/` (e.g., `0002_<short_description>.py`) setting `down_revision` to the previous revision ID.
 3. Always use `with op.batch_alter_table("...") as batch_op:` for SQLite/SQLCipher column modifications so `render_as_batch=True` works cleanly.
 4. Keep `upgrade()` idempotent or guarded against existing columns where legacy vaults are auto-stamped.
@@ -96,7 +98,7 @@ Fin encrypts its SQLite database with **SQLCipher AES-256**, so standard offline
 New to the codebase? These self-contained areas are great starting points:
 
 - **Institution Statement Parsers (`parser` / `good first issue`):** Add CSV, OFX/QFX, XLSX, or PDF presets in `backend/app/services/statement_scanner.py` or `import_service.py` with 100% synthetic golden fixtures under `tests/parsers/`. Use our [Institution Parser Request](.github/ISSUE_TEMPLATE/institution_parser.yml) template to propose one.
-- **State & International Tax Refinements:** Refine state brackets, standard deductions, or HSA/529 conformity notes in `backend/app/services/tax_tables.py` with unit tests.
+- **Annual Tax Tables & State Refinements:** Add new federal IRS tax year JSON files under `backend/app/data/tax_tables/<year>.json` (following `2025.json` / `2026.json` with minor-unit integer thresholds and official IRS Rev. Proc. citations) or refine state brackets/deductions in `backend/app/services/tax_tables.py` with unit tests.
 - **Offline Merchant Badges:** Add curated offline merchant monogram/color rules to `frontend/src/components/ui/MerchantBadge.tsx` (zero external network calls).
 - **Mobile & PWA Polish:** Improve `360×800` / `390×844` responsive layouts, keyboard navigation, and dark-mode contrast across `frontend/src/features/`.
 - **Cross-Surface Accounting Invariants:** Add new invariant assertions under `tests/invariants/` verifying zero drift between Net Worth, Portfolio, Cashflow, and Ledger Network.
