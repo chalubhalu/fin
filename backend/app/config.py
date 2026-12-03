@@ -18,7 +18,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="FIN_", extra="ignore")
 
-    app_version: str = "3.3.1"
+    app_version: str = "3.4.0"
     deployment_mode: str = "local"  # local | remote
     remote_proxy: str = "none"  # none | tailscale_serve | cloudflare_access | render
     public_origin: str | None = None

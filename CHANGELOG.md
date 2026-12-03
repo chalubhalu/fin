@@ -2,6 +2,19 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.4.0] - 2026-12-02
+
+### Changed
+- **Structural Modularization Across Backend & Frontend Monoliths (`backend/app/services/analytics/`, `backend/app/services/`, `frontend/src/features/`):**
+  - Split `cashflow_sankey.py` (`2,382 -> 807` lines) into `cashflow_plan.py` (`458` lines), `cashflow_flows.py` (`945` lines), and `cashflow_audit.py` (`278` lines) behind 100% backward-compatible re-exports.
+  - Split `net_worth.py` (`2,239 -> 840` lines) into `net_worth_guards.py` (`495` lines), `net_worth_intraday.py` (`636` lines), and `net_worth_breakdown.py` (`388` lines) behind full compatibility facades.
+  - Split `plaid_service.py` (`1,837 -> 1,019` lines) into `plaid_config.py` (`873` lines) + sync facade cleanly preserving existing test hooks.
+  - Extracted `CrashAnomalyBanner.tsx`, `OverviewAccountsWidget.tsx`, `OverviewNetWorthDetails.tsx`, and `OverviewHistoryModals.tsx` from `OverviewPage.tsx` (`1,980 -> 1,312` lines).
+  - Extracted `CategorizationRulesModal.tsx` and `TransactionsBulkBar.tsx` from `TransactionsPage.tsx` (`1,824 -> 1,011` lines).
+- **Security, Remote Proxy, Schema Versioning & Repo Hygiene (`v3.3.2` review mitigations included in `v3.4.0`):**
+  - Throttled `AuthSession.last_active_at` DB commits (`>= min(60s, idle_timeout // 2)`), added `FIN_TRUSTED_PROXY_CIDRS` + Render VPC trusted-proxy handling, and wired RS256 JWKS verification in `backend/app/security/cf_access.py`.
+  - Expanded `ruff` CI rules (`E, F, W, B, UP, S`), switched `xlsx_parser.py` to `defusedxml.ElementTree`, synced `fin-mcp` version to `Settings().app_version`, updated `Makefile` for Linux portability, added idempotent `schema_migrations` tracking in `migrate.py`, and offloaded `fin-demo.mp4` (`14.7 MB`) from git tracking to Release assets.
+
 ## [3.3.1] - 2026-11-30
 
 ### Fixed

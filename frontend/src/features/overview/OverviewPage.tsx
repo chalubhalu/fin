@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertTriangle,
   ArrowDown,
   ArrowRight,
   ArrowUp,
   ArrowUpRight,
-  Bell,
   ChevronDown,
   Eye,
   EyeOff,
@@ -15,10 +13,8 @@ import {
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
-  Trash2,
   TrendingDown,
   TrendingUp,
-  X,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../../lib/api-client';
 import {
@@ -41,7 +37,6 @@ import {
   type DashboardWidgetId,
   useUiStore,
 } from '../../stores/ui-store';
-import { InstitutionBadge } from '../../components/ui/InstitutionBadge';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
 import {
   NetWorthChart,
@@ -53,13 +48,14 @@ import { FederalStateTaxCard } from '../../components/widgets/FederalStateTaxCar
 import { AdvisorSpotlightCard } from '../../components/widgets/AdvisorSpotlightCard';
 import { PendingActionsCard } from '../../components/widgets/PendingActionsCard';
 import { UpcomingEventsCard } from '../../components/widgets/UpcomingEventsCard';
-import { Button } from '../../components/ui/Button';
-import { CurrencyInput } from '../../components/ui/CurrencyInput';
-import { DatePicker, MonthPicker } from '../../components/ui/DatePicker';
+import { MonthPicker } from '../../components/ui/DatePicker';
 import { Select } from '../../components/ui/Select';
-import { TextInput } from '../../components/ui/TextInput';
 import { formatBpsPercent, parseAmountToMinor } from '../../lib/money';
 import type { NavRoute } from '../../components/layout/AppShell';
+import { CrashAnomalyBanner } from './CrashAnomalyBanner';
+import { OverviewAccountsWidget } from './OverviewAccountsWidget';
+import { HistoricalPointModal, WealthStartDateModal } from './OverviewHistoryModals';
+import { OverviewNetWorthDetails } from './OverviewNetWorthDetails';
 
 const RANGES = ['1D', '1W', '1M', '3M', '1Y', '5Y', 'ALL'] as const;
 
@@ -419,146 +415,12 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
   return (
     <div className="space-y-5">
       {/* Net Worth Stability Alarm Bell Banner (v2.22.1) */}
-      {crashAnomalies.length > 0 && (
-        <div
-          data-testid="crash-anomaly-banner"
-          role="alert"
-          className="rounded-[14px] border p-4 space-y-3 text-xs"
-          style={{
-            backgroundColor: 'var(--status-error-bg)',
-            borderColor: 'var(--status-error)',
-            color: 'var(--status-error)',
-          }}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 font-semibold">
-              <Bell className="h-4 w-4 shrink-0" />
-              <span>
-                Net Worth Stability Alarm Bell · Circuit Breaker Active ({crashAnomalies.length}{' '}
-                {crashAnomalies.length === 1 ? 'account' : 'accounts'})
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('accounts')}
-              className="font-semibold underline cursor-pointer shrink-0"
-            >
-              Review Accounts
-            </button>
-          </div>
-
-          <div className="space-y-2">
-            {crashAnomalies.map((a) => {
-              const priorMinor = a.previous_balance_minor ?? a.protected_balance_minor ?? null;
-              const reportedMinor = a.reported_balance_minor ?? a.current_balance_minor ?? null;
-              const pctBps = a.drop_pct_bps ?? a.drop_bps ?? null;
-              const reasonText = a.reason ?? a.message;
-              const isSpike = a.direction === 'liability_spike';
-              return (
-                <div
-                  key={a.account_id}
-                  data-testid={`crash-anomaly-item-${a.account_id}`}
-                  className="rounded-xl border p-3 flex flex-wrap items-center justify-between gap-3"
-                  style={{
-                    backgroundColor: 'var(--bg-surface)',
-                    borderColor: 'var(--border-subtle)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  <div className="space-y-1 min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--status-error)' }} />
-                      <span className="font-semibold text-xs">
-                        {a.account_name ?? a.name ?? a.account_id}
-                      </span>
-                      {a.drop_minor != null && (
-                        <span
-                          className="rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums"
-                          style={{
-                            backgroundColor: 'var(--status-error-bg)',
-                            color: 'var(--status-error)',
-                          }}
-                        >
-                          {isSpike ? '+' : '−'}
-                          <SensitiveValue
-                            kind="money"
-                            amountMinor={Math.abs(a.drop_minor)}
-                            showCents={false}
-                          />
-                          {pctBps != null ? ` (${formatBpsPercent(pctBps, true)})` : ''}
-                        </span>
-                      )}
-                    </div>
-                    {(priorMinor != null || reportedMinor != null) && (
-                      <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {priorMinor != null && (
-                          <>
-                            Prior verified:{' '}
-                            <strong style={{ color: 'var(--text-primary)' }}>
-                              <SensitiveValue kind="money" amountMinor={priorMinor} showCents={false} />
-                            </strong>
-                          </>
-                        )}
-                        {priorMinor != null && reportedMinor != null && ' → '}
-                        {reportedMinor != null && (
-                          <>
-                            Reported:{' '}
-                            <strong style={{ color: 'var(--status-error)' }}>
-                              <SensitiveValue kind="money" amountMinor={reportedMinor} showCents={false} />
-                            </strong>
-                          </>
-                        )}
-                      </div>
-                    )}
-                    {reasonText && (
-                      <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        {reasonText}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                    <button
-                      type="button"
-                      data-testid={`resolve-restore-${a.account_id}`}
-                      disabled={resolveAnomaly.isPending}
-                      onClick={() =>
-                        resolveAnomaly.mutate({
-                          accountId: a.account_id,
-                          action: 'restore_prior',
-                        })
-                      }
-                      className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-white cursor-pointer"
-                      style={{ backgroundColor: 'var(--brand-primary)' }}
-                    >
-                      Restore Prior Balance
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`resolve-accept-${a.account_id}`}
-                      disabled={resolveAnomaly.isPending}
-                      onClick={() =>
-                        resolveAnomaly.mutate({
-                          accountId: a.account_id,
-                          action: 'accept_reported',
-                        })
-                      }
-                      className="rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer"
-                      style={{
-                        borderColor: 'var(--border-subtle)',
-                        backgroundColor: 'var(--bg-surface-subtle)',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      Confirm Change Is Real
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      <CrashAnomalyBanner
+        anomalies={crashAnomalies}
+        isPending={resolveAnomaly.isPending}
+        onResolve={(accountId, action) => resolveAnomaly.mutate({ accountId, action })}
+        onNavigate={onNavigate}
+      />
 
       {/* Conditional Attention Strip */}
       {staleCount > 0 && (
@@ -1005,322 +867,32 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
               </div>
             </div>
 
-            {untrackedExpanded && untrackedAccounts.length > 0 && (
-              <div
-                data-testid="untracked-portfolios-list"
-                className="rounded-xl border px-3 py-2 text-xs space-y-1.5"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                }}
-              >
-                <div className="font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  Constant-Value / Unknown Portfolios (held at last verified balance)
-                </div>
-                <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                  {untrackedAccounts.map((acct) => (
-                    <div
-                      key={acct.account_id}
-                      className="py-1 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <span className="font-medium">
-                          {acct.account_name ?? acct.name ?? acct.account_id}
-                        </span>
-                        <span className="ml-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          {acct.pricing_note ?? acct.reason ?? 'Holdings unknown — assumed constant'}
-                        </span>
-                      </div>
-                      <span className="font-semibold tabular-nums shrink-0">
-                        <SensitiveValue
-                          kind="money"
-                          amountMinor={acct.value_minor ?? acct.current_balance_minor ?? 0}
-                          showCents={false}
-                        />
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {inspectedDate && (
-              <div
-                data-testid="nw-date-breakdown"
-                className="rounded-xl border p-3 space-y-2.5"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                }}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-3 text-xs">
-                    <span className="font-semibold">
-                      Net Worth Breakdown ·{' '}
-                      {inspectedDate.includes('T')
-                        ? formatNetWorthTooltipDate(inspectedDate)
-                        : inspectedDate}
-                    </span>
-                    {nwBreakdown.data && (
-                      <>
-                        <span style={{ color: 'var(--text-secondary)' }}>
-                          Net Worth:{' '}
-                          <span className="font-semibold tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                            <SensitiveValue kind="money" amountMinor={nwBreakdown.data.net_worth_minor} showCents={false} />
-                          </span>
-                        </span>
-                        <span style={{ color: 'var(--text-secondary)' }}>
-                          Δ vs Today:{' '}
-                          <span
-                            className="font-semibold tabular-nums"
-                            style={{
-                              color:
-                                nwBreakdown.data.delta_vs_today_minor >= 0
-                                  ? 'var(--fin-gain)'
-                                  : 'var(--fin-loss)',
-                            }}
-                          >
-                            {nwBreakdown.data.delta_vs_today_minor > 0 ? '+' : ''}
-                            <SensitiveValue
-                              kind="money"
-                              amountMinor={nwBreakdown.data.delta_vs_today_minor}
-                              showCents={false}
-                            />
-                          </span>
-                        </span>
-                      </>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setInspectedDate(null)}
-                    aria-label="Close net worth date breakdown"
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--bg-surface)',
-                      color: 'var(--text-secondary)',
-                    }}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    <span>Close</span>
-                  </button>
-                </div>
-
-                {nwBreakdown.data?.custom_snapshot && (
-                  <div
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
-                    style={{
-                      borderColor: 'var(--border-subtle)',
-                      backgroundColor: 'var(--bg-surface)',
-                    }}
-                  >
-                    <span>
-                      Custom snapshot override:{' '}
-                      <span className="font-semibold tabular-nums">
-                        <SensitiveValue
-                          kind="money"
-                          amountMinor={nwBreakdown.data.custom_snapshot.net_worth_minor}
-                          showCents={false}
-                        />
-                      </span>
-                      {nwBreakdown.data.custom_snapshot.note
-                        ? ` (${nwBreakdown.data.custom_snapshot.note})`
-                        : ''}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={deleteCustomSnapshot.isPending}
-                      onClick={() => deleteCustomSnapshot.mutate(nwBreakdown.data!.custom_snapshot!.id)}
-                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--status-stale-bg)',
-                        color: 'var(--status-stale)',
-                      }}
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      <span>Remove</span>
-                    </button>
-                  </div>
-                )}
-
-                {nwBreakdown.isLoading ? (
-                  <div className="text-xs py-2 text-center" style={{ color: 'var(--text-muted)' }}>
-                    Loading account breakdown…
-                  </div>
-                ) : nwBreakdown.isError ? (
-                  <div className="text-xs py-2 text-center" style={{ color: 'var(--fin-loss)' }}>
-                    Could not load breakdown for {inspectedDate}.
-                  </div>
-                ) : (nwBreakdown.data?.accounts.length ?? 0) === 0 ? (
-                  <div className="text-xs py-2 text-center" style={{ color: 'var(--text-muted)' }}>
-                    No account balances recorded for {inspectedDate}.
-                  </div>
-                ) : (
-                  <div
-                    className="overflow-x-auto rounded-lg border"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                  >
-                    <table className="w-full text-xs tabular-nums">
-                      <thead style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}>
-                        <tr>
-                          <th className="text-left px-2.5 py-1.5 font-medium">Account</th>
-                          <th className="text-right px-2.5 py-1.5 font-medium">On {inspectedDate}</th>
-                          <th className="text-right px-2.5 py-1.5 font-medium">Today</th>
-                          <th className="text-right px-2.5 py-1.5 font-medium">Δ vs Today</th>
-                          <th className="text-left px-2.5 py-1.5 font-medium">Source</th>
-                          <th className="text-right px-2.5 py-1.5 font-medium">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {nwBreakdown.data!.accounts.map((acc) => {
-                          const canRemove = Boolean(acc.snapshot_id || acc.statement_id);
-                          const isRemoving =
-                            deleteAccountSnapshot.isPending || deletePortfolioStatement.isPending;
-                          return (
-                            <tr
-                              key={acc.account_id}
-                              className="border-t"
-                              style={{ borderColor: 'var(--border-subtle)' }}
-                            >
-                              <td className="px-2.5 py-1.5 font-medium">
-                                {acc.account_name}
-                                {acc.is_liability ? ' (Liability)' : ''}
-                              </td>
-                              <td className="px-2.5 py-1.5 text-right">
-                                <SensitiveValue kind="money" amountMinor={acc.balance_minor} showCents={false} />
-                              </td>
-                              <td className="px-2.5 py-1.5 text-right" style={{ color: 'var(--text-secondary)' }}>
-                                <SensitiveValue kind="money" amountMinor={acc.today_balance_minor} showCents={false} />
-                              </td>
-                              <td
-                                className="px-2.5 py-1.5 text-right font-semibold"
-                                style={{
-                                  color:
-                                    acc.delta_vs_today_minor === 0
-                                      ? 'var(--text-secondary)'
-                                      : acc.delta_vs_today_minor > 0
-                                        ? 'var(--fin-gain)'
-                                        : 'var(--fin-loss)',
-                                }}
-                              >
-                                {acc.delta_vs_today_minor > 0 ? '+' : ''}
-                                <SensitiveValue kind="money" amountMinor={acc.delta_vs_today_minor} showCents={false} />
-                              </td>
-                              <td className="px-2.5 py-1.5">
-                                <span
-                                  className="inline-block rounded-full px-2 py-0.5 text-[10px] font-medium"
-                                  style={{
-                                    backgroundColor: 'var(--bg-surface-subtle)',
-                                    color: 'var(--text-secondary)',
-                                  }}
-                                >
-                                  {acc.source}
-                                </span>
-                              </td>
-                              <td className="px-2.5 py-1.5 text-right">
-                                {canRemove ? (
-                                  <button
-                                    type="button"
-                                    data-testid={`nw-breakdown-remove-${acc.account_id}`}
-                                    disabled={isRemoving}
-                                    onClick={() => {
-                                      if (acc.snapshot_id) {
-                                        deleteAccountSnapshot.mutate({
-                                          accountId: acc.account_id,
-                                          snapshotId: acc.snapshot_id,
-                                        });
-                                      } else if (acc.statement_id) {
-                                        deletePortfolioStatement.mutate(acc.statement_id);
-                                      }
-                                    }}
-                                    className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer"
-                                    style={{
-                                      backgroundColor: 'var(--status-stale-bg)',
-                                      color: 'var(--status-stale)',
-                                    }}
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                    <span>Remove</span>
-                                  </button>
-                                ) : (
-                                  <span style={{ color: 'var(--text-muted)' }}>—</span>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="text-xs flex items-center justify-between" style={{ color: 'var(--text-muted)' }}>
-              <span>{nwSummary.data?.account_count ?? 0} active accounts in {scope} view</span>
-              {staleCount > 0 && <span>Dashed segment includes {staleCount} stale account(s)</span>}
-            </div>
-
-            {(nwSeries.data?.yoy_growth?.length ?? 0) > 0 && (
-              <div
-                data-testid="yoy-wealth-growth"
-                className="pt-3 border-t space-y-2"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                  Year-over-Year Wealth Growth
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {nwSeries.data?.yoy_growth?.map((y) => (
-                    <div
-                      key={y.year}
-                      className="rounded-lg border px-2.5 py-1.5 text-xs"
-                      style={{
-                        borderColor: 'var(--border-subtle)',
-                        backgroundColor: 'var(--bg-surface-subtle)',
-                      }}
-                    >
-                      <span className="font-semibold">{y.year}:</span>{' '}
-                      <SensitiveValue kind="money" amountMinor={y.ending_net_worth_minor} showCents={false} />{' '}
-                      <span
-                        className="tabular-nums font-medium"
-                        style={{ color: y.yoy_change_minor >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)' }}
-                      >
-                        (<SensitiveValue kind="money" amountMinor={y.yoy_change_minor} signed showCents={false} />
-                        {y.yoy_change_bps != null ? ` · ${formatBpsPercent(y.yoy_change_bps, true)}` : ''})
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {(nwSeries.data?.custom_snapshots?.length ?? 0) > 0 && (
-              <div className="pt-2 flex flex-wrap gap-2 text-[11px]">
-                {nwSeries.data?.custom_snapshots?.map((cs) => (
-                  <span
-                    key={cs.id}
-                    className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5"
-                    style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
-                  >
-                    <span>
-                      {cs.snapshot_date}:{' '}
-                      <SensitiveValue kind="money" amountMinor={cs.net_worth_minor} showCents={false} />
-                      {cs.note ? ` (${cs.note})` : ''}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`Delete snapshot ${cs.snapshot_date}`}
-                      onClick={() => deleteHistSnapshot.mutate(cs.id)}
-                      className="cursor-pointer"
-                      style={{ color: 'var(--status-error)' }}
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
+            <OverviewNetWorthDetails
+              scope={scope}
+              accountCount={nwSummary.data?.account_count ?? 0}
+              staleCount={staleCount}
+              untrackedExpanded={untrackedExpanded}
+              untrackedAccounts={untrackedAccounts}
+              inspectedDate={inspectedDate}
+              onCloseInspectedDate={() => setInspectedDate(null)}
+              breakdownData={nwBreakdown.data}
+              breakdownLoading={nwBreakdown.isLoading}
+              breakdownError={nwBreakdown.isError}
+              onDeleteCustomSnapshot={(id) => deleteCustomSnapshot.mutate(id)}
+              deleteCustomSnapshotPending={deleteCustomSnapshot.isPending}
+              onDeleteAccountSnapshot={(accountId, snapshotId) =>
+                deleteAccountSnapshot.mutate({ accountId, snapshotId })
+              }
+              onDeletePortfolioStatement={(statementId) =>
+                deletePortfolioStatement.mutate(statementId)
+              }
+              removingBreakdownItem={
+                deleteAccountSnapshot.isPending || deletePortfolioStatement.isPending
+              }
+              yoyGrowth={nwSeries.data?.yoy_growth ?? []}
+              customSnapshots={nwSeries.data?.custom_snapshots ?? []}
+              onDeleteHistSnapshot={(id) => deleteHistSnapshot.mutate(id)}
+            />
               </section>
             );
           } else if (widgetId === 'portfolio_summary') {
@@ -1511,127 +1083,13 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
               </div>
             );
           } else if (widgetId === 'accounts_overview') {
-            const topAccounts = (accountsQuery.data?.accounts ?? []).slice(0, 4);
             content = (
-              <section
-                className="rounded-[14px] border p-5 space-y-4"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--border-subtle)',
-                  boxShadow: 'var(--shadow-card)',
-                }}
-              >
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-[15px] font-semibold">Accounts Overview</h2>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('accounts')}
-                      className="text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-                      style={{ color: 'var(--brand-primary)' }}
-                    >
-                      <span>All Accounts</span>
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  {topAccounts.length === 0 ? (
-                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      No linked accounts in {scope} scope yet.
-                    </p>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {topAccounts.map((acc) => (
-                        <div
-                          key={acc.id}
-                          className="rounded-lg border px-2.5 py-2 flex items-center justify-between gap-2 text-xs"
-                          style={{
-                            borderColor: 'var(--border-subtle)',
-                            backgroundColor: 'var(--bg-surface-subtle)',
-                          }}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <InstitutionBadge
-                              institutionId={acc.institution_id}
-                              accountName={acc.name}
-                              logoDataUrl={acc.logo_data_url}
-                              size="xs"
-                            />
-                            <span className="truncate font-medium">
-                              {acc.name}
-                              {acc.mask_last4 ? ` ••${acc.mask_last4}` : ''}
-                            </span>
-                          </div>
-                          <span
-                            className="font-semibold tabular-nums shrink-0"
-                            style={{
-                              color: acc.is_liability ? 'var(--fin-loss)' : 'var(--text-primary)',
-                            }}
-                          >
-                            <SensitiveValue
-                              kind="money"
-                              amountMinor={acc.is_liability ? -Math.abs(acc.attributed_balance_minor) : acc.attributed_balance_minor}
-                              showCents={false}
-                            />
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="border-t pt-3 space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                      Recent Transactions
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('transactions')}
-                      className="text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-                      style={{ color: 'var(--brand-primary)' }}
-                    >
-                      <span>Review All</span>
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-
-                  {(recentTxQuery.data?.items.length ?? 0) === 0 ? (
-                    <p className="text-xs py-2" style={{ color: 'var(--text-muted)' }}>
-                      No transactions yet. Drop a PDF or CSV statement to begin.
-                    </p>
-                  ) : (
-                    <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                      {recentTxQuery.data?.items.map((tx) => (
-                        <div key={tx.id} className="py-2 flex items-center justify-between gap-3 text-xs">
-                          <div className="min-w-0">
-                            <div className="font-medium truncate">
-                              {tx.merchant_normalized ?? tx.merchant_raw}
-                            </div>
-                            <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                              {tx.posted_date}
-                              {tx.account_name && (
-                                <>
-                                  {' · '}
-                                  {tx.account_name}
-                                  {tx.account_mask_last4 ? ` ••${tx.account_mask_last4}` : ''}
-                                </>
-                              )}
-                            </div>
-                          </div>
-                          <div
-                            className="font-medium shrink-0"
-                            style={{
-                              color: tx.amount_minor > 0 ? 'var(--fin-gain)' : 'var(--text-primary)',
-                            }}
-                          >
-                            <SensitiveValue kind="money" amountMinor={tx.amount_minor} signed />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </section>
+              <OverviewAccountsWidget
+                scope={scope}
+                accounts={accountsQuery.data?.accounts ?? []}
+                recentTransactions={recentTxQuery.data?.items ?? []}
+                onNavigate={onNavigate}
+              />
             );
           }
 
@@ -1822,159 +1280,33 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
         </div>
       )}
 
-      {/* Historical Snapshot Modal */}
-      {histModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Log Historical Net Worth Point"
-        >
-          <div
-            className="w-full max-w-md rounded-[14px] border p-5 space-y-4"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              boxShadow: 'var(--shadow-popover)',
-            }}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold">Log Historical Wealth Point</h3>
-              <button
-                type="button"
-                onClick={() => setHistModalOpen(false)}
-                aria-label="Close modal"
-                className="p-1 cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            {histError && (
-              <div
-                role="alert"
-                className="rounded-lg px-3 py-2 text-xs font-medium"
-                style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
-              >
-                {histError}
-              </div>
-            )}
-            <form onSubmit={handleCreateHist} className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium mb-1">Snapshot Date</label>
-                <DatePicker
-                  value={histDate}
-                  onChange={setHistDate}
-                  ariaLabel="Snapshot Date"
-                  required
-                  className="w-full"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <CurrencyInput
-                  label="Total Assets"
-                  placeholder="0"
-                  value={histAssets}
-                  onValueChange={setHistAssets}
-                />
-                <CurrencyInput
-                  label="Total Liabilities"
-                  placeholder="0"
-                  value={histLiabilities}
-                  onValueChange={setHistLiabilities}
-                />
-              </div>
-              <TextInput
-                label="Note (optional)"
-                placeholder="e.g. Year-end 2024"
-                value={histNote}
-                onChange={(e) => setHistNote(e.target.value)}
-              />
-              <div className="flex justify-end gap-2 pt-2">
-                <Button type="button" variant="secondary" size="sm" onClick={() => setHistModalOpen(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" variant="primary" size="sm" loading={createHistSnapshot.isPending}>
-                  Save Point
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <HistoricalPointModal
+        open={histModalOpen}
+        onClose={() => setHistModalOpen(false)}
+        histDate={histDate}
+        onHistDateChange={setHistDate}
+        histAssets={histAssets}
+        onHistAssetsChange={setHistAssets}
+        histLiabilities={histLiabilities}
+        onHistLiabilitiesChange={setHistLiabilities}
+        histNote={histNote}
+        onHistNoteChange={setHistNote}
+        histError={histError}
+        pending={createHistSnapshot.isPending}
+        onSubmit={handleCreateHist}
+      />
 
-      {/* Wealth Creation Start Date Modal (v2.1.0) */}
-      {startDateModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Wealth Creation Start Date"
-        >
-          <div
-            className="w-full max-w-md rounded-[14px] border p-5 space-y-4"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              boxShadow: 'var(--shadow-popover)',
-            }}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold">Wealth Creation Start Date</h3>
-              <button
-                type="button"
-                onClick={() => setStartDateModalOpen(false)}
-                aria-label="Close start date modal"
-                className="p-1 rounded cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Normalize your historical Net Worth curve from when you began building wealth, eliminating artificial $0 cliffs for newly linked accounts.
-            </p>
-            {startDateError && (
-              <div
-                role="alert"
-                className="rounded-lg px-3 py-2 text-xs font-medium"
-                style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
-              >
-                {startDateError}
-              </div>
-            )}
-            <form onSubmit={handleSaveWealthSettings} className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium mb-1" htmlFor="wealth-start-date-input">
-                  Start Date
-                </label>
-                <DatePicker
-                  id="wealth-start-date-input"
-                  value={wealthStartDateInput}
-                  onChange={setWealthStartDateInput}
-                  ariaLabel="Start Date"
-                  allowClear
-                  className="w-full"
-                />
-              </div>
-              <CurrencyInput
-                label="Starting Net Worth"
-                placeholder="0"
-                value={startingNwInput}
-                onValueChange={setStartingNwInput}
-              />
-              <div className="flex justify-end gap-2 pt-2">
-                <Button type="button" variant="secondary" size="sm" onClick={() => setStartDateModalOpen(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" variant="primary" size="sm" loading={saveWealthSettings.isPending}>
-                  Save Start Date
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <WealthStartDateModal
+        open={startDateModalOpen}
+        onClose={() => setStartDateModalOpen(false)}
+        wealthStartDateInput={wealthStartDateInput}
+        onWealthStartDateChange={setWealthStartDateInput}
+        startingNwInput={startingNwInput}
+        onStartingNwChange={setStartingNwInput}
+        startDateError={startDateError}
+        pending={saveWealthSettings.isPending}
+        onSubmit={handleSaveWealthSettings}
+      />
     </div>
   );
 }
