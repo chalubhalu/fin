@@ -11,8 +11,11 @@ import logging
 import re
 from datetime import date, datetime, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
+from pathlib import Path
 from uuid import uuid4
 
+from alembic import command as alembic_command
+from alembic.config import Config as AlembicConfig
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.schema import CreateColumn
@@ -190,7 +193,39 @@ def ensure_schema(engine: Engine) -> list[str]:
                 ),
                 {"ver": mig_ver, "ts": now_mig_iso},
             )
+        _run_alembic_migrations(conn, changes)
     return changes
+
+
+def _run_alembic_migrations(conn, changes: list[str]) -> None:  # type: ignore[no-untyped-def]
+    """Auto-stamp legacy vaults on v3.5.0 baseline and run Alembic upgrade('head') over unlocked SQLCipher conn."""
+    backend_dir = Path(__file__).resolve().parents[2]
+    alembic_ini = backend_dir / "alembic.ini"
+    alembic_dir = backend_dir / "alembic"
+    if not alembic_ini.exists() or not alembic_dir.exists():
+        return
+
+    cfg = AlembicConfig(str(alembic_ini))
+    cfg.set_main_option("script_location", str(alembic_dir))
+    cfg.attributes["connection"] = conn
+
+    has_alembic_tbl = (
+        conn.execute(
+            text("SELECT name FROM sqlite_master WHERE type='table' AND name='alembic_version'")
+        ).scalar_one_or_none()
+        is not None
+    )
+    alembic_rows = (
+        conn.execute(text("SELECT COUNT(*) FROM alembic_version")).scalar_one()
+        if has_alembic_tbl
+        else 0
+    )
+    legacy_count = conn.execute(text("SELECT COUNT(*) FROM schema_migrations")).scalar_one()
+    if alembic_rows == 0 and legacy_count > 0:
+        alembic_command.stamp(cfg, "0001_v350_baseline")
+        changes.append("alembic.stamp:0001_v350_baseline")
+
+    alembic_command.upgrade(cfg, "head")
 
 
 def unexclude_explicit_rent_and_housing_txns(conn) -> int:  # type: ignore[no-untyped-def]
