@@ -1,0 +1,53 @@
+name: Institution Parser Request
+description: Request or contribute a CSV, OFX/QFX, XLSX, or PDF statement parser for a bank or brokerage
+title: "[Parser]: "
+labels: ["parser", "good first issue"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Want Fin to cleanly parse statements or exports from a specific bank, credit union, brokerage, 401(k), HSA, or 529 provider?
+        **CRITICAL (`SEC-01`):** **Never** upload or paste a real bank/brokerage file! Replace all names, dates, account numbers, and dollar amounts with 100% synthetic values.
+  - type: input
+    id: institution
+    attributes:
+      label: Institution Name & Account Type
+      placeholder: "e.g., Fidelity Brokerage (CSV) or Ally Bank Checking (OFX)"
+    validations:
+      required: true
+  - type: dropdown
+    id: file_format
+    attributes:
+      label: Export Format
+      options:
+        - CSV
+        - XLSX / Excel
+        - OFX / QFX
+        - PDF Statement
+        - Paystub / Tax PDF
+    validations:
+      required: true
+  - type: textarea
+    id: synthetic_sample
+    attributes:
+      label: 100% Synthetic Sample Header & 2–3 Fake Rows
+      description: Show the exact column names, date format, and sign convention (e.g., positive vs. negative outflows) using completely fake values.
+      placeholder: |
+        Date,Description,Category,Amount
+        2026-11-01,SYNTHETIC GROCERY MART,Groceries,-84.50
+        2026-11-05,SYNTHETIC PAYROLL DEPOSIT,Income,3200.00
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: quirks
+    attributes:
+      label: Formatting Quirks (Optional)
+      description: Mention any banner rows, split Debit/Credit columns, UTF-8 BOM, reversed credit-card signs, or multi-currency columns.
+  - type: checkboxes
+    id: synthetic_confirm
+    attributes:
+      label: Synthetic-Only Confirmation (`SEC-01`)
+      options:
+        - label: I confirm the sample above is 100% synthetic and contains zero real personal data or account numbers.
+          required: true

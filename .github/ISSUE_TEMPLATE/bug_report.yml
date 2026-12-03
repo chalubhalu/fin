@@ -1,0 +1,66 @@
+name: Bug Report
+description: Report a bug, accounting mismatch, or unexpected behavior in Fin
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug!
+        **Privacy Reminder (`SEC-01`):** Please **never** attach real bank/brokerage statements, real account numbers, tax returns, or personal financial figures. Redact sensitive details or reproduce using synthetic values.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+      placeholder: Describe what you expected to see vs. what actually happened...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Exact steps using synthetic data or the Interactive Demo.
+      placeholder: |
+        1. Open Fin (or Live Demo) and navigate to '...'
+        2. Click '...'
+        3. Observe error or unexpected number
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - Overview / Net Worth
+        - Portfolio / Quant / Wash-Sale
+        - Cashflow / Sankey / Ledger Network
+        - Transactions / Rules / Splits
+        - Multi-State Tax / Paystubs / 1040 Parser
+        - Document Vault / Local AI (Ollama / LM Studio / MLX)
+        - PWA / Mobile UI / Settings
+        - Plaid / Statement Importer / Backups
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Fin Version & Deployment Mode
+      description: Check `/api/v1/health` or Settings (e.g., `v3.7.0`, local macOS `./start.sh`, Docker, Render, or GitHub Pages Demo).
+      placeholder: "v3.7.0 · macOS local (./start.sh)"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted Console / Server Logs (Optional)
+      description: Paste any sanitized stack trace or Finance Audit check failure (zero PII or passphrases).
+      render: text
+  - type: checkboxes
+    id: privacy_confirm
+    attributes:
+      label: Privacy Check (`SEC-01`)
+      options:
+        - label: I confirm this report contains zero real PII, account numbers, API keys, or real financial statements.
+          required: true

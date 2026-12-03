@@ -1,0 +1,46 @@
+name: Feature Request
+description: Suggest a new capability, workflow improvement, or tax/analytics enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We love thoughtful ideas that keep Fin **local-first, privacy-preserving, and mathematically verifiable**.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What workflow or financial question are you trying to solve?
+      placeholder: "As a user / couple tracking..., I want to..."
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this working in the UI, API, or CLI.
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Area
+      options:
+        - Household & Couples UX
+        - Multi-State / International Tax
+        - Portfolio, Quant & Forecasting
+        - Cashflow, Budgeting & Rules
+        - Document Vault & Local AI
+        - PWA, Mobile & Multi-Device Sync
+        - Developer Experience & Docs
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy_alignment
+    attributes:
+      label: Local-First Alignment
+      options:
+        - label: This feature can work without mandatory cloud telemetry or third-party data storage.
+        - label: I would be interested in helping contribute a PR for this feature.
