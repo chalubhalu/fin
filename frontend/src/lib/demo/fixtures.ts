@@ -63,17 +63,17 @@ export const INITIAL_HOUSEHOLD: AuthMeResponse['household'] = {
 
 
 export const INITIAL_LLM_SETTINGS = {
-  provider: 'disabled',
+  provider: 'ollama',
   base_url: 'http://127.0.0.1:11434',
-  model: 'gemma3:4b',
-  default_model: 'gemma3:4b',
+  model: 'gemma4:e4b',
+  default_model: 'gemma4:e4b',
   timeout_seconds: 15,
   source: 'demo',
   recommended_models: [
-    { id: 'gemma3:4b', label: 'Gemma 3 4B (Recommended Default — Fast, ~3.3 GB RAM)' },
-    { id: 'gemma3:12b', label: 'Gemma 3 12B (High Accuracy — ~8.1 GB RAM)' },
+    { id: 'gemma4:e4b', label: 'Gemma 4 E4B (Recommended Default — Google On-Device, 128K Context)' },
+    { id: 'gemma4:e2b', label: 'Gemma 4 E2B (Ultra-Light On-Device — ~4.3 GB RAM)' },
+    { id: 'gemma3:4b', label: 'Gemma 3 4B (Compact Legacy — ~3.3 GB RAM)' },
     { id: 'qwen2.5:7b', label: 'Qwen 2.5 7B (Structured Math & Finance)' },
-    { id: 'llama3.2:3b', label: 'Llama 3.2 3B (Ultra-Light CPU Friendly)' },
   ],
 };
 

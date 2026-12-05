@@ -9,6 +9,7 @@ import {
 } from '../NetWorthChart';
 import { OverviewPage } from '../../../features/overview/OverviewPage';
 import { useUiStore } from '../../../stores/ui-store';
+import { buildSankeyGraph, computeSankeyLabelLayouts, type SankeyLinkDatum, type SankeyNodeDatum } from '../sankey/sankeyHelpers';
 
 describe('v2.26.0 NetWorthChart Dynamic Y-Axis, Intraday Ticks & Overview 1D Badge', () => {
   let origRO: typeof globalThis.ResizeObserver;
@@ -376,5 +377,107 @@ describe('v2.26.0 NetWorthChart Dynamic Y-Axis, Intraday Ticks & Overview 1D Bad
     } finally {
       qc.clear();
     }
+  });
+
+  it('keeps NetWorthChart line solid and continuous when stale accounts exist and displays stale pill', async () => {
+    const { container } = render(
+      <NetWorthChart
+        range="1M"
+        points={[
+          {
+            date: '2026-11-01',
+            net_worth_minor: 240_000_00,
+            assets_minor: 290_000_00,
+            liabilities_minor: 50_000_00,
+            has_stale_accounts: true,
+          },
+          {
+            date: '2026-11-15',
+            net_worth_minor: 245_000_00,
+            assets_minor: 295_000_00,
+            liabilities_minor: 50_000_00,
+            has_stale_accounts: true,
+          },
+          {
+            date: '2026-12-01',
+            net_worth_minor: 250_000_00,
+            assets_minor: 300_000_00,
+            liabilities_minor: 50_000_00,
+            has_stale_accounts: true,
+          },
+        ]}
+        showAssetsDebt={false}
+      />,
+    );
+
+    expect(await screen.findByTestId('networth-stale-pill')).toHaveTextContent(
+      'Some accounts pending refresh',
+    );
+    const areaCurve = container.querySelector('.recharts-area-curve');
+    if (areaCurve) {
+      expect(areaCurve.getAttribute('stroke-dasharray')).toBeNull();
+    }
+  });
+
+  it('prevents vertical label overlaps and truncates long names on dense multi-level Sankey drill-downs', () => {
+    const rawNodes: SankeyNodeDatum[] = [
+      {
+        id: 'gross',
+        name: 'Household Gross Pay & Vesting',
+        level: 0,
+        color: '#10B981',
+        isDrillable: true,
+        pctOfIncomeBps: 10000,
+      },
+      {
+        id: 'spend',
+        name: 'Monthly Living Expenses Pool',
+        level: 1,
+        color: '#F59E0B',
+        isDrillable: true,
+        pctOfIncomeBps: 10000,
+      },
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        id: `leaf-${idx}`,
+        name: `Very Long Category Label Number ${idx + 1} With Extra Subcategory Detail`,
+        level: 2,
+        color: '#EA580C',
+        isDrillable: false,
+        pctOfIncomeBps: 800,
+      })),
+    ];
+    const rawLinks: SankeyLinkDatum[] = [
+      { source: 0, target: 1, value: 1200000 },
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        source: 1,
+        target: idx + 2,
+        value: (12 - idx) * 15000,
+      })),
+    ];
+
+    const graph = buildSankeyGraph(rawNodes, rawLinks, 720);
+    const layouts = computeSankeyLabelLayouts(graph.nodes, graph.chartWidth, graph.svgHeight);
+    expect(layouts.size).toBe(rawNodes.length);
+
+    const visibleIntervals: Array<[number, number]> = [];
+    let truncatedCount = 0;
+    for (let idx = 0; idx < 12; idx += 1) {
+      const layout = layouts.get(`leaf-${idx}`);
+      expect(layout).toBeDefined();
+      if (layout && !layout.hidden) {
+        const halfH = (layout.compact ? 18 : 30) / 2;
+        const top = layout.y - halfH;
+        const bottom = layout.y + halfH;
+        for (const [pTop, pBot] of visibleIntervals) {
+          expect(top < pBot && bottom > pTop).toBe(false);
+        }
+        visibleIntervals.push([top, bottom]);
+      }
+      if (layout?.displayName.endsWith('…')) {
+        truncatedCount += 1;
+      }
+    }
+    expect(visibleIntervals.length).toBeGreaterThan(0);
+    expect(truncatedCount).toBe(12);
   });
 });

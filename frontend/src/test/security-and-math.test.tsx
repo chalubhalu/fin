@@ -1586,7 +1586,7 @@ describe('v1.8.0 Alphanso-Style CashflowSankey & data_source', () => {
     };
     const { container } = render(<CashflowSankey summary={summary} />);
     const svg = container.querySelector('[role="img"] svg');
-    expect(svg).toHaveAttribute('viewBox', '0 0 820 380');
+    expect(svg).toHaveAttribute('viewBox', '0 0 860 400');
     expect(container).toHaveTextContent('W-2 Salary');
     expect(container).toHaveTextContent('$15,000');
     expect(container).toHaveTextContent('Savings');
@@ -3707,15 +3707,15 @@ describe('v2.8.0 Zero-Flicker Zoomable CashflowSankey', () => {
 
     // Canvas zoom controls (+ / - / 100%)
     const svg = container.querySelector('[role="img"] svg')!;
-    expect(svg).toHaveAttribute('viewBox', '0 0 820 380');
+    expect(svg).toHaveAttribute('viewBox', '0 0 860 400');
     fireEvent.click(screen.getByTestId('sankey-canvas-zoom-in'));
     expect(screen.getByTestId('sankey-canvas-zoom-reset')).toHaveTextContent('125%');
-    expect(svg.getAttribute('viewBox')).not.toBe('0 0 820 380');
+    expect(svg.getAttribute('viewBox')).not.toBe('0 0 860 400');
     fireEvent.click(screen.getByTestId('sankey-canvas-zoom-out'));
     expect(screen.getByTestId('sankey-canvas-zoom-reset')).toHaveTextContent('100%');
     fireEvent.click(screen.getByTestId('sankey-canvas-zoom-in'));
     fireEvent.click(screen.getByTestId('sankey-canvas-zoom-reset'));
-    expect(svg).toHaveAttribute('viewBox', '0 0 820 380');
+    expect(svg).toHaveAttribute('viewBox', '0 0 860 400');
 
     // Component subgraph zoom via double-click on Investments & Savings
     fireEvent.doubleClick(screen.getByTestId('sankey-node-b-inv'));

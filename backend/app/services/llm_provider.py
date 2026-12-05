@@ -1,4 +1,4 @@
-"""Extensible loopback-only Local LLM provider manager (Ollama & OpenAI-compatible, Gemma 3 default)."""
+"""Extensible loopback-only Local LLM provider manager (Ollama & OpenAI-compatible, Gemma 4 E4B default)."""
 
 from __future__ import annotations
 
@@ -18,12 +18,12 @@ import httpx
 from app.errors import ApiError
 from app.services.egress_monitor import egress_monitor
 
-DEFAULT_LLM_MODEL = "gemma3:4b"
+DEFAULT_LLM_MODEL = "gemma4:e4b"
 RECOMMENDED_LOCAL_MODELS: tuple[dict[str, str], ...] = (
-    {"id": "gemma3:4b", "label": "Gemma 3 4B (Recommended Default — Fast, ~3.3 GB RAM)"},
-    {"id": "gemma3:12b", "label": "Gemma 3 12B (High Accuracy — ~8.1 GB RAM)"},
+    {"id": "gemma4:e4b", "label": "Gemma 4 E4B (Recommended Default — Google On-Device, 128K Context)"},
+    {"id": "gemma4:e2b", "label": "Gemma 4 E2B (Ultra-Light On-Device — ~4.3 GB RAM)"},
+    {"id": "gemma3:4b", "label": "Gemma 3 4B (Compact Legacy — ~3.3 GB RAM)"},
     {"id": "qwen2.5:7b", "label": "Qwen 2.5 7B (Structured Math & Finance)"},
-    {"id": "llama3.2:3b", "label": "Llama 3.2 3B (Ultra-Light CPU Friendly)"},
 )
 VALID_LLM_PROVIDERS: tuple[str, ...] = ("disabled", "ollama", "openai_compat")
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
@@ -72,7 +72,7 @@ def validate_loopback_base_url(raw_url: str, *, provider: str) -> str:
 
 @dataclass
 class LlmSettings:
-    provider: str = "disabled"  # disabled | ollama | openai_compat
+    provider: str = "ollama"  # ollama | openai_compat | disabled
     base_url: str = DEFAULT_OLLAMA_BASE_URL
     model: str = DEFAULT_LLM_MODEL
     timeout_seconds: float = 15.0
@@ -236,7 +236,10 @@ class LocalLlmManager:
             }
 
         try:
-            with httpx.Client(timeout=3.0, follow_redirects=False) as client:
+            with httpx.Client(
+                timeout=httpx.Timeout(connect=1.5, read=3.0, write=3.0, pool=1.5),
+                follow_redirects=False,
+            ) as client:
                 resp = client.get(probe_url)
             egress_monitor.record_allowed(
                 probe_url,
@@ -456,7 +459,10 @@ class LocalLlmManager:
             return None
 
         try:
-            with httpx.Client(timeout=eff.timeout_seconds, follow_redirects=False) as client:
+            with httpx.Client(
+                timeout=httpx.Timeout(connect=1.5, read=eff.timeout_seconds, write=5.0, pool=1.5),
+                follow_redirects=False,
+            ) as client:
                 resp = client.post(endpoint, json=body)
             egress_monitor.record_allowed(
                 endpoint,

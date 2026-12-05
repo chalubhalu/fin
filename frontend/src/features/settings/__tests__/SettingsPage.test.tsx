@@ -405,8 +405,8 @@ describe('v2.24.0 SettingsPage First-Principles Finance System Audit', () => {
             reachable: true,
             provider: 'ollama',
             base_url: 'http://127.0.0.1:11434',
-            model: 'gemma3:4b',
-            installed_models: ['gemma3:4b', 'qwen2.5:7b'],
+            model: 'gemma4:e4b',
+            installed_models: ['gemma4:e4b', 'qwen2.5:7b'],
             error: null,
             install_hint: null,
           }),
@@ -422,10 +422,10 @@ describe('v2.24.0 SettingsPage First-Principles Finance System Audit', () => {
               provider: parsed.provider,
               base_url: parsed.base_url,
               model: parsed.model,
-              default_model: 'gemma3:4b',
+              default_model: 'gemma4:e4b',
               timeout_seconds: 15,
               source: 'vault',
-              recommended_models: [{ id: 'gemma3:4b', label: 'Gemma 3 4B' }],
+              recommended_models: [{ id: 'gemma4:e4b', label: 'Gemma 4 E4B' }],
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
@@ -434,11 +434,11 @@ describe('v2.24.0 SettingsPage First-Principles Finance System Audit', () => {
           JSON.stringify({
             provider: 'disabled',
             base_url: 'http://127.0.0.1:11434',
-            model: 'gemma3:4b',
-            default_model: 'gemma3:4b',
+            model: 'gemma4:e4b',
+            default_model: 'gemma4:e4b',
             timeout_seconds: 15,
             source: 'default',
-            recommended_models: [{ id: 'gemma3:4b', label: 'Gemma 3 4B' }],
+            recommended_models: [{ id: 'gemma4:e4b', label: 'Gemma 4 E4B' }],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -468,7 +468,9 @@ describe('v2.24.0 SettingsPage First-Principles Finance System Audit', () => {
 
       const card = await screen.findByTestId('local-llm-settings-card');
       expect(card).toHaveTextContent('Off (Exact Search Only)');
-      expect(screen.queryByTestId('llm-model-select')).toBeNull();
+      await waitFor(() => {
+        expect(screen.queryByTestId('llm-model-select')).toBeNull();
+      });
       expect(screen.queryByTestId('llm-advanced-settings')).toBeNull();
 
       // Switch On (Local AI Assistant)
@@ -489,7 +491,7 @@ describe('v2.24.0 SettingsPage First-Principles Finance System Audit', () => {
       fireEvent.click(screen.getByTestId('save-llm-btn'));
       await waitFor(() => {
         expect(putPayloads).toEqual([
-          { provider: 'ollama', base_url: 'http://127.0.0.1:11434', model: 'gemma3:4b' },
+          { provider: 'ollama', base_url: 'http://127.0.0.1:11434', model: 'gemma4:e4b' },
         ]);
       });
     } finally {

@@ -23,6 +23,7 @@ done
 
 FORCE_BUILD=0
 NO_BROWSER=0
+NO_AI=0
 CHECK_ONLY=0
 CLI_HOST=""
 CLI_PORT=""
@@ -34,6 +35,7 @@ Usage: ./start.sh [options]
 Options:
   --build        Force backend dependency sync and frontend production rebuild
   --no-browser   Do not automatically open the browser when ready
+  --no-ai        Skip automatic local Ollama / Gemma 4 E4B setup
   --host HOST    Override FIN_HOST (default: 127.0.0.1)
   --port PORT    Override FIN_PORT (default: 8420)
   --check        Verify prerequisites and environment without starting the server
@@ -49,6 +51,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --no-browser)
       NO_BROWSER=1
+      shift
+      ;;
+    --no-ai)
+      NO_AI=1
       shift
       ;;
     --host)
@@ -148,6 +154,7 @@ fi
 export FIN_HOST="${FIN_HOST:-127.0.0.1}"
 export FIN_PORT="${FIN_PORT:-8420}"
 export FIN_DEPLOYMENT_MODE="${FIN_DEPLOYMENT_MODE:-local}"
+export FIN_SKIP_LOCAL_AI="${FIN_SKIP_LOCAL_AI:-0}"
 
 DISPLAY_HOST="$FIN_HOST"
 if [ "$DISPLAY_HOST" = "0.0.0.0" ] || [ "$DISPLAY_HOST" = "::" ]; then
@@ -198,6 +205,52 @@ if [ "$FORCE_BUILD" -eq 1 ] || [ ! -f "$ROOT_DIR/frontend/dist/index.html" ]; th
     (cd "$ROOT_DIR/frontend" && $PKG_MGR build)
   fi
 fi
+
+# --- 3b. Zero-setup local AI runtime (Ollama + Google Gemma 4 E4B) ---
+ensure_local_gemma4() {
+  if [ "$NO_AI" -eq 1 ] || [ "$FIN_SKIP_LOCAL_AI" = "1" ]; then
+    log "Skipping local Gemma 4 E4B check (--no-ai / FIN_SKIP_LOCAL_AI=1)."
+    return 0
+  fi
+
+  if ! command -v ollama >/dev/null 2>&1; then
+    if [ "$(uname -s)" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
+      log "Installing Ollama via Homebrew for zero-setup Local AI (Gemma 4 E4B)..."
+      brew install ollama >/dev/null 2>&1 || log "Note: Homebrew Ollama install skipped; Fin will use offline BM25 search."
+    fi
+  fi
+
+  if ! command -v ollama >/dev/null 2>&1; then
+    log "Ollama not found; Fin will use instant offline BM25 search until installed."
+    return 0
+  fi
+
+  local ollama_ready=0
+  if command -v curl >/dev/null 2>&1 && curl -sf "http://127.0.0.1:11434/api/tags" >/dev/null 2>&1; then
+    ollama_ready=1
+  else
+    log "Starting local Ollama server on 127.0.0.1:11434..."
+    nohup ollama serve >/dev/null 2>&1 &
+    for _ in $(seq 1 15); do
+      if command -v curl >/dev/null 2>&1 && curl -sf "http://127.0.0.1:11434/api/tags" >/dev/null 2>&1; then
+        ollama_ready=1
+        break
+      fi
+      sleep 0.4
+    done
+  fi
+
+  if [ "$ollama_ready" -eq 1 ]; then
+    if ! ollama list 2>/dev/null | grep -qE '^gemma4:e4b([[:space:]]|$)'; then
+      log "Downloading Google Gemma 4 E4B (gemma4:e4b) in background for local document Q&A..."
+      nohup ollama pull gemma4:e4b >/dev/null 2>&1 &
+    else
+      log "Local AI ready: Gemma 4 E4B (gemma4:e4b) on 127.0.0.1:11434"
+    fi
+  fi
+}
+
+ensure_local_gemma4
 
 # --- 4. Start local Fin server & wait for /api/v1/health ---
 health_check() {

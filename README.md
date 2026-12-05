@@ -34,9 +34,9 @@ Seeing how much you spent last month is only half the story—especially when RS
 - **Drop Your Tax Returns & Paystubs:** Upload a prior-year tax return PDF (including multi-page IRS Form 1040 + state packets) or a recent YTD paystub. Fin automatically extracts income, RSUs, 401(k)/HSA contributions, safe-harbor targets, and taxes withheld—with clickable source-document citations.
 - **Household Wash-Sale Alerts & Quant Analytics:** Track TWRR/XIRR, SPY/VTI benchmarks, projected dividends, and **cross-partner 30-day wash-sale risks** across taxable accounts, IRAs, and 401(k)s.
 
-### 3. Encrypted Document Vault & Optional 100% Local AI Q&A
-- **Deterministic Offline BM25 Search:** Ask questions across your encrypted paystubs, tax packets, brokerage statements, and notes with exact page/section citations—works completely offline out of the box.
-- **Optional Loopback-Only Local LLM Synthesis:** Connect **Ollama**, **LM Studio**, **llama.cpp**, or **MLX** (defaulting to **Gemma 3 4B** on `127.0.0.1`/`localhost`) in **Settings → Local AI** for natural-language vault Q&A with **zero cloud LLM calls** and automatic BM25 fallback.
+### 3. Encrypted Document Vault & Zero-Setup Local AI Q&A
+- **Google Gemma 4 E4B Enabled Out of the Box:** `./start.sh` automatically provisions local **Ollama** and **Gemma 4 E4B (`gemma4:e4b`)** on `127.0.0.1:11434` (pass `--no-ai` to skip) so private document synthesis works right away with **zero cloud LLM calls**—plus support for **LM Studio**, **llama.cpp**, or **MLX** in **Settings → Local AI**.
+- **Deterministic Offline BM25 Search & Instant Fallback:** Ask questions across your encrypted paystubs, tax packets, brokerage statements, and notes with exact page/section citations; if local Ollama isn't running yet, Fin automatically falls back to offline BM25 search.
 
 ### 4. Calm Everyday Money Management & Installable Mobile PWA
 - **Installable PWA & Mobile-Friendly UI:** Add Fin to your home screen on iOS, Android, or desktop. The static-only Service Worker (`manifest.webmanifest` + `sw.js`) caches only app shell assets, **strictly bypasses `/api/*`**, honors `Cache-Control: no-store`, and purges caches automatically when you lock your vault.
@@ -55,7 +55,7 @@ Monarch Money is a great paid app (`$99.99/year`) if you want a managed cloud se
 | **Where Your Data Lives** | **Encrypted on your own device** (SQLCipher AES-256) | Monarch's cloud servers |
 | **Couple Controls** | **Household / Mine / Partner views**, private accounts, custom split %, separate passphrases | Shared household access |
 | **Multi-State & Global Tax** | **Built-in:** 50 US states + DC + Non-US, 5 filing statuses, PDF 1040/paystub reader, safe-harbor check, `CA`/`NJ` HSA rules, joint wash-sale alerts | Basic transaction tagging only |
-| **Document Vault & Local AI** | **Built-in encrypted vault**, offline BM25 search, optional loopback-only Local LLM (`Ollama` / `LM Studio` / `llama.cpp` / `MLX`, default **Gemma 3 4B**) | Receipt/transaction attachments only |
+| **Document Vault & Local AI** | **Built-in encrypted vault**, offline BM25 fallback, zero-setup Local LLM (`Ollama` / `LM Studio` / `llama.cpp` / `MLX`, default **Gemma 4 E4B**) | Receipt/transaction attachments only |
 | **Mobile & Deployment** | **Installable PWA** (`no-store` API isolation), macOS `.app`/`.dmg`, Docker, Tailscale, Cloudflare Access, or 1-click Render | Cloud web & mobile apps |
 | **Bank Connections** | **Read-only Plaid (your own free keys)** + PDF, Excel (`.xlsx`), CSV, OFX/QFX, & watch folder | Managed Plaid / Finicity / MX |
 | **Built-In Math Audit** | **13-check self-audit** confirming accounts, cashflow, and portfolio totals balance | Not included |
@@ -103,11 +103,12 @@ cd fin
 ./start.sh
 ```
 
-`start.sh` installs dependencies, builds the frontend, starts your private local server at `http://127.0.0.1:8420`, and opens your browser automatically.
+`start.sh` installs dependencies, builds the frontend, sets up local **Ollama + Google Gemma 4 E4B (`gemma4:e4b`)** in the background (with instant offline BM25 search fallback), starts your private local server at `http://127.0.0.1:8420`, and opens your browser automatically.
 
 **Helpful options:**
 - `./start.sh --build` — rebuild after pulling updates
 - `./start.sh --port 8430` — run on a different port
+- `./start.sh --no-ai` — skip automatic local Ollama / Gemma 4 E4B setup
 - See [`docs/DESKTOP_BUILD.md`](docs/DESKTOP_BUILD.md) to package Fin as a native macOS `.app` / `.dmg` (`./scripts/build_macos_app.sh`).
 
 ### 2. One-Click Private Cloud Deploy (Render)

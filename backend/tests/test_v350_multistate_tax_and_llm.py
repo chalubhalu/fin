@@ -183,14 +183,14 @@ def test_local_llm_gemma3_default_ssrf_and_providers(tmp_path: Path, monkeypatch
     with TestClient(app, base_url="http://127.0.0.1:8420") as c:
         csrf = init_and_get_csrf(c)
 
-        # 1) Default LLM settings default to gemma3:4b & disabled until enabled by user
+        # 1) Default LLM settings default to gemma4:e4b & local ollama out of the box
         get_res = c.get("/api/v1/system/llm")
         assert get_res.status_code == 200
         d0 = get_res.json()
-        assert d0["provider"] == "disabled"
-        assert d0["model"] == "gemma3:4b"
-        assert d0["default_model"] == "gemma3:4b"
-        assert any(m["id"] == "gemma3:4b" for m in d0["recommended_models"])
+        assert d0["provider"] == "ollama"
+        assert d0["model"] == "gemma4:e4b"
+        assert d0["default_model"] == "gemma4:e4b"
+        assert any(m["id"] == "gemma4:e4b" for m in d0["recommended_models"])
 
         # 2) SSRF guard: reject non-loopback remote LLM endpoints
         bad_res = c.put(
@@ -204,19 +204,19 @@ def test_local_llm_gemma3_default_ssrf_and_providers(tmp_path: Path, monkeypatch
         )
         assert bad_res.status_code == 422
 
-        # 3) Save Ollama + gemma3:4b and verify OpenAI-compatible + Ollama synthesis via mocked loopback transport
+        # 3) Save valid loopback OpenAI-compatible provider with gemma4:e4b & verify RAG integration
         ok_res = c.put(
             "/api/v1/system/llm",
             headers={"X-CSRF-Token": csrf},
             json={
                 "provider": "openai_compat",
                 "base_url": "http://127.0.0.1:1234/v1",
-                "model": "gemma3:4b",
+                "model": "gemma4:e4b",
             },
         )
         assert ok_res.status_code == 200
         assert ok_res.json()["provider"] == "openai_compat"
-        assert ok_res.json()["model"] == "gemma3:4b"
+        assert ok_res.json()["model"] == "gemma4:e4b"
 
         class _FakeLocalLlmClient:
             def __init__(self, *args, **kwargs):
@@ -230,14 +230,14 @@ def test_local_llm_gemma3_default_ssrf_and_providers(tmp_path: Path, monkeypatch
 
             def get(self, url, **kwargs):
                 assert url.startswith("http://127.0.0.1:1234/v1/models")
-                return httpx.Response(200, json={"data": [{"id": "gemma3:4b"}, {"id": "qwen2.5:7b"}]})
+                return httpx.Response(200, json={"data": [{"id": "gemma4:e4b"}, {"id": "qwen2.5:7b"}]})
 
             def post(self, url, **kwargs):
                 assert url == "http://127.0.0.1:1234/v1/chat/completions"
-                assert kwargs["json"]["model"] == "gemma3:4b"
+                assert kwargs["json"]["model"] == "gemma4:e4b"
                 return httpx.Response(
                     200,
-                    json={"choices": [{"message": {"content": "Gemma 3 confirmed a $50,000 reserve."}}]},
+                    json={"choices": [{"message": {"content": "Gemma 4 confirmed a $50,000 reserve."}}]},
                 )
 
         monkeypatch.setattr(httpx, "Client", _FakeLocalLlmClient)
@@ -248,7 +248,7 @@ def test_local_llm_gemma3_default_ssrf_and_providers(tmp_path: Path, monkeypatch
         assert test_res.status_code == 200
         assert test_res.json()["reachable"] is True
         assert test_res.json()["model_available"] is True
-        assert "gemma3:4b" in test_res.json()["installed_models"]
+        assert "gemma4:e4b" in test_res.json()["installed_models"]
 
         with Session(app.state.vault_runtime.engine) as db:
             user = db.scalar(select(User).where(User.email == "alex@example.com"))
@@ -264,13 +264,54 @@ def test_local_llm_gemma3_default_ssrf_and_providers(tmp_path: Path, monkeypatch
                 auto_route=False,
             )
             ans = ask_documents(db, vctx, query="emergency reserve")
-            assert ans["answer"] == "Gemma 3 confirmed a $50,000 reserve."
+            assert ans["answer"] == "Gemma 4 confirmed a $50,000 reserve."
 
             # Strict offline mode blocks loopback LLM call and falls back cleanly to BM25 summary
             egress_monitor.set_strict_offline_mode(True)
             ans_offline = ask_documents(db, vctx, query="emergency reserve")
             assert ans_offline["answer"].startswith("Based on ")
             egress_monitor.set_strict_offline_mode(False)
+
+            # Unreachable local Ollama server falls back cleanly to BM25 summary
+            c.put(
+                "/api/v1/system/llm",
+                headers={"X-CSRF-Token": csrf},
+                json={
+                    "provider": "ollama",
+                    "base_url": "http://127.0.0.1:19999",
+                    "model": "gemma4:e4b",
+                    "timeout_seconds": 5,
+                },
+            )
+
+            class _ClosedPortClient:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def post(self, url, **kwargs):
+                    raise httpx.ConnectError("Connection refused")
+
+            monkeypatch.setattr(httpx, "Client", _ClosedPortClient)
+            ans_unreachable = ask_documents(db, vctx, query="emergency reserve")
+            assert ans_unreachable["answer"].startswith("Based on ")
+
+            # Restore default loopback Ollama URL before discover/pull tests
+            c.put(
+                "/api/v1/system/llm",
+                headers={"X-CSRF-Token": csrf},
+                json={
+                    "provider": "ollama",
+                    "base_url": "http://127.0.0.1:11434",
+                    "model": "gemma4:e4b",
+                    "timeout_seconds": 15,
+                },
+            )
 
         # 4) Unknown /api/* PUT routes return 404 JSON (never 405 from SPA fallback)
         missing_api = c.put("/api/v1/does-not-exist", headers={"X-CSRF-Token": csrf}, json={})
@@ -297,13 +338,13 @@ def test_local_llm_gemma3_default_ssrf_and_providers(tmp_path: Path, monkeypatch
 
             def get(self, url, **kwargs):
                 if "11434/api/tags" in url:
-                    return httpx.Response(200, json={"models": [{"name": "gemma3:4b"}]})
+                    return httpx.Response(200, json={"models": [{"name": "gemma4:e4b"}]})
                 return httpx.Response(404)
 
             def stream(self, method, url, **kwargs):
                 assert method == "POST"
                 assert url == "http://127.0.0.1:11434/api/pull"
-                assert kwargs["json"]["name"] == "gemma4:4b"
+                assert kwargs["json"]["name"] == "gemma4:e4b"
 
                 class _FakeStreamResp:
                     status_code = 200
@@ -329,7 +370,7 @@ def test_local_llm_gemma3_default_ssrf_and_providers(tmp_path: Path, monkeypatch
 
         from app.services.llm_provider import llm_manager
 
-        pull_res = llm_manager.start_model_pull(model="gemma4:4b", background=False)
+        pull_res = llm_manager.start_model_pull(model="gemma4:e4b", background=False)
         assert pull_res["status"] == "completed"
         assert pull_res["progress_pct"] == 100
         ps = c.get("/api/v1/system/llm/pull-status")

@@ -12,22 +12,22 @@ import {
 } from '../../types/api';
 
 const PRESET_MODELS: Array<{ id: string; label: string }> = [
-  { id: 'gemma3:4b', label: 'Gemma 3 4B — Recommended, Fast (~3.3 GB)' },
-  { id: 'gemma3:12b', label: 'Gemma 3 12B — Higher Accuracy (~8.1 GB)' },
+  { id: 'gemma4:e4b', label: 'Gemma 4 E4B — Default On-Device (~9.6 GB, 128K)' },
+  { id: 'gemma4:e2b', label: 'Gemma 4 E2B — Lighter On-Device (~7.2 GB)' },
+  { id: 'gemma3:4b', label: 'Gemma 3 4B — Compact Legacy (~3.3 GB)' },
   { id: 'qwen2.5:7b', label: 'Qwen 2.5 7B — Balanced' },
-  { id: 'llama3.2:3b', label: 'Llama 3.2 3B — Lightweight' },
 ];
 
 const CUSTOM_MODEL_VALUE = '__custom__';
 
 export function LocalLlmCard() {
   const queryClient = useQueryClient();
-  const [llmProvider, setLlmProvider] = useState('disabled');
+  const [llmProvider, setLlmProvider] = useState('ollama');
   const [lastEnabledProvider, setLastEnabledProvider] = useState<'ollama' | 'openai_compat'>(
     'ollama',
   );
   const [llmBaseUrl, setLlmBaseUrl] = useState('http://127.0.0.1:11434');
-  const [llmModel, setLlmModel] = useState('gemma3:4b');
+  const [llmModel, setLlmModel] = useState('gemma4:e4b');
   const [customModelMode, setCustomModelMode] = useState(false);
   const [llmStatusMsg, setLlmStatusMsg] = useState<string | null>(null);
   const [llmErrorMsg, setLlmErrorMsg] = useState<string | null>(null);
@@ -93,7 +93,7 @@ export function LocalLlmCard() {
   const selectValue = customModelMode || !isKnownModel ? CUSTOM_MODEL_VALUE : llmModel;
   const activeModelLabel =
     modelOptions.find((opt) => opt.id === llmModel)?.label.split(' — ')[0] ??
-    (llmModel || 'gemma3:4b');
+    (llmModel || 'gemma4:e4b');
 
   const formatSaveOrMethodError = (err: unknown, fallback: string): string => {
     if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
@@ -109,7 +109,7 @@ export function LocalLlmCard() {
         body: {
           provider: override?.provider ?? llmProvider,
           base_url: override?.base_url ?? llmBaseUrl,
-          model: override?.model ?? (llmModel || 'gemma3:4b'),
+          model: override?.model ?? (llmModel || 'gemma4:e4b'),
         },
         schema: LlmSettingsResponseSchema,
       }),
@@ -136,7 +136,7 @@ export function LocalLlmCard() {
           provider:
             override?.provider ?? (llmProvider === 'disabled' ? lastEnabledProvider : llmProvider),
           base_url: override?.base_url ?? llmBaseUrl,
-          model: override?.model ?? (llmModel || 'gemma3:4b'),
+          model: override?.model ?? (llmModel || 'gemma4:e4b'),
         },
         schema: LlmTestResponseSchema,
       }),
@@ -167,7 +167,7 @@ export function LocalLlmCard() {
           reachable: res.reachable,
           provider: nextProv,
           base_url: nextUrl,
-          model: llmModel || 'gemma3:4b',
+          model: llmModel || 'gemma4:e4b',
           installed_models: res.installed_models,
           model_available: res.installed_models.some(
             (m) => m === llmModel || m.split(':')[0] === llmModel.split(':')[0],
@@ -185,7 +185,7 @@ export function LocalLlmCard() {
       apiRequest('/api/v1/system/llm/pull', {
         method: 'POST',
         body: {
-          model: llmModel || 'gemma3:4b',
+          model: llmModel || 'gemma4:e4b',
           base_url: llmBaseUrl,
         },
         schema: LlmPullStatusResponseSchema,
@@ -247,7 +247,7 @@ export function LocalLlmCard() {
       !selectedModelInstalled &&
       pullStatus?.status !== 'pulling',
   );
-  const pullCmd = `ollama pull ${llmModel || 'gemma3:4b'}`;
+  const pullCmd = `ollama pull ${llmModel || 'gemma4:e4b'}`;
 
   return (
     <section
@@ -369,7 +369,7 @@ export function LocalLlmCard() {
                 data-testid="llm-model-input"
                 value={llmModel}
                 onChange={(e) => setLlmModel(e.target.value)}
-                placeholder="gemma3:4b"
+                placeholder="gemma4:e4b"
                 className="w-full rounded-lg border px-3 py-1.5 text-sm font-mono"
                 style={{
                   borderColor: 'var(--border-strong)',
@@ -591,7 +591,7 @@ export function LocalLlmCard() {
                     data-testid="llm-model-input"
                     value={llmModel}
                     onChange={(e) => setLlmModel(e.target.value)}
-                    placeholder="gemma3:4b"
+                    placeholder="gemma4:e4b"
                     className="w-full rounded-lg border px-3 py-1.5 text-xs font-mono"
                     style={{
                       borderColor: 'var(--border-strong)',

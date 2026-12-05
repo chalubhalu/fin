@@ -301,7 +301,7 @@ export function handleAuthAndSystemDemoRoute(ctx: DemoRouteContext): unknown {
       installed_models: [],
       model_available: false,
       error: 'Browser Demo runs offline without a local loopback daemon.',
-      install_hint: `ollama pull ${b.model ?? 'gemma3:4b'}`,
+      install_hint: `ollama pull ${b.model ?? 'gemma4:e4b'}`,
     };
   }
 

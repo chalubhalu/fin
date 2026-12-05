@@ -1,10 +1,9 @@
-import { memo, useContext, useEffect, useMemo, useState } from 'react';
+import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { sankeyLinkHorizontal } from 'd3-sankey';
 import { QueryClientContext } from '@tanstack/react-query';
 import { Table } from 'lucide-react';
 import {
   type CashflowSummary,
-  type SankeyNodeDTO,
   type ViewScope,
 } from '../../types/api';
 import type { NavRoute } from '../layout/AppShell';
@@ -14,6 +13,7 @@ import { formatMinorMoney } from '../../lib/money';
 import {
   FLOW_TYPE_LABELS,
   buildSankeyGraph,
+  computeSankeyLabelLayouts,
   formatPct,
   getProvenanceMeta,
   isModelProvenanceNode,
@@ -51,7 +51,24 @@ function CashflowSankeyImpl({
   const [zoomScale, setZoomScale] = useState<number>(1);
   const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [dragStart, setDragStart] = useState<{ clientX: number; clientY: number; panX: number; panY: number } | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(860);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const privacyMode = useUiStore((s) => s.privacyMode);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (el.clientWidth >= 320) {
+        setContainerWidth(el.clientWidth);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     setSelectedNodeId(null);
@@ -196,7 +213,7 @@ function CashflowSankeyImpl({
       }
       if (links.length > 0) {
         try {
-          return buildSankeyGraph(nodes, links);
+          return buildSankeyGraph(nodes, links, containerWidth);
         } catch {
           return null;
         }
@@ -309,7 +326,7 @@ function CashflowSankeyImpl({
 
       if (links.length > 0) {
         try {
-          return buildSankeyGraph(nodes, links);
+          return buildSankeyGraph(nodes, links, containerWidth);
         } catch {
           return null;
         }
@@ -359,7 +376,7 @@ function CashflowSankeyImpl({
 
     if (links.length <= 1) return null;
 
-    return buildSankeyGraph(nodes, links);
+    return buildSankeyGraph(nodes, links, containerWidth);
   }, [
     incomeMinor,
     hubIncomeMinor,
@@ -373,6 +390,7 @@ function CashflowSankeyImpl({
     zoomedNodeId,
     drillableIds,
     viewMode,
+    containerWidth,
   ]);
 
   if (!layout) {
@@ -777,6 +795,7 @@ function CashflowSankeyImpl({
         </table>
       ) : (
         <div
+          ref={containerRef}
           role="img"
           aria-label={
             privacyMode
@@ -786,7 +805,7 @@ function CashflowSankeyImpl({
           className="w-full overflow-x-auto select-none"
         >
           {(() => {
-            const baseW = 820;
+            const baseW = layout.chartWidth ?? 860;
             const baseH = layout.svgHeight;
             const vbW = baseW / zoomScale;
             const vbH = baseH / zoomScale;
@@ -797,7 +816,38 @@ function CashflowSankeyImpl({
             const sanitizeGradId = (s: string, t: string, idx: number) =>
               `sankey-grad-${s.replace(/[^a-zA-Z0-9_-]/g, '_')}-${t.replace(/[^a-zA-Z0-9_-]/g, '_')}-${idx}`;
 
+            const priorityIds = new Set<string>();
+            if (selectedNodeId) priorityIds.add(selectedNodeId);
+            if (inspectedNodeId) priorityIds.add(inspectedNodeId);
+            if (zoomedNodeId) priorityIds.add(zoomedNodeId);
+            if (hoveredNode?.id) priorityIds.add(hoveredNode.id);
+            const labelLayouts = computeSankeyLabelLayouts(
+              layout.nodes as SankeyNodeDatum[],
+              baseW,
+              baseH,
+              priorityIds,
+            );
+            const hiddenCount = Array.from(labelLayouts.values()).filter((l) => l.hidden).length;
+
             return (
+              <>
+              {hiddenCount > 0 && (
+                <div
+                  data-testid="sankey-hidden-labels-hint"
+                  className="mb-1 flex items-center justify-end"
+                >
+                  <span
+                    className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-surface-subtle)',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    {hiddenCount} small {hiddenCount === 1 ? 'item' : 'items'} — hover or click to inspect
+                  </span>
+                </div>
+              )}
               <svg
                 viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
                 style={{ height: `${baseH}px` }}
@@ -852,7 +902,7 @@ function CashflowSankeyImpl({
                         gradientUnits="userSpaceOnUse"
                         x1={sNode.x1 ?? 0}
                         y1={link.y0 ?? 0}
-                        x2={tNode.x0 ?? 800}
+                        x2={tNode.x0 ?? baseW - 16}
                         y2={link.y1 ?? 0}
                       >
                         <stop offset="0%" stopColor={startColor} stopOpacity={0.44} />
@@ -892,9 +942,16 @@ function CashflowSankeyImpl({
                     const x1 = node.x1 ?? 0;
                     const y0 = node.y0 ?? 0;
                     const y1 = node.y1 ?? 0;
-                    const isRight = x0 >= 410;
-                    const labelX = isRight ? x0 - 8 : x1 + 8;
-                    const midY = (y0 + y1) / 2;
+                    const isHoveredNode = hoveredNodeIdx === idx;
+                    const isSelected =
+                      selectedNodeId === node.id ||
+                      inspectedNodeId === node.id ||
+                      zoomedNodeId === node.id;
+                    const labelLayout = labelLayouts.get(node.id);
+                    const labelX = labelLayout?.x ?? (x0 >= baseW * 0.5 ? x0 - 8 : x1 + 8);
+                    const labelY = labelLayout?.y ?? (y0 + y1) / 2;
+                    const textAnchor = labelLayout?.textAnchor ?? (x0 >= baseW * 0.5 ? 'end' : 'start');
+                    const showText = !labelLayout?.hidden || isHoveredNode || isSelected;
                     const pctStr = formatPct(node.pctOfIncomeBps);
                     const amtStr = privacyMode
                       ? pctStr
@@ -903,10 +960,6 @@ function CashflowSankeyImpl({
                       : pctStr
                         ? `${formatMinorMoney(node.value ?? 0, 'USD', { showCents: false })} (${pctStr})`
                         : formatMinorMoney(node.value ?? 0, 'USD', { showCents: false });
-                    const isSelected =
-                      selectedNodeId === node.id ||
-                      inspectedNodeId === node.id ||
-                      zoomedNodeId === node.id;
                     const indicator =
                       viewMode === 'groups' && node.isDrillable && !zoomedNodeId
                         ? selectedNodeId === node.id
@@ -918,13 +971,25 @@ function CashflowSankeyImpl({
                     const titleText = privacyMode
                       ? `${node.name}${provMeta ? ` · ${provMeta.label}` : ''}`
                       : `${node.name}${provMeta ? ` · ${provMeta.label}` : ''} (${amtStr})`;
+                    const shownName =
+                      isHoveredNode || isSelected
+                        ? node.name
+                        : (labelLayout?.displayName ?? node.name);
+                    const compactMode = Boolean(labelLayout?.compact && !isHoveredNode && !isSelected);
+                    const haloText = compactMode
+                      ? `${shownName}${indicator} · ${amtStr}`
+                      : `${shownName}${indicator}`;
+                    const haloW = Math.min(220, Math.max(haloText.length, amtStr.length) * 6.5 + 14);
+                    const haloH = compactMode ? 18 : 30;
+                    const haloX = textAnchor === 'end' ? labelX - haloW + 5 : labelX - 5;
+
                     return (
                       <g
                         key={node.id || idx}
                         data-testid={`sankey-node-${node.id}`}
                         className={canInspect || node.isDrillable ? 'cursor-pointer' : undefined}
                         style={{
-                          opacity: hoveredNodeIdx !== null && hoveredNodeIdx !== idx ? 0.5 : 1,
+                          opacity: hoveredNodeIdx !== null && !isHoveredNode ? 0.45 : 1,
                         }}
                         onMouseEnter={() => setHoveredNodeIdx(idx)}
                         onMouseLeave={() => setHoveredNodeIdx(null)}
@@ -966,38 +1031,77 @@ function CashflowSankeyImpl({
                           stroke={isSelected ? 'var(--text-primary)' : undefined}
                           strokeWidth={isSelected ? 1.5 : undefined}
                         />
-                        <text
-                          x={labelX}
-                          y={midY}
-                          textAnchor={isRight ? 'end' : 'start'}
-                          pointerEvents="none"
-                        >
-                          <tspan
-                            x={labelX}
-                            dy="-0.2em"
-                            fontSize={11}
-                            fontWeight={isSelected ? 600 : 400}
-                            fill={isSelected ? 'var(--text-primary)' : 'var(--text-secondary)'}
-                          >
-                            {node.name}
-                            {indicator}
-                          </tspan>
-                          <tspan
-                            x={labelX}
-                            dy="1.15em"
-                            fontSize={11}
-                            fontWeight={600}
-                            className="tabular-nums"
-                            fill="var(--text-primary)"
-                          >
-                            {amtStr}
-                          </tspan>
-                        </text>
+                        {showText && (isHoveredNode || isSelected) && (
+                          <rect
+                            x={haloX}
+                            y={labelY - haloH / 2}
+                            width={haloW}
+                            height={haloH}
+                            rx={5}
+                            fill="var(--bg-surface)"
+                            fillOpacity={0.94}
+                            stroke="var(--border-subtle)"
+                            strokeWidth={0.75}
+                            pointerEvents="none"
+                          />
+                        )}
+                        {showText &&
+                          (compactMode ? (
+                            <text
+                              x={labelX}
+                              y={labelY}
+                              dy="0.35em"
+                              fontSize={10.5}
+                              fontWeight={500}
+                              textAnchor={textAnchor}
+                              pointerEvents="none"
+                              fill="var(--text-primary)"
+                            >
+                              {shownName}
+                              {indicator} ·{' '}
+                              <tspan className="tabular-nums" fontWeight={600}>
+                                {amtStr}
+                              </tspan>
+                            </text>
+                          ) : (
+                            <text
+                              x={labelX}
+                              y={labelY}
+                              textAnchor={textAnchor}
+                              pointerEvents="none"
+                            >
+                              <tspan
+                                x={labelX}
+                                dy="-0.2em"
+                                fontSize={11}
+                                fontWeight={isSelected || isHoveredNode ? 600 : 500}
+                                fill={
+                                  isSelected || isHoveredNode
+                                    ? 'var(--text-primary)'
+                                    : 'var(--text-secondary)'
+                                }
+                              >
+                                {shownName}
+                                {indicator}
+                              </tspan>
+                              <tspan
+                                x={labelX}
+                                dy="1.15em"
+                                fontSize={11}
+                                fontWeight={600}
+                                className="tabular-nums"
+                                fill="var(--text-primary)"
+                              >
+                                {amtStr}
+                              </tspan>
+                            </text>
+                          ))}
                       </g>
                     );
                   })}
                 </g>
               </svg>
+              </>
             );
           })()}
         </div>

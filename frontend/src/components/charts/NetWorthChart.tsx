@@ -181,10 +181,25 @@ function NetWorthChartImpl({
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-          Click any date to inspect accounts
-        </span>
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            Click any date to inspect accounts
+          </span>
+          {hasStale && (
+            <span
+              data-testid="networth-stale-pill"
+              className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--status-stale-bg)',
+                color: 'var(--status-stale)',
+              }}
+            >
+              Some accounts pending refresh
+            </span>
+          )}
+        </div>
         <button
           type="button"
           onClick={() => setTableView((v) => !v)}
@@ -267,11 +282,11 @@ function NetWorthChartImpl({
               >
                 <defs>
                   <linearGradient id="nwGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--brand-primary)" stopOpacity={0.16} />
+                    <stop offset="0%" stopColor="var(--brand-primary)" stopOpacity={0.18} />
                     <stop offset="100%" stopColor="var(--brand-primary)" stopOpacity={0} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
+                <CartesianGrid vertical={false} stroke="var(--border-subtle)" strokeOpacity={0.55} />
                 <XAxis
                   dataKey="date"
                   tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
@@ -298,7 +313,7 @@ function NetWorthChartImpl({
                   }
                 />
                 <Tooltip
-                  cursor={{ stroke: 'var(--border-strong)', strokeDasharray: '4 4' }}
+                  cursor={{ stroke: 'var(--border-strong)', strokeWidth: 1 }}
                   content={({ active, payload }) => {
                     if (!active || !payload?.length) return null;
                     const pt = payload[0]?.payload as
@@ -316,7 +331,7 @@ function NetWorthChartImpl({
 
                     return (
                       <div
-                        className="rounded-lg border px-2.5 py-1.5 text-xs tabular-nums"
+                        className="rounded-xl border px-3 py-2 text-xs tabular-nums space-y-1.5 min-w-[168px]"
                         style={{
                           backgroundColor: 'var(--bg-surface-elevated)',
                           borderColor: 'var(--border-subtle)',
@@ -324,11 +339,36 @@ function NetWorthChartImpl({
                           color: 'var(--text-primary)',
                         }}
                       >
-                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          {formatNetWorthTooltipDate(pt.date)}
-                          {isProjected ? ' · Projected' : ''}
+                        <div>
+                          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            {formatNetWorthTooltipDate(pt.date)}
+                            {isProjected ? ' · Projected' : ''}
+                          </div>
+                          <div className="text-sm font-semibold">{valueStr}</div>
                         </div>
-                        <div className="font-semibold">{valueStr}</div>
+                        {displayMode === 'currency' && (
+                          <div
+                            className="pt-1.5 border-t space-y-0.5 text-[11px]"
+                            style={{ borderColor: 'var(--border-subtle)' }}
+                          >
+                            <div className="flex items-center justify-between gap-4">
+                              <span style={{ color: 'var(--text-muted)' }}>Assets</span>
+                              <span className="font-medium" style={{ color: 'var(--chart-2)' }}>
+                                {privacyMode
+                                  ? '$•••,•••'
+                                  : formatMinorMoney(pt.assets_minor, 'USD', { showCents: false })}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-4">
+                              <span style={{ color: 'var(--text-muted)' }}>Liabilities</span>
+                              <span className="font-medium" style={{ color: 'var(--chart-debt)' }}>
+                                {privacyMode
+                                  ? '$•••,•••'
+                                  : formatMinorMoney(pt.liabilities_minor, 'USD', { showCents: false })}
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   }}
@@ -340,8 +380,9 @@ function NetWorthChartImpl({
                       dataKey="assets_minor"
                       stroke="var(--chart-2)"
                       strokeWidth={1.5}
-                      strokeDasharray="4 4"
+                      strokeOpacity={0.75}
                       fill="none"
+                      connectNulls={true}
                       isAnimationActive={false}
                     />
                     <Area
@@ -349,7 +390,9 @@ function NetWorthChartImpl({
                       dataKey="liabilities_minor"
                       stroke="var(--chart-debt)"
                       strokeWidth={1.5}
+                      strokeOpacity={0.75}
                       fill="none"
+                      connectNulls={true}
                       isAnimationActive={false}
                     />
                   </>
@@ -358,11 +401,11 @@ function NetWorthChartImpl({
                   type="monotone"
                   dataKey="hist_value"
                   stroke="var(--brand-primary)"
-                  strokeWidth={2}
-                  strokeDasharray={hasStale ? '4 4' : undefined}
+                  strokeWidth={2.25}
                   fill="url(#nwGrad)"
                   dot={chartData.length <= 7 ? { r: 3.5, fill: 'var(--brand-primary)', strokeWidth: 0 } : false}
-                  connectNulls={false}
+                  activeDot={{ r: 4.5, fill: 'var(--brand-primary)', stroke: 'var(--bg-surface)', strokeWidth: 2 }}
+                  connectNulls={true}
                   isAnimationActive={false}
                 />
                 {projectedPoints.length > 0 && (
@@ -371,7 +414,7 @@ function NetWorthChartImpl({
                     dataKey="proj_value"
                     stroke="#8B5CF6"
                     strokeWidth={2}
-                    strokeDasharray="5 5"
+                    strokeDasharray="3 3"
                     fill="none"
                     connectNulls={false}
                     isAnimationActive={false}
