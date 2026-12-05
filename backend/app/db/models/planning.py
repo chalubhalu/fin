@@ -304,4 +304,5 @@ class AdvisorMessage(Base):
     provider_used: Mapped[str | None] = mapped_column(String(24), nullable=True)
     context_tags_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     citations_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    structured_meta_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)

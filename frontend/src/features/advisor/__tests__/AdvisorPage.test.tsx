@@ -159,15 +159,35 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
           id: 'm-h2',
           thread_id: 't-hist-1',
           role: 'assistant',
-          content: 'Safe harbor looks solid.',
+          content: [
+            '### Safe Harbor Table',
+            '',
+            '| Jurisdiction | Status |',
+            '| --- | --- |',
+            '| Federal | Covered |',
+          ].join('\n'),
           model_used: 'gemma4:e4b',
           provider_used: 'ollama',
           context_tags: ['Taxes'],
+          key_metrics: [{ label: 'Safe Harbor', value: '110%', tone: 'positive' }],
+          suggested_actions: [
+            {
+              id: 'act-add-1',
+              label: 'Verify Q4 Payment',
+              kind: 'create_task',
+              task_title: 'Verify Q4 estimated tax payment',
+              task_category: 'tax',
+            },
+          ],
+          follow_ups: ['What if I adjust my W-4?'],
+          grounding_steps: [{ label: 'Tax Profile', detail: 'Checked 2025 Form 540' }],
           citations: [],
           created_at: '2026-12-01T10:01:00Z',
         },
       ],
     };
+    const checklistPosts: Array<{ url: string; body: unknown }> = [];
+    let regenerateCalls = 0;
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -233,6 +253,75 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.includes('/api/v1/checklist/custom') && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        checklistPosts.push({ url, body });
+        return new Response(JSON.stringify({ ok: true, id: 'custom-1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/checklist')) {
+        return new Response(
+          JSON.stringify({
+            year: 2026,
+            pending_count: 1,
+            items: [
+              {
+                task_key: 'task-1',
+                title: 'Confirm Q4 withholding',
+                status: 'pending',
+                category: 'tax',
+                task_type: 'verify',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/actions/pending')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            actions: [
+              {
+                id: 'pa-1',
+                kind: 'clarification',
+                severity: 'high',
+                title: 'Review RSU Vesting Schedule',
+                description: 'Confirm Q4 vesting tax withholding.',
+                cta_label: 'Review',
+                action_route: '/tax',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/regenerate') && method === 'POST') {
+        regenerateCalls += 1;
+        const tid = url.split('/threads/')[1]!.split('/regenerate')[0]!;
+        const regenMsg = {
+          id: `regen-${regenerateCalls}`,
+          thread_id: tid,
+          role: 'assistant',
+          content: '### Regenerated Summary\n\nUpdated local analysis.',
+          model_used: 'gemma4:e4b',
+          provider_used: 'ollama',
+          context_tags: ['Regenerated'],
+          key_metrics: [],
+          suggested_actions: [],
+          follow_ups: [],
+          grounding_steps: [],
+          citations: [],
+          created_at: '2026-12-05T12:05:00Z',
+        };
+        const t = threads.find((x) => x.id === tid)!;
+        return new Response(JSON.stringify({ thread: t, assistant_message: regenMsg }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       if (url.includes('/messages') && method === 'POST') {
         const body = JSON.parse(String(init?.body ?? '{}')) as { content: string };
         const tid = url.split('/threads/')[1]!.split('/messages')[0]!;
@@ -255,6 +344,10 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
           model_used: 'gemma4:e4b',
           provider_used: 'ollama',
           context_tags: ['Net Worth'],
+          key_metrics: [],
+          suggested_actions: [],
+          follow_ups: ['Tell me more about tax optimization'],
+          grounding_steps: [],
           citations: [],
           created_at: '2026-12-05T12:00:02Z',
         };
@@ -316,16 +409,48 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
         await screen.findByText('Local Gemma 4 answer for: How many months of runway do we have?'),
       ).toBeInTheDocument();
 
-      // Switch to existing historical thread
+      // Switch to existing historical thread: renders GFM table, KPI strip, grounding trace, and Add to Checklist
       fireEvent.click(screen.getByText('Existing Tax Thread'));
-      expect(await screen.findByText('Safe harbor looks solid.')).toBeInTheDocument();
+      expect(await screen.findByText('Safe Harbor Table')).toBeInTheDocument();
+      expect(screen.getByRole('table')).toHaveTextContent('Federal');
+      expect(screen.getByTestId('advisor-kpi-strip-m-h2')).toHaveTextContent('110%');
+
+      // Expand grounding trace
+      fireEvent.click(screen.getByTestId('grounding-trace-toggle-m-h2'));
+      expect(screen.getByTestId('grounding-trace-body-m-h2')).toHaveTextContent('Checked 2025 Form 540');
+
+      // Click + Add to Checklist suggested action
+      fireEvent.click(screen.getByTestId('suggested-action-act-add-1'));
+      await waitFor(() => {
+        expect(checklistPosts).toHaveLength(1);
+        expect(screen.getByTestId('suggested-action-act-add-1')).toHaveTextContent('Added ✓');
+      });
+
+      // Click follow-up chip
+      fireEvent.click(screen.getByTestId('followup-chip-0'));
+      expect(
+        await screen.findByText('Local Gemma 4 answer for: What if I adjust my W-4?'),
+      ).toBeInTheDocument();
+
+      // Regenerate latest assistant response
+      fireEvent.click(screen.getByTestId('advisor-regenerate-btn'));
+      expect(await screen.findByText('Regenerated Summary')).toBeInTheDocument();
+      expect(regenerateCalls).toBe(1);
+
+      // Right rail shows checklist task & Ask Gemma button
+      expect(await screen.findByTestId('rail-task-task-1')).toHaveTextContent('Confirm Q4 withholding');
+      fireEvent.click(screen.getByTestId('ask-gemma-pa-1'));
+      expect(
+        await screen.findByText(/Local Gemma 4 answer for: Analyze this priority/),
+      ).toBeInTheDocument();
 
       // Rename historical thread
       fireEvent.click(screen.getByTestId('rename-thread-t-hist-1'));
       const renameInput = screen.getByLabelText('Rename thread Existing Tax Thread');
       fireEvent.change(renameInput, { target: { value: 'Renamed Tax Chat' } });
       fireEvent.click(screen.getByLabelText('Save thread title'));
-      expect(await screen.findByText('Renamed Tax Chat')).toBeInTheDocument();
+      const renamedMatches = await screen.findAllByText('Renamed Tax Chat');
+      expect(renamedMatches.length).toBeGreaterThan(0);
 
       // Delete historical thread
       fireEvent.click(screen.getByTestId('delete-thread-t-hist-1'));

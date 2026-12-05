@@ -421,6 +421,30 @@ export const AdvisorThreadsResponseSchema = z.object({
 });
 export type AdvisorThreadsResponse = z.infer<typeof AdvisorThreadsResponseSchema>;
 
+export const AdvisorKeyMetricSchema = z.object({
+  label: z.string(),
+  value: z.string(),
+  tone: z.enum(['neutral', 'positive', 'warning']).default('neutral'),
+});
+export type AdvisorKeyMetric = z.infer<typeof AdvisorKeyMetricSchema>;
+
+export const AdvisorSuggestedActionSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  kind: z.enum(['navigate', 'create_task', 'prompt']),
+  route: z.string().nullable().optional(),
+  task_title: z.string().nullable().optional(),
+  task_category: z.string().nullable().optional(),
+  prompt: z.string().nullable().optional(),
+});
+export type AdvisorSuggestedAction = z.infer<typeof AdvisorSuggestedActionSchema>;
+
+export const AdvisorGroundingStepSchema = z.object({
+  label: z.string(),
+  detail: z.string(),
+});
+export type AdvisorGroundingStep = z.infer<typeof AdvisorGroundingStepSchema>;
+
 export const AdvisorMessageSchema = z.object({
   id: z.string(),
   thread_id: z.string(),
@@ -430,6 +454,10 @@ export const AdvisorMessageSchema = z.object({
   provider_used: z.string().nullable().optional(),
   context_tags: z.array(z.string()).default([]),
   citations: z.array(DocumentCitationDTOSchema).default([]),
+  key_metrics: z.array(AdvisorKeyMetricSchema).default([]),
+  suggested_actions: z.array(AdvisorSuggestedActionSchema).default([]),
+  follow_ups: z.array(z.string()).default([]),
+  grounding_steps: z.array(AdvisorGroundingStepSchema).default([]),
   created_at: z.string(),
 });
 export type AdvisorMessage = z.infer<typeof AdvisorMessageSchema>;
@@ -446,3 +474,9 @@ export const AdvisorSendMessageResponseSchema = z.object({
   assistant_message: AdvisorMessageSchema,
 });
 export type AdvisorSendMessageResponse = z.infer<typeof AdvisorSendMessageResponseSchema>;
+
+export const AdvisorRegenerateResponseSchema = z.object({
+  thread: AdvisorThreadSchema,
+  assistant_message: AdvisorMessageSchema,
+});
+export type AdvisorRegenerateResponse = z.infer<typeof AdvisorRegenerateResponseSchema>;

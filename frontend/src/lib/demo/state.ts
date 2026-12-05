@@ -114,11 +114,50 @@ export const demoState = {
         id: 'demo-msg-2',
         thread_id: 'demo-thread-tax-2026',
         role: 'assistant' as const,
-        content:
-          'Based on your 2025 filed return and 2026 YTD RSU withholdings, your California withholding is projected to fall $2,850 short of the 110% FTB safe harbor. Making a $2,850 CA Q4 estimated payment by Jan 15 avoids underpayment penalties.',
+        content: [
+          '### California 110% Safe Harbor Summary',
+          '',
+          'Based on your **2025 filed return** and **2026 YTD RSU withholdings**, your California withholding is projected to fall **$2,850** short of the 110% FTB safe harbor.',
+          '',
+          '| Jurisdiction | 110% Safe Harbor | Projected Withheld | Q4 Gap |',
+          '| --- | ---: | ---: | ---: |',
+          '| Federal (IRS) | $84,200 | $85,100 | $0 |',
+          '| California (FTB) | $31,400 | $28,550 | $2,850 |',
+          '',
+          '> Making a **$2,850** CA Q4 estimated payment by **Jan 15** avoids underpayment penalties.',
+        ].join('\n'),
         model_used: 'gemma4:e4b',
         provider_used: 'ollama',
         context_tags: ['Taxes', 'Vault Docs'],
+        key_metrics: [
+          { label: 'CA Q4 Gap', value: '$2,850', tone: 'warning' as const },
+          { label: 'Fed Safe Harbor', value: 'Covered', tone: 'positive' as const },
+          { label: 'Due Date', value: 'Jan 15', tone: 'neutral' as const },
+        ],
+        suggested_actions: [
+          {
+            id: 'act-ca-q4',
+            label: 'Pay $2,850 CA Q4 Estimated Tax',
+            kind: 'create_task' as const,
+            task_title: 'Pay $2,850 CA Q4 estimated tax by Jan 15',
+            task_category: 'tax',
+          },
+          {
+            id: 'act-open-tax',
+            label: 'Open Tax Planner',
+            kind: 'navigate' as const,
+            route: '/tax',
+          },
+        ],
+        follow_ups: [
+          'How much would increasing my W-4 withholding cover instead?',
+          'Compare Federal vs. CA RSU supplemental withholding rates',
+        ],
+        grounding_steps: [
+          { label: 'Tax Profile & Safe Harbor', detail: '2025 Form 540 line 64 baseline × 110%' },
+          { label: 'YTD Paystubs', detail: 'Aggregated RSU supplemental & regular withholding' },
+          { label: 'Vault Search', detail: 'Matched 2025 Federal & CA Tax Return' },
+        ],
         citations: [
           {
             document_id: 'demo-doc-tax-2025',
@@ -179,6 +218,18 @@ export const demoState = {
       score: number;
       is_user_note: boolean;
     }>;
+    key_metrics?: Array<{ label: string; value: string; tone: 'neutral' | 'positive' | 'warning' }>;
+    suggested_actions?: Array<{
+      id: string;
+      label: string;
+      kind: 'navigate' | 'create_task' | 'prompt';
+      route?: string | null;
+      task_title?: string | null;
+      task_category?: string | null;
+      prompt?: string | null;
+    }>;
+    follow_ups?: string[];
+    grounding_steps?: Array<{ label: string; detail: string }>;
     created_at: string;
   }>>,
 };

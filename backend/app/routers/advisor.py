@@ -18,6 +18,7 @@ from app.services.advisor_chat_service import (
     get_starter_prompts,
     get_thread_detail,
     list_threads,
+    regenerate_latest_message,
     send_thread_message,
     update_thread,
 )
@@ -175,6 +176,15 @@ def post_advisor_thread_message(
         scope=payload.scope,
         context_preset=payload.context_preset,
     )
+
+
+@router.post("/advisor/threads/{thread_id}/regenerate")
+def post_advisor_thread_regenerate(
+    thread_id: str,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return regenerate_latest_message(db, ctx, thread_id)
 
 
 @router.get("/actions/pending")

@@ -331,3 +331,90 @@ def test_ask_documents_empty_vault_gemma_fallback(vault_env) -> None:
     )
     assert r_off.status_code == 200
     assert "No matching passages were found" in r_off.json()["answer"]
+
+
+def test_rich_structured_meta_and_regenerate_endpoint(vault_env) -> None:
+    app, c, csrf = vault_env
+
+    c.post(
+        "/api/v1/accounts/manual",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "institution_id": "vanguard",
+            "name": "Synthetic Index Brokerage",
+            "account_class": "investment",
+            "account_subtype": "brokerage",
+            "is_liability": False,
+            "current_balance_minor": 30_000_000,
+            "visibility": "household",
+        },
+    )
+
+    tid = c.post(
+        "/api/v1/advisor/threads",
+        headers={"X-CSRF-Token": csrf},
+        json={"scope": "household", "context_preset": "portfolio"},
+    ).json()["thread"]["id"]
+
+    # Regenerate on empty thread (no prior user message) -> 422
+    empty_regen = c.post(f"/api/v1/advisor/threads/{tid}/regenerate", headers={"X-CSRF-Token": csrf})
+    assert empty_regen.status_code == 422
+
+    # Send initial user message with mocked Ollama
+    llm_manager.update_settings(
+        provider="ollama",
+        base_url="http://127.0.0.1:11434",
+        model="gemma4:e4b",
+        timeout_seconds=15.0,
+    )
+    cm1, _ = _mock_ollama_client("### Portfolio Summary\n\n- **Balance:** $300,000")
+    with patch("app.services.llm_provider.httpx.Client", return_value=cm1):
+        m_res = c.post(
+            f"/api/v1/advisor/threads/{tid}/messages",
+            headers={"X-CSRF-Token": csrf},
+            json={"content": "Review my portfolio allocation"},
+        )
+    assert m_res.status_code == 200, m_res.text
+    asst1 = m_res.json()["assistant_message"]
+    assert len(asst1["key_metrics"]) >= 2
+    assert all(k["tone"] in ("neutral", "positive", "warning") for k in asst1["key_metrics"])
+    kinds = {a["kind"] for a in asst1["suggested_actions"]}
+    assert {"create_task", "navigate", "prompt"} <= kinds
+    assert len(asst1["follow_ups"]) >= 3
+    assert any("gemma4:e4b" in s["detail"] for s in asst1["grounding_steps"])
+
+    # Regenerate replaces trailing assistant message & logs AuditLog("advisor.chat_regenerate")
+    cm2, _ = _mock_ollama_client("### Regenerated Portfolio Summary\n\n| Metric | Value |\n| --- | --- |\n| Net Worth | **$300,000** |")
+    with patch("app.services.llm_provider.httpx.Client", return_value=cm2):
+        regen_res = c.post(f"/api/v1/advisor/threads/{tid}/regenerate", headers={"X-CSRF-Token": csrf})
+    assert regen_res.status_code == 200, regen_res.text
+    regen_data = regen_res.json()
+    assert regen_data["thread"]["message_count"] == 2
+    assert regen_data["assistant_message"]["id"] != asst1["id"]
+    assert "Regenerated Portfolio Summary" in regen_data["assistant_message"]["content"]
+    assert len(regen_data["assistant_message"]["key_metrics"]) >= 2
+    assert len(regen_data["assistant_message"]["grounding_steps"]) >= 3
+
+    # Cross-user 404 isolation on /regenerate
+    m_partner = c.post(
+        "/api/v1/household/members",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "display_name": "Sam",
+            "email": "sam-regen@example.com",
+            "passphrase": "partnerpassword123",
+            "role": "partner",
+        },
+    )
+    assert m_partner.status_code in (200, 201)
+    with TestClient(app, base_url="http://127.0.0.1:8420") as c_partner:
+        c_partner.post(
+            "/api/v1/vault/unlock",
+            json={"email": "sam-regen@example.com", "passphrase": "partnerpassword123"},
+        )
+        p_csrf = c_partner.get("/api/v1/auth/csrf").json()["csrf_token"]
+        assert c_partner.post(f"/api/v1/advisor/threads/{tid}/regenerate", headers={"X-CSRF-Token": p_csrf}).status_code == 404
+
+    with Session(app.state.vault_runtime.engine) as db:
+        actions = [row.action for row in db.scalars(select(AuditLog).where(AuditLog.target_id == tid)).all()]
+        assert "advisor.chat_regenerate" in actions

@@ -65,7 +65,11 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
     return buildChecklistResponse(params.get('member_id'));
   }
 
-  if (pathname.startsWith('/api/v1/checklist/') && pathname.endsWith('/status') && method === 'PATCH') {
+  if (
+    pathname.startsWith('/api/v1/checklist/') &&
+    pathname.endsWith('/status') &&
+    (method === 'POST' || method === 'PATCH')
+  ) {
     const taskKey = decodeURIComponent(pathname.split('/')[4] ?? '');
     const body = (options?.body ?? {}) as { status?: string };
     demoState.checklistItems = demoState.checklistItems.map((item) =>
@@ -248,7 +252,22 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
       created_at: now,
     };
     const totals = getScopeTotals(body.scope ?? scope);
-    const replyContent = `In ${body.scope ?? scope} view, your net worth is $${Math.round(totals.nw / 100).toLocaleString()} (assets $${Math.round(totals.assets / 100).toLocaleString()}, liabilities $${Math.round(totals.liabilities / 100).toLocaleString()}). Analyzed locally with ${demoState.llmSettings.model || 'gemma4:e4b'} using ${preset} context.`;
+    const nwFmt = `$${Math.round(totals.nw / 100).toLocaleString()}`;
+    const assetsFmt = `$${Math.round(totals.assets / 100).toLocaleString()}`;
+    const liabFmt = `$${Math.round(totals.liabilities / 100).toLocaleString()}`;
+    const replyContent = [
+      `### ${preset === 'all' ? 'Household Financial' : preset.toUpperCase()} Analysis`,
+      '',
+      `In **${body.scope ?? scope}** view, your net worth stands at **${nwFmt}** across encrypted accounts.`,
+      '',
+      '| Metric | Amount |',
+      '| --- | ---: |',
+      `| Total Assets | ${assetsFmt} |`,
+      `| Total Liabilities | ${liabFmt} |`,
+      `| Net Worth | ${nwFmt} |`,
+      '',
+      `- Synthesized locally with \`${demoState.llmSettings.model || 'gemma4:e4b'}\` using **${preset}** context.`,
+    ].join('\n');
     const assistantMsg = {
       id: `demo-msg-a-${Date.now() + 1}`,
       thread_id: threadId,
@@ -257,6 +276,35 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
       model_used: demoState.llmSettings.model || 'gemma4:e4b',
       provider_used: demoState.llmSettings.provider || 'ollama',
       context_tags: ['Net Worth', 'Portfolio', 'Taxes'],
+      key_metrics: [
+        { label: 'Net Worth', value: nwFmt, tone: 'positive' as const },
+        { label: 'Assets', value: assetsFmt, tone: 'neutral' as const },
+        { label: 'Liabilities', value: liabFmt, tone: 'neutral' as const },
+      ],
+      suggested_actions: [
+        {
+          id: `act-review-${Date.now()}`,
+          label: 'Inspect Portfolio & Allocation',
+          kind: 'navigate' as const,
+          route: '/portfolio',
+        },
+        {
+          id: `act-task-${Date.now()}`,
+          label: 'Schedule Quarterly Rebalance',
+          kind: 'create_task' as const,
+          task_title: 'Review quarterly portfolio & tax allocation',
+          task_category: 'portfolio',
+        },
+      ],
+      follow_ups: [
+        'Where is our largest tax-saving opportunity this year?',
+        'Break down our cash reserves and emergency runway',
+      ],
+      grounding_steps: [
+        { label: 'SQLCipher Ledger', detail: `Queried ${body.scope ?? scope} accounts & balances` },
+        { label: 'Portfolio & Tax Context', detail: `Applied ${preset} context preset` },
+        { label: 'Local Gemma 4', detail: `Generated response via ${demoState.llmSettings.model || 'gemma4:e4b'}` },
+      ],
       citations: [],
       created_at: now,
     };
@@ -278,6 +326,50 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
       user_message: userMsg,
       assistant_message: assistantMsg,
     };
+  }
+
+  const threadRegenerateMatch = pathname.match(/^\/api\/v1\/advisor\/threads\/([^/]+)\/regenerate$/);
+  if (threadRegenerateMatch && method === 'POST') {
+    const threadId = decodeURIComponent(threadRegenerateMatch[1]!);
+    const thread = demoState.advisorThreads.find((t) => t.id === threadId);
+    if (!thread) {
+      return { error: 'Thread not found' };
+    }
+    const existing = demoState.advisorMessages[threadId] ?? [];
+    const lastUser = [...existing].reverse().find((m) => m.role === 'user');
+    const now = new Date().toISOString();
+    const totals = getScopeTotals(scope);
+    const nwFmt = `$${Math.round(totals.nw / 100).toLocaleString()}`;
+    const regenerated = {
+      id: `demo-msg-regen-${Date.now()}`,
+      thread_id: threadId,
+      role: 'assistant' as const,
+      content: `### Regenerated Analysis\n\nRe-evaluated **${lastUser?.content ?? thread.title}** against your current **${nwFmt}** net worth in **${scope}** view.`,
+      model_used: demoState.llmSettings.model || 'gemma4:e4b',
+      provider_used: demoState.llmSettings.provider || 'ollama',
+      context_tags: ['Net Worth', 'Regenerated'],
+      key_metrics: [{ label: 'Net Worth', value: nwFmt, tone: 'positive' as const }],
+      suggested_actions: [],
+      follow_ups: ['Show tax-loss harvesting opportunities'],
+      grounding_steps: [{ label: 'Re-grounded Context', detail: 'Refreshed local ledger snapshot' }],
+      citations: [],
+      created_at: now,
+    };
+    const withoutLastAssistant =
+      existing.length > 0 && existing[existing.length - 1]!.role === 'assistant'
+        ? existing.slice(0, -1)
+        : existing;
+    demoState.advisorMessages[threadId] = [...withoutLastAssistant, regenerated];
+    const updatedThread = {
+      ...thread,
+      message_count: demoState.advisorMessages[threadId]!.length,
+      last_message_preview: regenerated.content.slice(0, 90),
+      updated_at: now,
+    };
+    demoState.advisorThreads = demoState.advisorThreads.map((t) =>
+      t.id === threadId ? updatedThread : t,
+    );
+    return { thread: updatedThread, assistant_message: regenerated };
   }
 
   const threadMatch = pathname.match(/^\/api\/v1\/advisor\/threads\/([^/]+)$/);
