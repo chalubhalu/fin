@@ -2,6 +2,28 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.8.0] - 2026-12-05
+
+### Added
+- **Zero-Setup Local AI (Google Gemma 4 E4B Default):**
+  - Switched default Local AI settings to `provider="ollama"` and `model="gemma4:e4b"` (with `gemma4:e2b` lighter option) across backend (`llm_provider.py`), frontend (`LocalLlmCard.tsx`, schemas, demo fixtures), and `README.md`.
+  - Added `/api/v1/system/llm/discover` and 1-click `/api/v1/system/llm/pull` streaming progress endpoints, plus automatic loopback provisioning (`ensure_local_gemma4`, `--no-ai` opt-out) in `start.sh` and 1.5s connect timeouts for instant offline BM25 fallback.
+- **Official Market Quote Providers & PolicyEngine-Synced Tax Tables:**
+  - Added optional **Finnhub** and **Tiingo** official REST market data providers with configurable `FIN_QUOTE_PROVIDER` fallback chain (`finnhub -> tiingo -> yfinance -> stooq`), circuit breaker for unofficial `yfinance` endpoints, and Settings/Accounts status integration.
+  - Added versioned PolicyEngine-backed Federal and California `2025–2027` JSON tax tables (`backend/app/data/tax_tables/`) and GitHub Actions sync workflow (`scripts/sync_tax_tables.py`).
+
+### Changed & Fixed
+- **CashflowSankey Overhaul:**
+  - Rewrote Sankey node layout in `sankeyHelpers.ts` and `CashflowSankey.tsx` with `ResizeObserver` responsive width, dynamic `nodePadding`, exclusive right-side label lanes (preventing inter-column label collisions), 2-pass 1D vertical relaxation with subtle elbow leader lines, and clickable label hit-boxes (`pointerEvents` enabled on names, dollar amounts, and padding).
+- **Continuous Solid NetWorthChart:**
+  - Removed dashed line styling on historical Net Worth curves when stale accounts exist; switched gridlines and series to solid continuous strokes, added Assets/Liabilities hover tooltip breakdown, and moved stale-account status to a clean header pill (`networth-stale-pill`).
+- **Stale Account Semantics & Banner Alignment:**
+  - Updated `is_account_stale` in `shared.py` to exclude inactive/closed accounts and use a `35`-day monthly statement window (`MANUAL_STALE_AFTER_DAYS = 35`) for `manual` accounts vs `7` days for connected accounts.
+  - Passed `acct.is_stale` into `SyncHealthBadge` on `AccountsPage` (`Stale · …` / `Manual · Stale · …`) and listed affected account names inline in Home's `OverviewPage` attention banner.
+- **Packaging, Reliability & Documentation:**
+  - Fixed SPA fallback so unknown `/api/*` `PUT`/`POST`/`PATCH`/`DELETE` routes return JSON `404` instead of `405`.
+  - Pinned `sqlcipher3>=0.6.5` binary wheels, modularized remaining heavy modules, and clarified Plaid Limited Production OAuth bank limits and Statement Mode fallback in `README.md`.
+
 ## [3.7.0] - 2026-12-03
 
 ### Added
