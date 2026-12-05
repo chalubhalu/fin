@@ -8,6 +8,7 @@ import {
   formatNetWorthTooltipDate,
 } from '../NetWorthChart';
 import { OverviewPage } from '../../../features/overview/OverviewPage';
+import { SyncHealthBadge } from '../../ui/SyncHealthBadge';
 import { useUiStore } from '../../../stores/ui-store';
 import { buildSankeyGraph, computeSankeyLabelLayouts, type SankeyLinkDatum, type SankeyNodeDatum } from '../sankey/sankeyHelpers';
 
@@ -546,5 +547,19 @@ describe('v2.26.0 NetWorthChart Dynamic Y-Axis, Intraday Ticks & Overview 1D Bad
       const currTop = curr.y - (curr.compact ? 10 : 17);
       expect(currTop).toBeGreaterThanOrEqual(prevBot);
     }
+  });
+
+  it('SyncHealthBadge honors isStale flag across fresh and manual health states', () => {
+    const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000).toISOString();
+    const { rerender, container } = render(
+      <SyncHealthBadge health="fresh" lastSyncedAt={tenDaysAgo} isStale={true} />,
+    );
+    expect(container).toHaveTextContent(/^Stale · /);
+
+    rerender(<SyncHealthBadge health="manual" lastSyncedAt={tenDaysAgo} isStale={true} />);
+    expect(container).toHaveTextContent(/^Manual · Stale · /);
+
+    rerender(<SyncHealthBadge health="fresh" lastSyncedAt={tenDaysAgo} isStale={false} />);
+    expect(container).toHaveTextContent(/^Synced /);
   });
 });

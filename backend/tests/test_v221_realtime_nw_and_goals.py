@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -10,8 +10,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.db.models import BalanceSnapshot, Holding, PaystubSnapshot, Security, SecurityQuote, Transaction, User
+from app.db.models import Account, BalanceSnapshot, Holding, PaystubSnapshot, Security, SecurityQuote, Transaction, User
 from app.main import create_app
+from app.services.analytics.shared import is_account_stale
 from app.services.market_data import refresh_portfolio_quotes
 from tests.conftest import init_and_get_csrf
 
@@ -245,3 +246,27 @@ def test_annual_goals_my529_ytd_and_age_aware_per_partner_mega_backdoor(tmp_path
         assert by_key_c["401k_pretax"]["target_minor"] == 3_250_000 + 3_575_000
         assert by_key_c["mega_backdoor"]["target_minor"] == 8_000_000 - 2_450_000 - 1_225_000
         assert by_key_c["ira"]["target_minor"] == 800_000 + 800_000
+
+
+def test_is_account_stale_semantics() -> None:
+    """Inactive accounts never stale; manual accounts use 35d window; connected accounts use 7d window."""
+    now = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    ts_10d = (now - timedelta(days=10)).isoformat()
+    ts_40d = (now - timedelta(days=40)).isoformat()
+
+    assert not is_account_stale(
+        Account(name="Closed", sync_health="stale", is_active=False, last_synced_at=ts_40d),
+        now=now,
+    )
+    assert not is_account_stale(
+        Account(name="Manual 10d", sync_health="manual", is_active=True, last_synced_at=ts_10d),
+        now=now,
+    )
+    assert is_account_stale(
+        Account(name="Manual 40d", sync_health="manual", is_active=True, last_synced_at=ts_40d),
+        now=now,
+    )
+    assert is_account_stale(
+        Account(name="Plaid 10d", sync_health="fresh", is_active=True, last_synced_at=ts_10d),
+        now=now,
+    )

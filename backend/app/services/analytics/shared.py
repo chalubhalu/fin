@@ -14,6 +14,7 @@ from app.db.models import (
 )
 
 STALE_AFTER_DAYS = 7
+MANUAL_STALE_AFTER_DAYS = 35
 ZERO_DECIMAL_CURRENCIES = {"JPY", "KRW", "VND", "CLP", "ISK", "TWD"}
 
 
@@ -41,6 +42,8 @@ def attribute_minor(amount_minor: int, split_bps: int) -> int:
 
 
 def is_account_stale(account: Account, now: datetime | None = None) -> bool:
+    if account.is_active is False:
+        return False
     if account.sync_health == "stale":
         return True
     if not account.last_synced_at:
@@ -48,7 +51,12 @@ def is_account_stale(account: Account, now: datetime | None = None) -> bool:
     try:
         ref = now or datetime.now(UTC)
         synced = datetime.fromisoformat(account.last_synced_at)
-        return (ref - synced) > timedelta(days=STALE_AFTER_DAYS)
+        if synced.tzinfo is None:
+            synced = synced.replace(tzinfo=UTC)
+        threshold_days = (
+            MANUAL_STALE_AFTER_DAYS if account.sync_health == "manual" else STALE_AFTER_DAYS
+        )
+        return (ref - synced) > timedelta(days=threshold_days)
     except Exception:
         return False
 

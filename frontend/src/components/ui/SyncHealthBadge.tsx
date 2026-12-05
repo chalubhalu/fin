@@ -5,10 +5,11 @@ import { formatRelativeTime } from '../../lib/money';
 interface SyncHealthBadgeProps {
   health: SyncHealth;
   lastSyncedAt: string | null;
+  isStale?: boolean;
   onReconnect?: () => void;
 }
 
-export function SyncHealthBadge({ health, lastSyncedAt, onReconnect }: SyncHealthBadgeProps) {
+export function SyncHealthBadge({ health, lastSyncedAt, isStale, onReconnect }: SyncHealthBadgeProps) {
   const rel = formatRelativeTime(lastSyncedAt);
 
   if (health === 'mfa_required') {
@@ -43,21 +44,6 @@ export function SyncHealthBadge({ health, lastSyncedAt, onReconnect }: SyncHealt
     );
   }
 
-  if (health === 'stale') {
-    return (
-      <span
-        className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
-        style={{
-          backgroundColor: 'var(--status-stale-bg)',
-          color: 'var(--status-stale)',
-        }}
-      >
-        <Clock className="h-3 w-3" />
-        <span>Stale · {rel}</span>
-      </span>
-    );
-  }
-
   if (health === 'error') {
     return (
       <span
@@ -69,6 +55,21 @@ export function SyncHealthBadge({ health, lastSyncedAt, onReconnect }: SyncHealt
       >
         <XCircle className="h-3 w-3" />
         <span>Sync Error</span>
+      </span>
+    );
+  }
+
+  if (health === 'stale' || Boolean(isStale)) {
+    return (
+      <span
+        className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
+        style={{
+          backgroundColor: 'var(--status-stale-bg)',
+          color: 'var(--status-stale)',
+        }}
+      >
+        <Clock className="h-3 w-3" />
+        <span>{health === 'manual' ? `Manual · Stale · ${rel}` : `Stale · ${rel}`}</span>
       </span>
     );
   }

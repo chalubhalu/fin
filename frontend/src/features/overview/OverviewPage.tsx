@@ -351,7 +351,14 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
       }),
   });
 
-  const staleCount = accountsQuery.data?.accounts.filter((a) => a.is_stale).length ?? 0;
+  const attentionAccounts = (accountsQuery.data?.accounts ?? []).filter(
+    (a) =>
+      a.is_active !== false &&
+      (a.is_stale || a.sync_health === 'mfa_required' || a.sync_health === 'error'),
+  );
+  const staleCount = attentionAccounts.length;
+  const attentionNames = attentionAccounts.slice(0, 3).map((a) => a.name);
+  const extraAttentionCount = Math.max(0, staleCount - attentionNames.length);
   const heroMinor =
     hoveredPoint?.net_worth_minor ??
     nwRealtime.data?.net_worth_minor ??
@@ -434,7 +441,11 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
         >
           <span>
             {staleCount} {staleCount === 1 ? 'account has' : 'accounts have'} stale balances or
-            pending updates.
+            pending updates
+            {attentionNames.length > 0
+              ? `: ${attentionNames.join(', ')}${extraAttentionCount > 0 ? ` +${extraAttentionCount} more` : ''}`
+              : ''}
+            .
           </span>
           <button
             type="button"

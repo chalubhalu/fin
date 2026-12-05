@@ -773,7 +773,11 @@ export function AccountsPage({
                       )}
                     </div>
                     <div className="mt-1 flex items-center gap-2 flex-wrap">
-                      <SyncHealthBadge health={acct.sync_health} lastSyncedAt={acct.last_synced_at} />
+                      <SyncHealthBadge
+                        health={acct.sync_health}
+                        lastSyncedAt={acct.last_synced_at}
+                        isStale={acct.is_stale}
+                      />
                       {(() => {
                         const isInvAcct =
                           acct.account_class === 'investment' ||
