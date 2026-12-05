@@ -1046,6 +1046,16 @@ function CashflowSankeyImpl({
                             pointerEvents="none"
                           />
                         )}
+                        {showText && (
+                          <rect
+                            x={haloX}
+                            y={labelY - haloH / 2}
+                            width={haloW}
+                            height={haloH}
+                            rx={5}
+                            fill="transparent"
+                          />
+                        )}
                         {showText && (isHoveredNode || isSelected) && (
                           <rect
                             x={haloX}
@@ -1057,7 +1067,6 @@ function CashflowSankeyImpl({
                             fillOpacity={0.94}
                             stroke="var(--border-subtle)"
                             strokeWidth={0.75}
-                            pointerEvents="none"
                           />
                         )}
                         {showText &&
@@ -1069,7 +1078,6 @@ function CashflowSankeyImpl({
                               fontSize={10.5}
                               fontWeight={500}
                               textAnchor={textAnchor}
-                              pointerEvents="none"
                               fill="var(--text-primary)"
                             >
                               {shownName}
@@ -1083,7 +1091,6 @@ function CashflowSankeyImpl({
                               x={labelX}
                               y={labelY}
                               textAnchor={textAnchor}
-                              pointerEvents="none"
                             >
                               <tspan
                                 x={labelX}

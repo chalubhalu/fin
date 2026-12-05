@@ -1591,6 +1591,12 @@ describe('v1.8.0 Alphanso-Style CashflowSankey & data_source', () => {
     expect(container).toHaveTextContent('$15,000');
     expect(container).toHaveTextContent('Savings');
     expect(container).toHaveTextContent('$6,000');
+
+    const w2Label = screen.getByText('W-2 Salary');
+    const textEl = w2Label.closest('text');
+    expect(textEl?.getAttribute('pointer-events')).toBeNull();
+    fireEvent.click(w2Label);
+    expect(screen.getByTestId('sankey-node-src-w2').querySelector('rect[stroke="var(--text-primary)"]')).not.toBeNull();
   });
 });
 
