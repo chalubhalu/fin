@@ -66,6 +66,121 @@ export const demoState = {
   vaultBackups: INITIAL_VAULT_BACKUPS.map((b) => ({ ...b })),
   strictOfflineMode: false,
   egressLogs: INITIAL_EGRESS_LOGS.map((e) => ({ ...e })),
+  advisorThreads: [
+    {
+      id: 'demo-thread-tax-2026',
+      title: 'CA Safe Harbor & Q4 Estimated Tax',
+      scope: 'household',
+      context_preset: 'tax',
+      message_count: 2,
+      last_message_preview: 'Based on your 2025 filed return and 2026 YTD RSU withholdings...',
+      created_at: '2026-11-28T18:00:00Z',
+      updated_at: '2026-11-28T18:01:00Z',
+    },
+    {
+      id: 'demo-thread-portfolio',
+      title: 'Portfolio Concentration & TLH Check',
+      scope: 'household',
+      context_preset: 'portfolio',
+      message_count: 2,
+      last_message_preview: 'Your core index allocation is 98.5% low-cost ETFs...',
+      created_at: '2026-11-25T14:30:00Z',
+      updated_at: '2026-11-25T14:31:00Z',
+    },
+  ] as Array<{
+    id: string;
+    title: string;
+    scope: 'household' | 'mine' | 'partner';
+    context_preset: string;
+    message_count: number;
+    last_message_preview: string | null;
+    created_at: string;
+    updated_at: string;
+  }>,
+  advisorMessages: {
+    'demo-thread-tax-2026': [
+      {
+        id: 'demo-msg-1',
+        thread_id: 'demo-thread-tax-2026',
+        role: 'user' as const,
+        content: 'Do I owe a California Q4 estimated tax payment to hit the 110% safe harbor?',
+        model_used: null,
+        provider_used: null,
+        context_tags: ['Taxes'],
+        citations: [],
+        created_at: '2026-11-28T18:00:00Z',
+      },
+      {
+        id: 'demo-msg-2',
+        thread_id: 'demo-thread-tax-2026',
+        role: 'assistant' as const,
+        content:
+          'Based on your 2025 filed return and 2026 YTD RSU withholdings, your California withholding is projected to fall $2,850 short of the 110% FTB safe harbor. Making a $2,850 CA Q4 estimated payment by Jan 15 avoids underpayment penalties.',
+        model_used: 'gemma4:e4b',
+        provider_used: 'ollama',
+        context_tags: ['Taxes', 'Vault Docs'],
+        citations: [
+          {
+            document_id: 'demo-doc-tax-2025',
+            title: '2025 Federal & CA Tax Return',
+            category: 'tax_returns' as const,
+            document_date: '2026-04-10',
+            version_number: 1,
+            section_label: 'CA Form 540 Line 64',
+            snippet: '2025 California total tax liability recorded for 110% safe harbor baseline.',
+            score: 0.94,
+            is_user_note: false,
+          },
+        ],
+        created_at: '2026-11-28T18:01:00Z',
+      },
+    ],
+    'demo-thread-portfolio': [
+      {
+        id: 'demo-msg-3',
+        thread_id: 'demo-thread-portfolio',
+        role: 'user' as const,
+        content: 'How is our household portfolio positioned across asset classes?',
+        model_used: null,
+        provider_used: null,
+        context_tags: ['Portfolio'],
+        citations: [],
+        created_at: '2026-11-25T14:30:00Z',
+      },
+      {
+        id: 'demo-msg-4',
+        thread_id: 'demo-thread-portfolio',
+        role: 'assistant' as const,
+        content:
+          'Your core index allocation is 98.5% low-cost ETFs with a 0.04% weighted expense ratio. Consider trimming any vested RSU concentration above 10% and harvesting short-term losses before Dec 31.',
+        model_used: 'gemma4:e4b',
+        provider_used: 'ollama',
+        context_tags: ['Portfolio', 'Net Worth'],
+        citations: [],
+        created_at: '2026-11-25T14:31:00Z',
+      },
+    ],
+  } as Record<string, Array<{
+    id: string;
+    thread_id: string;
+    role: 'user' | 'assistant';
+    content: string;
+    model_used: string | null;
+    provider_used: string | null;
+    context_tags: string[];
+    citations: Array<{
+      document_id: string;
+      title: string;
+      category: 'paystubs_w2' | 'tax_returns' | 'bank_credit_statements' | 'portfolio_statements' | 'insurance_benefits' | 'other';
+      document_date: string;
+      version_number: number;
+      section_label: string;
+      snippet: string;
+      score: number;
+      is_user_note: boolean;
+    }>;
+    created_at: string;
+  }>>,
 };
 
 export function computeDemoBayesSuggestions(

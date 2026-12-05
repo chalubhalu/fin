@@ -12,6 +12,15 @@ from sqlalchemy.orm import Session
 from app.db.models import AdvisorDismissal, AuditLog
 from app.db.repository import ViewerContext, validate_scope
 from app.security.auth import get_db, get_viewer_context
+from app.services.advisor_chat_service import (
+    create_thread,
+    delete_thread,
+    get_starter_prompts,
+    get_thread_detail,
+    list_threads,
+    send_thread_message,
+    update_thread,
+)
 from app.services.advisor_service import generate_recommendations
 from app.services.pending_actions_service import (
     create_custom_checklist_task,
@@ -64,6 +73,108 @@ def post_dismiss_recommendation(
         )
         db.commit()
     return {"id": rec_id, "dismissed": True}
+
+
+class AdvisorThreadCreateRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    scope: Literal["household", "mine", "partner"] = "household"
+    context_preset: Literal["all", "portfolio", "tax", "cashflow", "retirement", "documents"] = "all"
+
+
+class AdvisorThreadUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    scope: Literal["household", "mine", "partner"] | None = None
+    context_preset: Literal["all", "portfolio", "tax", "cashflow", "retirement", "documents"] | None = None
+
+
+class AdvisorMessageCreateRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=4000)
+    scope: Literal["household", "mine", "partner"] | None = None
+    context_preset: Literal["all", "portfolio", "tax", "cashflow", "retirement", "documents"] | None = None
+
+
+@router.get("/advisor/prompts")
+def get_advisor_prompts(
+    scope: str = Query(default="household"),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return get_starter_prompts(db, ctx, scope=validate_scope(scope))
+
+
+@router.get("/advisor/threads")
+def get_advisor_threads(
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return list_threads(db, ctx)
+
+
+@router.post("/advisor/threads", status_code=201)
+def post_advisor_thread(
+    payload: AdvisorThreadCreateRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return create_thread(
+        db,
+        ctx,
+        title=payload.title,
+        scope=payload.scope,
+        context_preset=payload.context_preset,
+    )
+
+
+@router.get("/advisor/threads/{thread_id}")
+def get_advisor_thread_detail(
+    thread_id: str,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return get_thread_detail(db, ctx, thread_id)
+
+
+@router.patch("/advisor/threads/{thread_id}")
+def patch_advisor_thread(
+    thread_id: str,
+    payload: AdvisorThreadUpdateRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return update_thread(
+        db,
+        ctx,
+        thread_id,
+        title=payload.title,
+        scope=payload.scope,
+        context_preset=payload.context_preset,
+    )
+
+
+@router.delete("/advisor/threads/{thread_id}")
+def delete_advisor_thread(
+    thread_id: str,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return delete_thread(db, ctx, thread_id)
+
+
+@router.post("/advisor/threads/{thread_id}/messages")
+def post_advisor_thread_message(
+    thread_id: str,
+    payload: AdvisorMessageCreateRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return send_thread_message(
+        db,
+        ctx,
+        thread_id,
+        content=payload.content,
+        scope=payload.scope,
+        context_preset=payload.context_preset,
+    )
 
 
 @router.get("/actions/pending")

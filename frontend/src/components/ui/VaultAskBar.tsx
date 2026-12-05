@@ -69,7 +69,7 @@ export function VaultAskBar({
           <div>
             <h3 className="text-sm font-semibold">Ask Your Financial Vault (Local Encrypted RAG)</h3>
             <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-              100% local BM25 search across SQLCipher-encrypted documents &amp; your notes — zero external LLM calls
+              100% local encrypted search &amp; Gemma 4 synthesis — zero cloud LLM calls
             </p>
           </div>
         </div>

@@ -763,6 +763,36 @@ def ask_documents(
 ) -> dict[str, Any]:
     citations = search_documents(db, ctx, query=query, scope=scope, category=category, top_k=top_k)
     if not citations:
+        from app.services.llm_provider import llm_manager
+
+        llm_cfg = llm_manager.get_settings_dto()
+        if llm_cfg.get("provider") != "disabled":
+            from app.services.advisor_chat_service import build_financial_context_snapshot
+
+            context_text, _tags, _cits, _metrics = build_financial_context_snapshot(
+                db,
+                ctx,
+                scope=scope,
+                context_preset="all",
+                query=query,
+            )
+            system_prompt = (
+                "You are Fin, a concise, read-only local financial assistant. "
+                "No vault document excerpts matched the query, so answer concisely using the live encrypted financial snapshot below. "
+                "If the snapshot does not contain the answer, say so clearly.\n\n"
+                f"=== LOCAL FINANCIAL SNAPSHOT ({scope}) ===\n{context_text}"
+            )
+            llm_res = llm_manager.generate_chat_answer(
+                system_prompt=system_prompt,
+                messages=[{"role": "user", "content": query}],
+            )
+            if llm_res is not None:
+                return {
+                    "query": query,
+                    "scope": scope,
+                    "answer": llm_res[0],
+                    "citations": [],
+                }
         return {
             "query": query,
             "scope": scope,

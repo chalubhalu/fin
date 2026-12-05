@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
 
@@ -12,8 +13,16 @@ from app.db.engine import create_sqlcipher_engine
 from app.db.migrate import ensure_schema
 from app.db.models import Base
 from app.main import create_app
+from app.services.llm_provider import llm_manager
 from app.services.pdf_parser import MAX_PDF_BYTES
 from tests.conftest import init_and_get_csrf
+
+
+@pytest.fixture(autouse=True)
+def _disable_live_ollama_for_deterministic_rag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep v0.14 BM25 RAG tests deterministic even when a live local Ollama server is running."""
+    monkeypatch.setattr(llm_manager, "generate_rag_answer", lambda **_kwargs: None)
+    monkeypatch.setattr(llm_manager, "generate_chat_answer", lambda **_kwargs: None)
 
 
 def _build_pdf(lines: list[str], *, pages: int = 1) -> bytes:

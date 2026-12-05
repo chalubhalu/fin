@@ -159,6 +159,162 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
     return { ok: true };
   }
 
+  if (pathname === '/api/v1/advisor/prompts') {
+    return {
+      scope,
+      prompts: [
+        {
+          id: 'prompt-nw-health',
+          title: 'Net Worth & Liquidity Check',
+          prompt: 'How many months of runway do our liquid cash reserves cover, and where is our net worth concentrated?',
+          context_preset: 'all',
+          category: 'Overview',
+        },
+        {
+          id: 'prompt-tax-harbor',
+          title: 'Safe Harbor Tax Gap',
+          prompt: 'Are we on track for the 110% federal and California safe harbor based on our 2025 return and YTD paystubs?',
+          context_preset: 'tax',
+          category: 'Taxes',
+        },
+        {
+          id: 'prompt-portfolio-risk',
+          title: 'Portfolio & RSU Concentration',
+          prompt: 'Summarize our asset allocation, fee drag, and any single-stock concentration risks.',
+          context_preset: 'portfolio',
+          category: 'Portfolio',
+        },
+        {
+          id: 'prompt-cashflow-rate',
+          title: 'Savings Rate & Burn',
+          prompt: 'What is our current monthly savings rate and largest discretionary spending category?',
+          context_preset: 'cashflow',
+          category: 'Cashflow',
+        },
+      ],
+    };
+  }
+
+  if (pathname === '/api/v1/advisor/threads' && method === 'GET') {
+    return { threads: demoState.advisorThreads };
+  }
+
+  if (pathname === '/api/v1/advisor/threads' && method === 'POST') {
+    const body = (options?.body ?? {}) as {
+      title?: string;
+      scope?: 'household' | 'mine' | 'partner';
+      context_preset?: string;
+    };
+    const now = new Date().toISOString();
+    const created = {
+      id: `demo-thread-${Date.now()}`,
+      title: body.title?.trim() || 'New Advisor Chat',
+      scope: body.scope ?? scope,
+      context_preset: body.context_preset ?? 'all',
+      message_count: 0,
+      last_message_preview: null,
+      created_at: now,
+      updated_at: now,
+    };
+    demoState.advisorThreads = [created, ...demoState.advisorThreads];
+    demoState.advisorMessages[created.id] = [];
+    return { thread: created };
+  }
+
+  const threadMessagesMatch = pathname.match(/^\/api\/v1\/advisor\/threads\/([^/]+)\/messages$/);
+  if (threadMessagesMatch && method === 'POST') {
+    const threadId = decodeURIComponent(threadMessagesMatch[1]!);
+    const body = (options?.body ?? {}) as {
+      content?: string;
+      scope?: 'household' | 'mine' | 'partner';
+      context_preset?: string;
+    };
+    const content = (body.content ?? '').trim();
+    const now = new Date().toISOString();
+    const thread = demoState.advisorThreads.find((t) => t.id === threadId);
+    if (!thread) {
+      return { error: 'Thread not found' };
+    }
+    const preset = body.context_preset ?? thread.context_preset ?? 'all';
+    const userMsg = {
+      id: `demo-msg-u-${Date.now()}`,
+      thread_id: threadId,
+      role: 'user' as const,
+      content,
+      model_used: null,
+      provider_used: null,
+      context_tags: [preset === 'all' ? 'Net Worth' : preset],
+      citations: [],
+      created_at: now,
+    };
+    const totals = getScopeTotals(body.scope ?? scope);
+    const replyContent = `In ${body.scope ?? scope} view, your net worth is $${Math.round(totals.nw / 100).toLocaleString()} (assets $${Math.round(totals.assets / 100).toLocaleString()}, liabilities $${Math.round(totals.liabilities / 100).toLocaleString()}). Analyzed locally with ${demoState.llmSettings.model || 'gemma4:e4b'} using ${preset} context.`;
+    const assistantMsg = {
+      id: `demo-msg-a-${Date.now() + 1}`,
+      thread_id: threadId,
+      role: 'assistant' as const,
+      content: replyContent,
+      model_used: demoState.llmSettings.model || 'gemma4:e4b',
+      provider_used: demoState.llmSettings.provider || 'ollama',
+      context_tags: ['Net Worth', 'Portfolio', 'Taxes'],
+      citations: [],
+      created_at: now,
+    };
+    const existing = demoState.advisorMessages[threadId] ?? [];
+    demoState.advisorMessages[threadId] = [...existing, userMsg, assistantMsg];
+    const updatedThread = {
+      ...thread,
+      title: thread.message_count === 0 && content ? content.slice(0, 48) : thread.title,
+      context_preset: preset,
+      message_count: demoState.advisorMessages[threadId]!.length,
+      last_message_preview: replyContent.slice(0, 90),
+      updated_at: now,
+    };
+    demoState.advisorThreads = demoState.advisorThreads.map((t) =>
+      t.id === threadId ? updatedThread : t,
+    );
+    return {
+      thread: updatedThread,
+      user_message: userMsg,
+      assistant_message: assistantMsg,
+    };
+  }
+
+  const threadMatch = pathname.match(/^\/api\/v1\/advisor\/threads\/([^/]+)$/);
+  if (threadMatch) {
+    const threadId = decodeURIComponent(threadMatch[1]!);
+    const thread = demoState.advisorThreads.find((t) => t.id === threadId);
+    if (method === 'GET' && thread) {
+      return {
+        thread,
+        messages: demoState.advisorMessages[threadId] ?? [],
+      };
+    }
+    if (method === 'PATCH' && thread) {
+      const body = (options?.body ?? {}) as {
+        title?: string;
+        scope?: 'household' | 'mine' | 'partner';
+        context_preset?: string;
+      };
+      const updated = {
+        ...thread,
+        ...(body.title ? { title: body.title.trim() } : {}),
+        ...(body.scope ? { scope: body.scope } : {}),
+        ...(body.context_preset ? { context_preset: body.context_preset } : {}),
+        updated_at: new Date().toISOString(),
+      };
+      demoState.advisorThreads = demoState.advisorThreads.map((t) =>
+        t.id === threadId ? updated : t,
+      );
+      return { thread: updated };
+    }
+    if (method === 'DELETE') {
+      demoState.advisorThreads = demoState.advisorThreads.filter((t) => t.id !== threadId);
+      delete demoState.advisorMessages[threadId];
+      return { deleted: true, id: threadId };
+    }
+  }
+
   if (pathname === '/api/v1/credit/summary') {
     return buildCreditSummary(scope);
   }

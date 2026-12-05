@@ -484,5 +484,85 @@ class LocalLlmManager:
         except Exception:
             return None
 
+    def generate_chat_answer(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        timeout_seconds: float | None = None,
+    ) -> tuple[str, str, str] | None:
+        """Run multi-turn local chat synthesis over Ollama /api/chat or OpenAI-compat /chat/completions."""
+        eff, _ = self._effective_settings()
+        if eff.provider == "disabled" or not eff.model:
+            return None
+
+        try:
+            clean_url = validate_loopback_base_url(eff.base_url, provider=eff.provider)
+        except Exception:
+            return None
+
+        chat_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        for m in messages:
+            role = str(m.get("role") or "user").strip().lower()
+            if role not in ("user", "assistant", "system"):
+                role = "user"
+            content = str(m.get("content") or "").strip()
+            if content:
+                chat_messages.append({"role": role, "content": content})
+
+        if eff.provider == "ollama":
+            endpoint = f"{clean_url.rstrip('/')}/api/chat"
+            body: dict[str, Any] = {
+                "model": eff.model,
+                "messages": chat_messages,
+                "stream": False,
+            }
+            provider_tag = "ollama"
+        elif eff.provider == "openai_compat":
+            base = clean_url.rstrip("/")
+            endpoint = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
+            body = {
+                "model": eff.model,
+                "messages": chat_messages,
+                "temperature": 0.2,
+            }
+            provider_tag = "openai_compat"
+        else:
+            return None
+
+        allowed, _reason = egress_monitor.check_outbound(endpoint, provider=provider_tag, method="POST")
+        if not allowed:
+            return None
+
+        read_timeout = max(float(timeout_seconds if timeout_seconds is not None else eff.timeout_seconds), 45.0)
+        try:
+            with httpx.Client(
+                timeout=httpx.Timeout(connect=1.5, read=read_timeout, write=5.0, pool=1.5),
+                follow_redirects=False,
+            ) as client:
+                resp = client.post(endpoint, json=body)
+            egress_monitor.record_allowed(
+                endpoint,
+                provider=provider_tag,
+                method="POST",
+                status_code=resp.status_code,
+                bytes_received=len(resp.content or b""),
+            )
+            if resp.status_code != 200:
+                return None
+            data = resp.json() or {}
+            if eff.provider == "ollama":
+                msg = data.get("message") or {}
+                text = str(msg.get("content") or "").strip()
+            else:
+                choices = data.get("choices") or []
+                msg = (choices[0] or {}).get("message") if choices else {}
+                text = str((msg or {}).get("content") or "").strip()
+            if not text:
+                return None
+            return (text, eff.model, eff.provider)
+        except Exception:
+            return None
+
 
 llm_manager = LocalLlmManager()

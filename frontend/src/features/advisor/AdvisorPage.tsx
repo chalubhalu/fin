@@ -13,8 +13,10 @@ import {
 import { apiRequest } from '../../lib/api-client';
 import { AdvisorRecommendationsResponseSchema } from '../../types/api';
 import { useUiStore } from '../../stores/ui-store';
+import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
 import { VaultAskBar } from '../../components/ui/VaultAskBar';
+import { AdvisorChatPanel } from './AdvisorChatPanel';
 import type { NavRoute } from '../../components/layout/AppShell';
 
 const ROUTE_MAP: Record<string, NavRoute> = {
@@ -33,6 +35,7 @@ const ROUTE_MAP: Record<string, NavRoute> = {
 export function AdvisorPage({ onNavigate }: { onNavigate: (r: NavRoute) => void }) {
   const scope = useUiStore((s) => s.scope);
   const queryClient = useQueryClient();
+  const [tab, setTab] = useState<'chat' | 'insights'>('chat');
   const [pillar, setPillar] = useState<'all' | 'portfolio' | 'tax' | 'cashflow' | 'forecast'>('all');
   const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({});
 
@@ -72,31 +75,46 @@ export function AdvisorPage({ onNavigate }: { onNavigate: (r: NavRoute) => void 
           </div>
         </div>
 
-        {data && (
-          <div className="flex items-center gap-2 text-xs">
-            <span
-              className="rounded-full px-2.5 py-0.5 font-medium"
-              style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
-            >
-              {data.summary_counts.high} High
-            </span>
-            <span
-              className="rounded-full px-2.5 py-0.5 font-medium"
-              style={{ backgroundColor: 'var(--status-stale-bg)', color: 'var(--status-stale)' }}
-            >
-              {data.summary_counts.medium} Medium
-            </span>
-            <span
-              className="rounded-full px-2.5 py-0.5 font-medium"
-              style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
-            >
-              {data.summary_counts.low} Low
-            </span>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <SegmentedControl
+            ariaLabel="Advisor workspace view"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: 'chat', label: 'AI Chat' },
+              { value: 'insights', label: '4-Pillar Insights' },
+            ]}
+          />
+          {tab === 'insights' && data && (
+            <div className="flex items-center gap-2 text-xs">
+              <span
+                className="rounded-full px-2.5 py-0.5 font-medium"
+                style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
+              >
+                {data.summary_counts.high} High
+              </span>
+              <span
+                className="rounded-full px-2.5 py-0.5 font-medium"
+                style={{ backgroundColor: 'var(--status-stale-bg)', color: 'var(--status-stale)' }}
+              >
+                {data.summary_counts.medium} Medium
+              </span>
+              <span
+                className="rounded-full px-2.5 py-0.5 font-medium"
+                style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
+              >
+                {data.summary_counts.low} Low
+              </span>
+            </div>
+          )}
+        </div>
       </div>
 
-      {data?.health_score !== undefined && (
+      {tab === 'chat' && <AdvisorChatPanel scope={scope} onNavigate={onNavigate} />}
+
+      {tab === 'insights' && (
+        <>
+          {data?.health_score !== undefined && (
         <section
           data-testid="financial-health-card"
           className="rounded-[14px] border p-5 space-y-4"
@@ -523,6 +541,8 @@ export function AdvisorPage({ onNavigate }: { onNavigate: (r: NavRoute) => void 
             })}
           </div>
         </section>
+      )}
+        </>
       )}
     </div>
   );

@@ -16,6 +16,7 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   Sun,
   TrendingUp,
   Users,
@@ -51,7 +52,7 @@ export type NavRoute =
 
 export function resolveWorkspaceRoute(route: NavRoute): NavRoute {
   if (route === 'transactions' || route === 'calendar') return 'cashflow';
-  if (route === 'strategies' || route === 'credit' || route === 'advisor') return 'forecast';
+  if (route === 'strategies' || route === 'credit') return 'forecast';
   return route;
 }
 
@@ -75,6 +76,7 @@ export const PRIMARY_WORKSPACES: { id: NavRoute; label: string; icon: typeof Lay
   { id: 'cashflow', label: 'Cashflow', icon: Landmark },
   { id: 'tax', label: 'Taxes', icon: Calculator },
   { id: 'forecast', label: 'Plan', icon: TrendingUp },
+  { id: 'advisor', label: 'Advisor', icon: Sparkles },
   { id: 'documents', label: 'Vault', icon: FileText },
   { id: 'checklist', label: 'Checklist', icon: CheckSquare },
 ];
@@ -95,7 +97,7 @@ const ROUTE_TITLES: Record<NavRoute, string> = {
   forecast: 'Plan',
   strategies: 'Plan · Strategies',
   credit: 'Plan · Credit Rating',
-  advisor: 'Plan · Advisor',
+  advisor: 'Advisor',
   documents: 'Vault',
   checklist: 'Checklist',
   household: 'Household',
@@ -178,10 +180,7 @@ export function AppShell({
     PRIMARY_WORKSPACES[3]!, // Cashflow
   ];
   const mobileMoreItems: { id: NavRoute; label: string; sublabel?: string; icon: typeof Users }[] = [
-    PRIMARY_WORKSPACES[4]!, // Taxes
-    PRIMARY_WORKSPACES[5]!, // Plan
-    PRIMARY_WORKSPACES[6]!, // Vault
-    PRIMARY_WORKSPACES[7]!, // Checklist
+    ...PRIMARY_WORKSPACES.slice(4),
     { id: 'household', label: 'Household', sublabel: activeUser.display_name, icon: Users },
     FOOTER_NAV[1]!, // Settings
   ];

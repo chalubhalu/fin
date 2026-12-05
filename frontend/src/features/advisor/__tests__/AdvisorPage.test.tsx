@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AdvisorPage } from '../AdvisorPage';
+import { VaultAskBar } from '../../../components/ui/VaultAskBar';
 import { useUiStore } from '../../../stores/ui-store';
 
 describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
@@ -84,6 +85,9 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
         </QueryClientProvider>,
       );
 
+      // Switch to 4-Pillar Insights tab (AI Chat is default)
+      fireEvent.click(screen.getByRole('radio', { name: '4-Pillar Insights' }));
+
       const ladderCard = await screen.findByTestId('hnw-positioning-card');
       expect(screen.getByTestId('hnw-tier-badge')).toHaveTextContent('VHNW ($5M+)');
       expect(screen.getByTestId('hnw-top-pct-badge')).toHaveTextContent('Top 0.1%');
@@ -108,6 +112,226 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
       fireEvent.click(screen.getByTestId('learning-module-toggle-mod-daf'));
       const takeaways = await screen.findByTestId('learning-module-takeaways-mod-daf');
       expect(takeaways).toHaveTextContent('Gift lowest-basis long-term lots held > 12 months.');
+    } finally {
+      fetchSpy.mockRestore();
+      qc.clear();
+    }
+  });
+
+  it('supports starter questions, multi-turn chat, switching/renaming/deleting threads, and updated VaultAskBar copy', async () => {
+    useUiStore.setState({ privacyMode: false, scope: 'household' });
+    const onNavigate = vi.fn();
+    let threads: Array<{
+      id: string;
+      title: string;
+      scope: string;
+      context_preset: string;
+      message_count: number;
+      last_message_preview: string | null;
+      created_at: string;
+      updated_at: string;
+    }> = [
+      {
+        id: 't-hist-1',
+        title: 'Existing Tax Thread',
+        scope: 'household',
+        context_preset: 'tax',
+        message_count: 2,
+        last_message_preview: 'Safe harbor looks solid.',
+        created_at: '2026-12-01T10:00:00Z',
+        updated_at: '2026-12-01T10:01:00Z',
+      },
+    ];
+    const messagesByThread: Record<string, unknown[]> = {
+      't-hist-1': [
+        {
+          id: 'm-h1',
+          thread_id: 't-hist-1',
+          role: 'user',
+          content: 'Check my safe harbor',
+          model_used: null,
+          provider_used: null,
+          context_tags: ['Taxes'],
+          citations: [],
+          created_at: '2026-12-01T10:00:00Z',
+        },
+        {
+          id: 'm-h2',
+          thread_id: 't-hist-1',
+          role: 'assistant',
+          content: 'Safe harbor looks solid.',
+          model_used: 'gemma4:e4b',
+          provider_used: 'ollama',
+          context_tags: ['Taxes'],
+          citations: [],
+          created_at: '2026-12-01T10:01:00Z',
+        },
+      ],
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'test-csrf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/system/llm')) {
+        return new Response(
+          JSON.stringify({
+            provider: 'ollama',
+            base_url: 'http://127.0.0.1:11434',
+            model: 'gemma4:e4b',
+            default_model: 'gemma4:e4b',
+            timeout_seconds: 15,
+            recommended_models: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/advisor/prompts')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            prompts: [
+              {
+                id: 'p-1',
+                title: 'Runway Check',
+                prompt: 'How many months of runway do we have?',
+                context_preset: 'all',
+                category: 'Overview',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/advisor/threads') && method === 'GET') {
+        return new Response(JSON.stringify({ threads }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/advisor/threads') && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { title?: string; context_preset?: string };
+        const created = {
+          id: 't-new-1',
+          title: body.title ?? 'New Chat',
+          scope: 'household',
+          context_preset: body.context_preset ?? 'all',
+          message_count: 0,
+          last_message_preview: null,
+          created_at: '2026-12-05T12:00:00Z',
+          updated_at: '2026-12-05T12:00:00Z',
+        };
+        threads = [created, ...threads];
+        messagesByThread[created.id] = [];
+        return new Response(JSON.stringify({ thread: created }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/messages') && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { content: string };
+        const tid = url.split('/threads/')[1]!.split('/messages')[0]!;
+        const userMsg = {
+          id: `u-${Date.now()}`,
+          thread_id: tid,
+          role: 'user',
+          content: body.content,
+          model_used: null,
+          provider_used: null,
+          context_tags: ['Net Worth'],
+          citations: [],
+          created_at: '2026-12-05T12:00:01Z',
+        };
+        const assistantMsg = {
+          id: `a-${Date.now()}`,
+          thread_id: tid,
+          role: 'assistant',
+          content: `Local Gemma 4 answer for: ${body.content}`,
+          model_used: 'gemma4:e4b',
+          provider_used: 'ollama',
+          context_tags: ['Net Worth'],
+          citations: [],
+          created_at: '2026-12-05T12:00:02Z',
+        };
+        messagesByThread[tid] = [...(messagesByThread[tid] ?? []), userMsg, assistantMsg];
+        const t = threads.find((x) => x.id === tid)!;
+        const updated = { ...t, message_count: messagesByThread[tid]!.length };
+        threads = threads.map((x) => (x.id === tid ? updated : x));
+        return new Response(
+          JSON.stringify({ thread: updated, user_message: userMsg, assistant_message: assistantMsg }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/advisor/threads/') && method === 'GET') {
+        const tid = url.split('/threads/')[1]!;
+        const thread = threads.find((x) => x.id === tid)!;
+        return new Response(
+          JSON.stringify({ thread, messages: messagesByThread[tid] ?? [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/advisor/threads/') && method === 'PATCH') {
+        const tid = url.split('/threads/')[1]!;
+        const body = JSON.parse(String(init?.body ?? '{}')) as { title: string };
+        threads = threads.map((x) => (x.id === tid ? { ...x, title: body.title } : x));
+        return new Response(JSON.stringify({ thread: threads.find((x) => x.id === tid) }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/advisor/threads/') && method === 'DELETE') {
+        const tid = url.split('/threads/')[1]!;
+        threads = threads.filter((x) => x.id !== tid);
+        return new Response(JSON.stringify({ deleted: true, id: tid }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <AdvisorPage onNavigate={onNavigate} />
+          <VaultAskBar scope="household" />
+        </QueryClientProvider>,
+      );
+
+      // VaultAskBar updated copy
+      expect(
+        screen.getByText('100% local encrypted search & Gemma 4 synthesis — zero cloud LLM calls'),
+      ).toBeInTheDocument();
+
+      // Starter prompt click creates thread & sends prompt
+      const starterBtn = await screen.findByTestId('starter-prompt-p-1');
+      fireEvent.click(starterBtn);
+      expect(
+        await screen.findByText('Local Gemma 4 answer for: How many months of runway do we have?'),
+      ).toBeInTheDocument();
+
+      // Switch to existing historical thread
+      fireEvent.click(screen.getByText('Existing Tax Thread'));
+      expect(await screen.findByText('Safe harbor looks solid.')).toBeInTheDocument();
+
+      // Rename historical thread
+      fireEvent.click(screen.getByTestId('rename-thread-t-hist-1'));
+      const renameInput = screen.getByLabelText('Rename thread Existing Tax Thread');
+      fireEvent.change(renameInput, { target: { value: 'Renamed Tax Chat' } });
+      fireEvent.click(screen.getByLabelText('Save thread title'));
+      expect(await screen.findByText('Renamed Tax Chat')).toBeInTheDocument();
+
+      // Delete historical thread
+      fireEvent.click(screen.getByTestId('delete-thread-t-hist-1'));
+      await waitFor(() => {
+        expect(screen.queryByText('Renamed Tax Chat')).toBeNull();
+      });
     } finally {
       fetchSpy.mockRestore();
       qc.clear();

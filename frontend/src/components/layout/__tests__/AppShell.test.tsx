@@ -151,12 +151,12 @@ describe('v2.25.1 Fin - Personal Wealth Brand Lockup & AppShell', () => {
         </QueryClientProvider>,
       );
 
-      // 8 primary workspaces
-      for (const id of ['overview', 'accounts', 'portfolio', 'cashflow', 'tax', 'forecast', 'documents', 'checklist']) {
+      // 9 primary workspaces (including promoted Advisor)
+      for (const id of ['overview', 'accounts', 'portfolio', 'cashflow', 'tax', 'forecast', 'advisor', 'documents', 'checklist']) {
         expect(screen.getByTestId(`nav-${id}`)).toBeInTheDocument();
       }
       // Consolidated routes are not separate top-level sidebar items
-      for (const removed of ['transactions', 'calendar', 'strategies', 'credit', 'advisor']) {
+      for (const removed of ['transactions', 'calendar', 'strategies', 'credit']) {
         expect(screen.queryByTestId(`nav-${removed}`)).toBeNull();
       }
       // Footer utility routes remain accessible

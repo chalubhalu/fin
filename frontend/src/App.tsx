@@ -88,6 +88,7 @@ const CashflowPage = lazyWithReload(loadCashflowPage);
 const HouseholdPage = lazyWithReload(loadHouseholdPage);
 const TaxPage = lazyWithReload(loadTaxPage);
 const ForecastPage = lazyWithReload(loadForecastPage);
+const AdvisorPage = lazyWithReload(loadAdvisorPage);
 const ChecklistPage = lazyWithReload(loadChecklistPage);
 const DocumentsPage = lazyWithReload(loadDocumentsPage);
 const SettingsPage = lazyWithReload(loadSettingsPage);
@@ -625,10 +626,7 @@ function FinRoot() {
                 }}
               />
             )}
-            {(route === 'forecast' ||
-              route === 'strategies' ||
-              route === 'credit' ||
-              route === 'advisor') && (
+            {(route === 'forecast' || route === 'strategies' || route === 'credit') && (
               <ForecastPage
                 onNavigate={navigate}
                 externalTab={
@@ -636,12 +634,11 @@ function FinRoot() {
                     ? 'strategies'
                     : route === 'credit'
                       ? 'credit'
-                      : route === 'advisor'
-                        ? 'advisor'
-                        : null
+                      : null
                 }
               />
             )}
+            {route === 'advisor' && <AdvisorPage onNavigate={navigate} />}
             {route === 'checklist' && (
               <ChecklistPage currentUserId={session.user.id} onNavigate={navigate} />
             )}

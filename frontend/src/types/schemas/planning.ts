@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ViewScopeSchema } from './common';
+import { DocumentCitationDTOSchema } from './documents';
 
 export const AccountAssumptionSchema = z.object({
   account_id: z.string(),
@@ -375,3 +376,73 @@ export const MonteCarloResponseSchema = z
   })
   .passthrough();
 export type MonteCarloResponse = z.infer<typeof MonteCarloResponseSchema>;
+
+// --- v3.6.0 Advisor Chat Threads, Starter Prompts & Local Gemma 4 ---
+
+export const AdvisorContextPresetSchema = z.enum([
+  'all',
+  'portfolio',
+  'tax',
+  'cashflow',
+  'retirement',
+  'documents',
+]);
+export type AdvisorContextPreset = z.infer<typeof AdvisorContextPresetSchema>;
+
+export const AdvisorPromptSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  prompt: z.string(),
+  context_preset: AdvisorContextPresetSchema.or(z.string()),
+  category: z.string(),
+});
+export type AdvisorPrompt = z.infer<typeof AdvisorPromptSchema>;
+
+export const AdvisorPromptsResponseSchema = z.object({
+  scope: ViewScopeSchema,
+  prompts: z.array(AdvisorPromptSchema),
+});
+export type AdvisorPromptsResponse = z.infer<typeof AdvisorPromptsResponseSchema>;
+
+export const AdvisorThreadSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  scope: ViewScopeSchema,
+  context_preset: AdvisorContextPresetSchema.or(z.string()),
+  message_count: z.number().int(),
+  last_message_preview: z.string().nullable().optional(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type AdvisorThread = z.infer<typeof AdvisorThreadSchema>;
+
+export const AdvisorThreadsResponseSchema = z.object({
+  threads: z.array(AdvisorThreadSchema),
+});
+export type AdvisorThreadsResponse = z.infer<typeof AdvisorThreadsResponseSchema>;
+
+export const AdvisorMessageSchema = z.object({
+  id: z.string(),
+  thread_id: z.string(),
+  role: z.enum(['user', 'assistant']),
+  content: z.string(),
+  model_used: z.string().nullable().optional(),
+  provider_used: z.string().nullable().optional(),
+  context_tags: z.array(z.string()).default([]),
+  citations: z.array(DocumentCitationDTOSchema).default([]),
+  created_at: z.string(),
+});
+export type AdvisorMessage = z.infer<typeof AdvisorMessageSchema>;
+
+export const AdvisorThreadDetailResponseSchema = z.object({
+  thread: AdvisorThreadSchema,
+  messages: z.array(AdvisorMessageSchema),
+});
+export type AdvisorThreadDetailResponse = z.infer<typeof AdvisorThreadDetailResponseSchema>;
+
+export const AdvisorSendMessageResponseSchema = z.object({
+  thread: AdvisorThreadSchema,
+  user_message: AdvisorMessageSchema,
+  assistant_message: AdvisorMessageSchema,
+});
+export type AdvisorSendMessageResponse = z.infer<typeof AdvisorSendMessageResponseSchema>;
