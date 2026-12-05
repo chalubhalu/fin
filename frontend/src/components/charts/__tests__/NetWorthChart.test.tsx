@@ -480,4 +480,71 @@ describe('v2.26.0 NetWorthChart Dynamic Y-Axis, Intraday Ticks & Overview 1D Bad
     expect(visibleIntervals.length).toBeGreaterThan(0);
     expect(truncatedCount).toBe(12);
   });
+
+  it('keeps all 5 rightmost skewed Sankey leaves visible with zero horizontal or vertical column overlap', () => {
+    const rawNodes: SankeyNodeDatum[] = [
+      { id: 'rsu', name: 'RSU / Equity Vesting', level: 0, color: '#8B5CF6', isDrillable: false, pctOfIncomeBps: 2330 },
+      { id: 'sal', name: 'Salary & Payroll', level: 0, color: '#10B981', isDrillable: false, pctOfIncomeBps: 640 },
+      { id: 'ret', name: 'Payroll Retirement & HSA', level: 0, color: '#059669', isDrillable: true, pctOfIncomeBps: 520 },
+      { id: 'inc', name: 'Total Income', level: 1, color: '#047857', isDrillable: false, pctOfIncomeBps: 3490 },
+      { id: 'prev', name: 'From Existing Savings', level: 1, color: '#0EA5E9', isDrillable: false, pctOfIncomeBps: 6520 },
+      { id: 'avail', name: 'Total Cash Available', level: 2, color: '#0284C7', isDrillable: false, pctOfIncomeBps: 10000 },
+      { id: 'inv', name: 'Investments & Savings', level: 3, color: '#1D4ED8', isDrillable: true, pctOfIncomeBps: 9770 },
+      { id: 'exp', name: 'Total Expenses', level: 3, color: '#EA580C', isDrillable: true, pctOfIncomeBps: 230 },
+      { id: 'goog', name: 'GOOG RSU', level: 4, color: '#7C3AED', isDrillable: false, pctOfIncomeBps: 8110 },
+      { id: 'ind', name: 'Individual', level: 4, color: '#8B5CF6', isDrillable: false, pctOfIncomeBps: 640 },
+      { id: 'rh', name: 'Mrinal Robinhood Brokerage', level: 4, color: '#8B5CF6', isDrillable: false, pctOfIncomeBps: 500 },
+      { id: 'k401', name: 'Mrinal Roth 401k', level: 4, color: '#8B5CF6', isDrillable: true, pctOfIncomeBps: 470 },
+      { id: 'hys', name: 'Ally High-Yield Savings', level: 4, color: '#8B5CF6', isDrillable: false, pctOfIncomeBps: 50 },
+    ];
+    const rawLinks: SankeyLinkDatum[] = [
+      { source: 0, target: 3, value: 3268200 },
+      { source: 1, target: 3, value: 892200 },
+      { source: 2, target: 3, value: 729300 },
+      { source: 3, target: 5, value: 4889900 },
+      { source: 4, target: 5, value: 9140400 },
+      { source: 5, target: 6, value: 13713800 },
+      { source: 5, target: 7, value: 316500 },
+      { source: 6, target: 8, value: 11382700 },
+      { source: 6, target: 9, value: 900000 },
+      { source: 6, target: 10, value: 701700 },
+      { source: 6, target: 11, value: 654500 },
+      { source: 6, target: 12, value: 69900 },
+    ];
+
+    const graph = buildSankeyGraph(rawNodes, rawLinks, 1080);
+    const layouts = computeSankeyLabelLayouts(graph.nodes, graph.chartWidth, graph.svgHeight);
+
+    const minX0ByLevel = new Map<number, number>();
+    for (const node of graph.nodes) {
+      const lvl = node.level ?? 0;
+      const cur = minX0ByLevel.get(lvl) ?? Infinity;
+      minX0ByLevel.set(lvl, Math.min(cur, node.x0 ?? 0));
+    }
+
+    // Zero horizontal column collisions
+    for (const node of graph.nodes) {
+      const layout = layouts.get(node.id)!;
+      expect(layout.textAnchor).toBe('start');
+      const nextX0 = minX0ByLevel.get((node.level ?? 0) + 1);
+      if (nextX0 !== undefined) {
+        expect(layout.x + layout.maxWidth).toBeLessThanOrEqual(nextX0);
+      } else {
+        expect(layout.x + layout.maxWidth).toBeLessThanOrEqual(graph.chartWidth);
+      }
+    }
+
+    // All 5 rightmost skewed leaves remain visible with zero vertical overlap
+    const leafLayouts = ['goog', 'ind', 'rh', 'k401', 'hys']
+      .map((id) => layouts.get(id)!)
+      .sort((a, b) => a.y - b.y);
+    expect(leafLayouts.every((l) => !l.hidden)).toBe(true);
+    for (let i = 1; i < leafLayouts.length; i += 1) {
+      const prev = leafLayouts[i - 1]!;
+      const curr = leafLayouts[i]!;
+      const prevBot = prev.y + (prev.compact ? 10 : 17);
+      const currTop = curr.y - (curr.compact ? 10 : 17);
+      expect(currTop).toBeGreaterThanOrEqual(prevBot);
+    }
+  });
 });

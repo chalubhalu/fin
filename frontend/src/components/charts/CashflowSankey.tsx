@@ -948,9 +948,10 @@ function CashflowSankeyImpl({
                       inspectedNodeId === node.id ||
                       zoomedNodeId === node.id;
                     const labelLayout = labelLayouts.get(node.id);
-                    const labelX = labelLayout?.x ?? (x0 >= baseW * 0.5 ? x0 - 8 : x1 + 8);
-                    const labelY = labelLayout?.y ?? (y0 + y1) / 2;
-                    const textAnchor = labelLayout?.textAnchor ?? (x0 >= baseW * 0.5 ? 'end' : 'start');
+                    const barMidY = labelLayout?.barMidY ?? (y0 + y1) / 2;
+                    const labelX = labelLayout?.x ?? x1 + 8;
+                    const labelY = labelLayout?.y ?? barMidY;
+                    const textAnchor = labelLayout?.textAnchor ?? 'start';
                     const showText = !labelLayout?.hidden || isHoveredNode || isSelected;
                     const pctStr = formatPct(node.pctOfIncomeBps);
                     const amtStr = privacyMode
@@ -971,17 +972,21 @@ function CashflowSankeyImpl({
                     const titleText = privacyMode
                       ? `${node.name}${provMeta ? ` · ${provMeta.label}` : ''}`
                       : `${node.name}${provMeta ? ` · ${provMeta.label}` : ''} (${amtStr})`;
-                    const shownName =
-                      isHoveredNode || isSelected
-                        ? node.name
-                        : (labelLayout?.displayName ?? node.name);
+                    const shownName = isHoveredNode
+                      ? node.name
+                      : (labelLayout?.displayName ?? node.name);
                     const compactMode = Boolean(labelLayout?.compact && !isHoveredNode && !isSelected);
                     const haloText = compactMode
                       ? `${shownName}${indicator} · ${amtStr}`
                       : `${shownName}${indicator}`;
-                    const haloW = Math.min(220, Math.max(haloText.length, amtStr.length) * 6.5 + 14);
-                    const haloH = compactMode ? 18 : 30;
+                    const rawHaloW = Math.max(haloText.length, amtStr.length) * 6.5 + 14;
+                    const maxLaneHaloW = labelLayout?.maxWidth ?? 160;
+                    const haloW = isHoveredNode
+                      ? Math.min(260, rawHaloW)
+                      : Math.min(maxLaneHaloW, rawHaloW);
+                    const haloH = compactMode ? 20 : 34;
                     const haloX = textAnchor === 'end' ? labelX - haloW + 5 : labelX - 5;
+                    const showLeaderLine = showText && Math.abs(labelY - barMidY) > 10;
 
                     return (
                       <g
@@ -1031,6 +1036,16 @@ function CashflowSankeyImpl({
                           stroke={isSelected ? 'var(--text-primary)' : undefined}
                           strokeWidth={isSelected ? 1.5 : undefined}
                         />
+                        {showLeaderLine && (
+                          <path
+                            d={`M ${x1 + 1} ${barMidY} L ${x1 + 4} ${barMidY} L ${x1 + 4} ${labelY} L ${labelX - 2} ${labelY}`}
+                            stroke={node.color}
+                            strokeWidth={1}
+                            strokeOpacity={0.45}
+                            fill="none"
+                            pointerEvents="none"
+                          />
+                        )}
                         {showText && (isHoveredNode || isSelected) && (
                           <rect
                             x={haloX}
