@@ -660,10 +660,29 @@ export function buildCashflowSummary(month: string, months: number, source: stri
   const scale = Math.max(1, months);
   const income = 2_340_000 * scale;
   const expense = -1_380_000 * scale;
+  const absExpense = Math.abs(expense);
   const net = income + expense;
   const retainedChecking = 340_000 * scale;
   const brokerageInvest = 420_000 * scale;
   const edu529 = 200_000 * scale;
+  const vtiAmt = Math.round(brokerageInvest * 0.7);
+  const vxusAmt = brokerageInvest - vtiAmt;
+  const pctBps = (amt: number) => Math.round((amt / income) * 10000);
+  const prov = source === 'plan' ? ('model' as const) : ('transactions' as const);
+
+  const txIdsMatching = (predicate: (t: (typeof demoState.transactions)[number]) => boolean): string[] =>
+    demoState.transactions.filter(predicate).map((t) => t.id);
+
+  const alexPayrollTxs = txIdsMatching((t) => (t.merchant_normalized ?? '').includes('Northstar'));
+  const jordanPayrollTxs = txIdsMatching((t) => (t.merchant_normalized ?? '').includes('Redwood'));
+  const divTxs = txIdsMatching((t) => t.category_name === 'Dividends & Interest');
+  const housingTxs = txIdsMatching((t) => t.category_name === 'Housing & Mortgage');
+  const childcareTxs = txIdsMatching((t) => t.category_name === 'Childcare & Education');
+  const groceriesTxs = txIdsMatching((t) => t.category_name === 'Groceries & Dining');
+  const traderJoesTxs = txIdsMatching((t) => (t.merchant_normalized ?? '').includes("Trader Joe's"));
+  const utilTxs = txIdsMatching((t) => t.category_name === 'Utilities & Auto');
+  const schwabTxs = txIdsMatching((t) => (t.merchant_normalized ?? '').includes('Schwab'));
+  const allExpenseTxs = [...housingTxs, ...childcareTxs, ...groceriesTxs, ...utilTxs];
 
   return {
     month,
@@ -688,45 +707,101 @@ export function buildCashflowSummary(month: string, months: number, source: stri
       { category_id: 'cat-utilities', category_name: 'Utilities & Auto', group_type: 'expense', amount_minor: -140_000 * scale },
     ],
     sankey_nodes: [
-      { id: 'src-alex', label: 'Northstar Payroll (Alex)', level: 0, kind: 'income', amount_minor: 1_320_000 * scale, color: '#10B981' },
-      { id: 'src-jordan', label: 'Redwood Bio Payroll (Jordan)', level: 0, kind: 'income', amount_minor: 960_000 * scale, color: '#0D9488' },
-      { id: 'src-div', label: 'Dividends & Interest', level: 0, kind: 'income', amount_minor: 60_000 * scale, color: '#3B82F6' },
-      { id: 'hub-income', label: 'Total Household Cashflow', level: 1, kind: 'income', amount_minor: income, color: '#2563EB' },
-      { id: 'exp-housing', label: 'Housing & Mortgage', level: 2, kind: 'expense', amount_minor: 420_000 * scale, color: '#F59E0B' },
-      { id: 'exp-childcare', label: 'Childcare & Education', level: 2, kind: 'expense', amount_minor: 220_000 * scale, color: '#F97316' },
-      { id: 'exp-groceries', label: 'Groceries & Dining', level: 2, kind: 'expense', amount_minor: 215_000 * scale, color: '#EF4444' },
-      { id: 'exp-travel', label: 'Travel & Lifestyle', level: 2, kind: 'expense', amount_minor: 195_000 * scale, color: '#EC4899' },
-      { id: 'exp-health', label: 'Healthcare & Insurance', level: 2, kind: 'expense', amount_minor: 190_000 * scale, color: '#A855F7' },
-      { id: 'exp-util', label: 'Utilities & Auto', level: 2, kind: 'expense', amount_minor: 140_000 * scale, color: '#64748B' },
-      { id: 'sav-schwab', label: 'Schwab Brokerage Investing', level: 2, kind: 'savings', amount_minor: brokerageInvest, color: '#10B981' },
-      { id: 'sav-529', label: 'my529 College Savings', level: 2, kind: 'savings', amount_minor: edu529, color: '#8B5CF6' },
-      { id: 'sav-checking', label: 'Chase Sapphire Checking (Retained)', level: 2, kind: 'savings', amount_minor: retainedChecking, color: '#0EA5E9' },
+      // Level 0: Income Sources
+      { id: 'src-alex', label: 'Northstar Payroll (Alex)', level: 0, kind: 'income', amount_minor: 1_320_000 * scale, color: '#10B981', pct_of_income_bps: pctBps(1_320_000 * scale), provenance: prov, account_id: 'demo-acc-checking', tx_ids: alexPayrollTxs },
+      { id: 'src-jordan', label: 'Redwood Bio Payroll (Jordan)', level: 0, kind: 'income', amount_minor: 960_000 * scale, color: '#0D9488', pct_of_income_bps: pctBps(960_000 * scale), provenance: prov, account_id: 'demo-acc-checking', tx_ids: jordanPayrollTxs },
+      { id: 'src-div', label: 'Dividends & Interest', level: 0, kind: 'income', amount_minor: 60_000 * scale, color: '#3B82F6', pct_of_income_bps: pctBps(60_000 * scale), provenance: prov, account_id: 'demo-acc-taxable', tx_ids: divTxs },
+      // Level 1: Hub
+      { id: 'hub-income', label: 'Total Household Cashflow', level: 1, kind: 'income', amount_minor: income, color: '#2563EB', pct_of_income_bps: 10000, provenance: prov },
+      // Level 2: Major Buckets
+      { id: 'out-expenses', label: 'Total Expenses', level: 2, kind: 'expense', amount_minor: absExpense, color: '#EF4444', pct_of_income_bps: pctBps(absExpense), provenance: prov, tx_ids: allExpenseTxs },
+      { id: 'out-savings', label: 'Investments & Savings', level: 2, kind: 'savings', amount_minor: net, color: '#10B981', pct_of_income_bps: pctBps(net), provenance: prov, tx_ids: schwabTxs },
+      // Level 3: Categories & Target Accounts
+      { id: 'exp-housing', label: 'Housing & Mortgage', level: 3, kind: 'expense', amount_minor: 420_000 * scale, color: '#F59E0B', pct_of_income_bps: pctBps(420_000 * scale), provenance: prov, account_id: 'demo-acc-mortgage', tx_ids: housingTxs },
+      { id: 'exp-childcare', label: 'Childcare & Education', level: 3, kind: 'expense', amount_minor: 220_000 * scale, color: '#F97316', pct_of_income_bps: pctBps(220_000 * scale), provenance: prov, account_id: 'demo-acc-cc', tx_ids: childcareTxs },
+      { id: 'exp-groceries', label: 'Groceries & Dining', level: 3, kind: 'expense', amount_minor: 215_000 * scale, color: '#EF4444', pct_of_income_bps: pctBps(215_000 * scale), provenance: prov, account_id: 'demo-acc-cc', tx_ids: groceriesTxs },
+      { id: 'exp-travel', label: 'Travel & Lifestyle', level: 3, kind: 'expense', amount_minor: 195_000 * scale, color: '#EC4899', pct_of_income_bps: pctBps(195_000 * scale), provenance: prov, account_id: 'demo-acc-cc' },
+      { id: 'exp-health', label: 'Healthcare & Insurance', level: 3, kind: 'expense', amount_minor: 190_000 * scale, color: '#A855F7', pct_of_income_bps: pctBps(190_000 * scale), provenance: prov, account_id: 'demo-acc-checking' },
+      { id: 'exp-util', label: 'Utilities & Auto', level: 3, kind: 'expense', amount_minor: 140_000 * scale, color: '#64748B', pct_of_income_bps: pctBps(140_000 * scale), provenance: prov, account_id: 'demo-acc-cc', tx_ids: utilTxs },
+      { id: 'sav-schwab', label: 'Schwab Brokerage Investing', level: 3, kind: 'savings', amount_minor: brokerageInvest, color: '#10B981', pct_of_income_bps: pctBps(brokerageInvest), provenance: prov, account_id: 'demo-acc-taxable', tx_ids: schwabTxs },
+      { id: 'sav-529', label: 'my529 College Savings', level: 3, kind: 'savings', amount_minor: edu529, color: '#8B5CF6', pct_of_income_bps: pctBps(edu529), provenance: prov, account_id: 'demo-acc-529' },
+      { id: 'sav-checking', label: 'Chase Sapphire Checking (Retained)', level: 3, kind: 'savings', amount_minor: retainedChecking, color: '#0EA5E9', pct_of_income_bps: pctBps(retainedChecking), provenance: prov, account_id: 'demo-acc-checking' },
+      // Level 4: Specific Merchants, Subcategories & Holdings
+      { id: 'leaf-mortgage', label: 'Stanford FCU Mortgage', level: 4, kind: 'expense', amount_minor: 345_000 * scale, color: '#F59E0B', pct_of_income_bps: pctBps(345_000 * scale), provenance: prov, account_id: 'demo-acc-mortgage', tx_ids: housingTxs },
+      { id: 'leaf-prop-tax', label: 'Property Tax & HOA', level: 4, kind: 'expense', amount_minor: 75_000 * scale, color: '#D97706', pct_of_income_bps: pctBps(75_000 * scale), provenance: prov, account_id: 'demo-acc-checking' },
+      { id: 'leaf-preschool', label: 'Bright Horizons Preschool', level: 4, kind: 'expense', amount_minor: 175_000 * scale, color: '#F97316', pct_of_income_bps: pctBps(175_000 * scale), provenance: prov, account_id: 'demo-acc-cc', tx_ids: childcareTxs },
+      { id: 'leaf-activities', label: 'Youth Activities & Books', level: 4, kind: 'expense', amount_minor: 45_000 * scale, color: '#FB923C', pct_of_income_bps: pctBps(45_000 * scale), provenance: prov, account_id: 'demo-acc-cc' },
+      { id: 'leaf-wholefoods', label: 'Whole Foods Market', level: 4, kind: 'expense', amount_minor: 98_000 * scale, color: '#EF4444', pct_of_income_bps: pctBps(98_000 * scale), provenance: prov, account_id: 'demo-acc-cc' },
+      { id: 'leaf-traderjoes', label: "Trader Joe's", level: 4, kind: 'expense', amount_minor: 62_000 * scale, color: '#F87171', pct_of_income_bps: pctBps(62_000 * scale), provenance: prov, account_id: 'demo-acc-cc', tx_ids: traderJoesTxs },
+      { id: 'leaf-dining', label: 'Local Dining & Coffee', level: 4, kind: 'expense', amount_minor: 55_000 * scale, color: '#FCA5A5', pct_of_income_bps: pctBps(55_000 * scale), provenance: prov, account_id: 'demo-acc-cc' },
+      { id: 'leaf-flights', label: 'Family Flights & Lodging', level: 4, kind: 'expense', amount_minor: 125_000 * scale, color: '#EC4899', pct_of_income_bps: pctBps(125_000 * scale), provenance: prov, account_id: 'demo-acc-cc' },
+      { id: 'leaf-subs', label: 'Weekend & Subscriptions', level: 4, kind: 'expense', amount_minor: 70_000 * scale, color: '#F472B6', pct_of_income_bps: pctBps(70_000 * scale), provenance: prov, account_id: 'demo-acc-cc' },
+      { id: 'leaf-health-ins', label: 'Health Insurance & Copays', level: 4, kind: 'expense', amount_minor: 145_000 * scale, color: '#A855F7', pct_of_income_bps: pctBps(145_000 * scale), provenance: prov, account_id: 'demo-acc-checking' },
+      { id: 'leaf-dental', label: 'Dental & Pharmacy', level: 4, kind: 'expense', amount_minor: 45_000 * scale, color: '#C084FC', pct_of_income_bps: pctBps(45_000 * scale), provenance: prov, account_id: 'demo-acc-cc' },
+      { id: 'leaf-pge', label: 'PG&E Utilities & Fiber', level: 4, kind: 'expense', amount_minor: 82_000 * scale, color: '#64748B', pct_of_income_bps: pctBps(82_000 * scale), provenance: prov, account_id: 'demo-acc-cc', tx_ids: utilTxs },
+      { id: 'leaf-auto', label: 'Auto Insurance & EV Charging', level: 4, kind: 'expense', amount_minor: 58_000 * scale, color: '#94A3B8', pct_of_income_bps: pctBps(58_000 * scale), provenance: prov, account_id: 'demo-acc-cc' },
+      { id: 'leaf-vti', label: 'VTI Total Stock ETF', level: 4, kind: 'savings', amount_minor: vtiAmt, color: '#10B981', pct_of_income_bps: pctBps(vtiAmt), provenance: prov, account_id: 'demo-acc-taxable', tx_ids: schwabTxs },
+      { id: 'leaf-vxus', label: 'VXUS International ETF', level: 4, kind: 'savings', amount_minor: vxusAmt, color: '#34D399', pct_of_income_bps: pctBps(vxusAmt), provenance: prov, account_id: 'demo-acc-taxable' },
+      { id: 'leaf-529-port', label: 'my529 Target Enrollment Portfolio', level: 4, kind: 'savings', amount_minor: edu529, color: '#8B5CF6', pct_of_income_bps: pctBps(edu529), provenance: prov, account_id: 'demo-acc-529' },
+      { id: 'leaf-checking-buf', label: 'Emergency Buffer Reserve', level: 4, kind: 'savings', amount_minor: retainedChecking, color: '#0EA5E9', pct_of_income_bps: pctBps(retainedChecking), provenance: prov, account_id: 'demo-acc-checking' },
     ],
     sankey_links: [
       { source: 'src-alex', target: 'hub-income', amount_minor: 1_320_000 * scale, flow_type: 'income' },
       { source: 'src-jordan', target: 'hub-income', amount_minor: 960_000 * scale, flow_type: 'income' },
       { source: 'src-div', target: 'hub-income', amount_minor: 60_000 * scale, flow_type: 'income' },
-      { source: 'hub-income', target: 'exp-housing', amount_minor: 420_000 * scale, flow_type: 'expense' },
-      { source: 'hub-income', target: 'exp-childcare', amount_minor: 220_000 * scale, flow_type: 'expense' },
-      { source: 'hub-income', target: 'exp-groceries', amount_minor: 215_000 * scale, flow_type: 'expense' },
-      { source: 'hub-income', target: 'exp-travel', amount_minor: 195_000 * scale, flow_type: 'expense' },
-      { source: 'hub-income', target: 'exp-health', amount_minor: 190_000 * scale, flow_type: 'expense' },
-      { source: 'hub-income', target: 'exp-util', amount_minor: 140_000 * scale, flow_type: 'expense' },
-      { source: 'hub-income', target: 'sav-schwab', amount_minor: brokerageInvest, flow_type: 'investment' },
-      { source: 'hub-income', target: 'sav-529', amount_minor: edu529, flow_type: 'investment' },
-      { source: 'hub-income', target: 'sav-checking', amount_minor: retainedChecking, flow_type: 'retained' },
+      { source: 'hub-income', target: 'out-expenses', amount_minor: absExpense, flow_type: 'expense' },
+      { source: 'hub-income', target: 'out-savings', amount_minor: net, flow_type: 'savings' },
+      { source: 'out-expenses', target: 'exp-housing', amount_minor: 420_000 * scale, flow_type: 'expense' },
+      { source: 'out-expenses', target: 'exp-childcare', amount_minor: 220_000 * scale, flow_type: 'expense' },
+      { source: 'out-expenses', target: 'exp-groceries', amount_minor: 215_000 * scale, flow_type: 'expense' },
+      { source: 'out-expenses', target: 'exp-travel', amount_minor: 195_000 * scale, flow_type: 'expense' },
+      { source: 'out-expenses', target: 'exp-health', amount_minor: 190_000 * scale, flow_type: 'expense' },
+      { source: 'out-expenses', target: 'exp-util', amount_minor: 140_000 * scale, flow_type: 'expense' },
+      { source: 'out-savings', target: 'sav-schwab', amount_minor: brokerageInvest, flow_type: 'investment' },
+      { source: 'out-savings', target: 'sav-529', amount_minor: edu529, flow_type: 'investment' },
+      { source: 'out-savings', target: 'sav-checking', amount_minor: retainedChecking, flow_type: 'retained' },
+      { source: 'exp-housing', target: 'leaf-mortgage', amount_minor: 345_000 * scale, flow_type: 'expense' },
+      { source: 'exp-housing', target: 'leaf-prop-tax', amount_minor: 75_000 * scale, flow_type: 'expense' },
+      { source: 'exp-childcare', target: 'leaf-preschool', amount_minor: 175_000 * scale, flow_type: 'expense' },
+      { source: 'exp-childcare', target: 'leaf-activities', amount_minor: 45_000 * scale, flow_type: 'expense' },
+      { source: 'exp-groceries', target: 'leaf-wholefoods', amount_minor: 98_000 * scale, flow_type: 'expense' },
+      { source: 'exp-groceries', target: 'leaf-traderjoes', amount_minor: 62_000 * scale, flow_type: 'expense' },
+      { source: 'exp-groceries', target: 'leaf-dining', amount_minor: 55_000 * scale, flow_type: 'expense' },
+      { source: 'exp-travel', target: 'leaf-flights', amount_minor: 125_000 * scale, flow_type: 'expense' },
+      { source: 'exp-travel', target: 'leaf-subs', amount_minor: 70_000 * scale, flow_type: 'expense' },
+      { source: 'exp-health', target: 'leaf-health-ins', amount_minor: 145_000 * scale, flow_type: 'expense' },
+      { source: 'exp-health', target: 'leaf-dental', amount_minor: 45_000 * scale, flow_type: 'expense' },
+      { source: 'exp-util', target: 'leaf-pge', amount_minor: 82_000 * scale, flow_type: 'expense' },
+      { source: 'exp-util', target: 'leaf-auto', amount_minor: 58_000 * scale, flow_type: 'expense' },
+      { source: 'sav-schwab', target: 'leaf-vti', amount_minor: vtiAmt, flow_type: 'investment' },
+      { source: 'sav-schwab', target: 'leaf-vxus', amount_minor: vxusAmt, flow_type: 'investment' },
+      { source: 'sav-529', target: 'leaf-529-port', amount_minor: edu529, flow_type: 'investment' },
+      { source: 'sav-checking', target: 'leaf-checking-buf', amount_minor: retainedChecking, flow_type: 'retained' },
     ],
     account_flow_nodes: [
-      { id: 'af-src-alex', label: 'Northstar Payroll', level: 0, kind: 'income', amount_minor: 1_320_000 * scale, color: '#10B981', pct_of_income_bps: 5641 },
-      { id: 'af-src-jordan', label: 'Redwood Bio Payroll', level: 0, kind: 'income', amount_minor: 960_000 * scale, color: '#0D9488', pct_of_income_bps: 4103 },
-      { id: 'af-src-div', label: 'Dividends & Interest', level: 0, kind: 'income', amount_minor: 60_000 * scale, color: '#3B82F6', pct_of_income_bps: 256 },
+      { id: 'af-src-alex', label: 'Northstar Payroll', level: 0, kind: 'income', amount_minor: 1_320_000 * scale, color: '#10B981', pct_of_income_bps: 5641, tx_ids: alexPayrollTxs },
+      { id: 'af-src-jordan', label: 'Redwood Bio Payroll', level: 0, kind: 'income', amount_minor: 960_000 * scale, color: '#0D9488', pct_of_income_bps: 4103, tx_ids: jordanPayrollTxs },
+      { id: 'af-src-div', label: 'Dividends & Interest', level: 0, kind: 'income', amount_minor: 60_000 * scale, color: '#3B82F6', pct_of_income_bps: 256, tx_ids: divTxs },
       { id: 'af-acc-checking', label: 'Chase Sapphire Checking', level: 1, kind: 'account', amount_minor: income, color: '#2563EB', pct_of_income_bps: 10000, account_id: 'demo-acc-checking' },
-      { id: 'af-acc-cc', label: 'Chase Sapphire Reserve', level: 2, kind: 'account', amount_minor: 520_000 * scale, color: '#F59E0B', pct_of_income_bps: 2222, account_id: 'demo-acc-cc' },
-      { id: 'af-acc-mortgage', label: 'Stanford FCU Home Mortgage', level: 2, kind: 'account', amount_minor: 420_000 * scale, color: '#F97316', pct_of_income_bps: 1795, account_id: 'demo-acc-mortgage' },
-      { id: 'af-exp-direct', label: 'Direct Bills & Living Spend', level: 2, kind: 'expense', amount_minor: 440_000 * scale, color: '#64748B', pct_of_income_bps: 1880 },
-      { id: 'af-acc-schwab', label: 'Schwab Joint Brokerage', level: 2, kind: 'account', amount_minor: brokerageInvest, color: '#10B981', pct_of_income_bps: 1795, account_id: 'demo-acc-taxable' },
+      { id: 'af-acc-cc', label: 'Chase Sapphire Reserve', level: 2, kind: 'account', amount_minor: 520_000 * scale, color: '#F59E0B', pct_of_income_bps: 2222, account_id: 'demo-acc-cc', tx_ids: [...groceriesTxs, ...utilTxs] },
+      { id: 'af-acc-mortgage', label: 'Stanford FCU Home Mortgage', level: 2, kind: 'account', amount_minor: 420_000 * scale, color: '#F97316', pct_of_income_bps: 1795, account_id: 'demo-acc-mortgage', tx_ids: housingTxs },
+      { id: 'af-exp-direct', label: 'Direct Bills & Living Spend', level: 2, kind: 'expense', amount_minor: 440_000 * scale, color: '#64748B', pct_of_income_bps: 1880, tx_ids: childcareTxs },
+      { id: 'af-acc-schwab', label: 'Schwab Joint Brokerage', level: 2, kind: 'account', amount_minor: brokerageInvest, color: '#10B981', pct_of_income_bps: 1795, account_id: 'demo-acc-taxable', tx_ids: schwabTxs },
       { id: 'af-acc-529', label: 'my529 College Savings', level: 2, kind: 'account', amount_minor: edu529, color: '#8B5CF6', pct_of_income_bps: 855, account_id: 'demo-acc-529' },
       { id: 'af-acc-checking-retained', label: 'Chase Checking (Retained Cash)', level: 2, kind: 'account', amount_minor: retainedChecking, color: '#0EA5E9', pct_of_income_bps: 1453, account_id: 'demo-acc-checking' },
+      // Level 3: Exact Spend & ETF Allocations
+      { id: 'af-cc-groceries', label: 'Groceries & Dining', level: 3, kind: 'expense', amount_minor: 215_000 * scale, color: '#EF4444', pct_of_income_bps: pctBps(215_000 * scale), account_id: 'demo-acc-cc', tx_ids: groceriesTxs },
+      { id: 'af-cc-travel', label: 'Travel & Lifestyle', level: 3, kind: 'expense', amount_minor: 195_000 * scale, color: '#EC4899', pct_of_income_bps: pctBps(195_000 * scale), account_id: 'demo-acc-cc' },
+      { id: 'af-cc-util', label: 'Utilities & Auto', level: 3, kind: 'expense', amount_minor: 110_000 * scale, color: '#64748B', pct_of_income_bps: pctBps(110_000 * scale), account_id: 'demo-acc-cc', tx_ids: utilTxs },
+      { id: 'af-mort-pi', label: 'Mortgage Principal & Interest', level: 3, kind: 'expense', amount_minor: 345_000 * scale, color: '#F97316', pct_of_income_bps: pctBps(345_000 * scale), account_id: 'demo-acc-mortgage', tx_ids: housingTxs },
+      { id: 'af-mort-escrow', label: 'Property Tax & HOA Escrow', level: 3, kind: 'expense', amount_minor: 75_000 * scale, color: '#D97706', pct_of_income_bps: pctBps(75_000 * scale), account_id: 'demo-acc-mortgage' },
+      { id: 'af-dir-childcare', label: 'Childcare & Education', level: 3, kind: 'expense', amount_minor: 220_000 * scale, color: '#F97316', pct_of_income_bps: pctBps(220_000 * scale), tx_ids: childcareTxs },
+      { id: 'af-dir-health', label: 'Healthcare & Insurance', level: 3, kind: 'expense', amount_minor: 190_000 * scale, color: '#A855F7', pct_of_income_bps: pctBps(190_000 * scale) },
+      { id: 'af-dir-ev', label: 'EV Charging & Misc', level: 3, kind: 'expense', amount_minor: 30_000 * scale, color: '#94A3B8', pct_of_income_bps: pctBps(30_000 * scale) },
+      { id: 'af-schwab-vti', label: 'VTI Total Stock ETF', level: 3, kind: 'savings', amount_minor: vtiAmt, color: '#10B981', pct_of_income_bps: pctBps(vtiAmt), account_id: 'demo-acc-taxable', tx_ids: schwabTxs },
+      { id: 'af-schwab-vxus', label: 'VXUS International ETF', level: 3, kind: 'savings', amount_minor: vxusAmt, color: '#34D399', pct_of_income_bps: pctBps(vxusAmt), account_id: 'demo-acc-taxable' },
+      { id: 'af-529-port', label: 'my529 Target Enrollment Portfolio', level: 3, kind: 'savings', amount_minor: edu529, color: '#8B5CF6', pct_of_income_bps: pctBps(edu529), account_id: 'demo-acc-529' },
+      { id: 'af-ret-buf', label: 'Emergency Buffer Reserve', level: 3, kind: 'savings', amount_minor: retainedChecking, color: '#0EA5E9', pct_of_income_bps: pctBps(retainedChecking), account_id: 'demo-acc-checking' },
     ],
     account_flow_links: [
       { source: 'af-src-alex', target: 'af-acc-checking', amount_minor: 1_320_000 * scale, flow_type: 'income' },
@@ -738,6 +813,18 @@ export function buildCashflowSummary(month: string, months: number, source: stri
       { source: 'af-acc-checking', target: 'af-acc-schwab', amount_minor: brokerageInvest, flow_type: 'investment' },
       { source: 'af-acc-checking', target: 'af-acc-529', amount_minor: edu529, flow_type: 'own_transfer' },
       { source: 'af-acc-checking', target: 'af-acc-checking-retained', amount_minor: retainedChecking, flow_type: 'retained' },
+      { source: 'af-acc-cc', target: 'af-cc-groceries', amount_minor: 215_000 * scale, flow_type: 'expense' },
+      { source: 'af-acc-cc', target: 'af-cc-travel', amount_minor: 195_000 * scale, flow_type: 'expense' },
+      { source: 'af-acc-cc', target: 'af-cc-util', amount_minor: 110_000 * scale, flow_type: 'expense' },
+      { source: 'af-acc-mortgage', target: 'af-mort-pi', amount_minor: 345_000 * scale, flow_type: 'external_payment' },
+      { source: 'af-acc-mortgage', target: 'af-mort-escrow', amount_minor: 75_000 * scale, flow_type: 'external_payment' },
+      { source: 'af-exp-direct', target: 'af-dir-childcare', amount_minor: 220_000 * scale, flow_type: 'expense' },
+      { source: 'af-exp-direct', target: 'af-dir-health', amount_minor: 190_000 * scale, flow_type: 'expense' },
+      { source: 'af-exp-direct', target: 'af-dir-ev', amount_minor: 30_000 * scale, flow_type: 'expense' },
+      { source: 'af-acc-schwab', target: 'af-schwab-vti', amount_minor: vtiAmt, flow_type: 'investment' },
+      { source: 'af-acc-schwab', target: 'af-schwab-vxus', amount_minor: vxusAmt, flow_type: 'investment' },
+      { source: 'af-acc-529', target: 'af-529-port', amount_minor: edu529, flow_type: 'investment' },
+      { source: 'af-acc-checking-retained', target: 'af-ret-buf', amount_minor: retainedChecking, flow_type: 'retained' },
     ],
   };
 }

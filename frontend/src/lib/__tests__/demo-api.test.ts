@@ -1,5 +1,9 @@
+import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { apiRequest } from '../api-client';
+import { CashflowSankey } from '../../components/charts/CashflowSankey';
+import { useUiStore } from '../../stores/ui-store';
 import {
   disableBrowserDemoMode,
   enableBrowserDemoMode,
@@ -346,5 +350,44 @@ describe('demo-api browser demo mode', () => {
     expect(amortBase.schedule[amortBase.schedule.length - 1]!.remaining_balance_minor).toBe(0);
     expect(amortExtra.months_saved).toBeGreaterThan(0);
     expect(amortExtra.interest_saved_minor).toBeGreaterThan(0);
+  });
+
+  it('emits balanced 5-level Cashflow Sankey in demo mode and drills down cleanly Levels 0->1->2->3->4', async () => {
+    useUiStore.setState({ privacyMode: false });
+    const summary = CashflowSummarySchema.parse(
+      await handleDemoApiRequest('/api/v1/cashflow/summary?scope=household&month=2026-11'),
+    );
+    const nodes = summary.sankey_nodes ?? [];
+    const links = summary.sankey_links ?? [];
+
+    // All 5 levels (0..4) present
+    const levels = new Set(nodes.map((n) => n.level));
+    expect([0, 1, 2, 3, 4].every((lvl) => levels.has(lvl))).toBe(true);
+
+    // Exact cent-for-cent sum conservation: Level 2 == sum(Level 3), Level 3 == sum(Level 4)
+    for (const parent of nodes.filter((n) => n.level === 2 || n.level === 3)) {
+      const childSum = links
+        .filter((l) => l.source === parent.id)
+        .reduce((acc, l) => acc + l.amount_minor, 0);
+      expect(childSum).toBe(parent.amount_minor);
+    }
+
+    // Render CashflowSankey: starts at Levels 0..2, drills into Level 3 then Level 4
+    const { container } = render(createElement(CashflowSankey, { summary, scope: 'household' }));
+    expect(container).toHaveTextContent('Total Expenses');
+    expect(container).toHaveTextContent('Investments & Savings');
+    expect(container).not.toHaveTextContent('Groceries & Dining');
+    expect(container).not.toHaveTextContent('Whole Foods Market');
+
+    // Click Level 2 Total Expenses -> expands Level 3 categories
+    fireEvent.click(screen.getByTestId('sankey-node-out-expenses'));
+    expect(container).toHaveTextContent('Groceries & Dining');
+    expect(container).toHaveTextContent('Housing & Mortgage');
+    expect(container).not.toHaveTextContent('Whole Foods Market');
+
+    // Click Level 3 Groceries & Dining -> expands Level 4 merchants
+    fireEvent.click(screen.getByTestId('sankey-node-exp-groceries'));
+    expect(container).toHaveTextContent('Whole Foods Market');
+    expect(container).toHaveTextContent("Trader Joe's");
   });
 });
