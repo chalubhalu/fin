@@ -141,6 +141,7 @@ FIN_DEPLOYMENT_MODE=remote FIN_REMOTE_PROXY=tailscale_serve FIN_PUBLIC_ORIGIN=ht
    - **Important note on Plaid Limited Production:** Plaid's personal Limited Production tier caps active connections (typically up to **10 live items**) and may restrict certain major US OAuth banks (such as Chase or Capital One) or hit rate/consent limits unless full Plaid Production review is approved. If an institution is unavailable in Limited Production or forces 2FA on every sync, switch that connection to **Statement Mode** (PDF/XLSX/CSV/OFX/QFX drop or `~/FinInbox`) anytime with zero history loss.
 2. **Drop Bank / Brokerage Statements or Tax PDFs (No Bank Logins Needed):**
    - Drag and drop **`.pdf`, `.xlsx`, `.csv`, `.ofx`, or `.qfx`** files directly into **Documents** or **Accounts**, or drop them into your local **`~/FinInbox`** folder.
+   - For SoFi Checking or Savings and Marcus High-Yield Savings, choose the matching CSV preset or upload an OFX statement. Review the posted dates, signed amounts and duplicate flags before confirming. The CSV reader supports a single amount or separate withdrawal and deposit columns.
 3. **Encrypted Backups & Multi-Device Sync:**
    - Export or schedule portable `.finbackup` vault snapshots in **Settings** to sync via iCloud Drive, Syncthing, or an external drive.
 
