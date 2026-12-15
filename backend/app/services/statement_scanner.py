@@ -293,6 +293,11 @@ def scan_statement_bytes(
     raw_line_count = 0
     parser_name = "csv_ofx"
 
+    if not is_pdf and lower_name.endswith((".csv", ".ofx", ".qfx")):
+        from app.services.ingestion.extractors import detect_deposit_bank
+
+        detected_institution = detect_deposit_bank(filename, content[:4096].decode("utf-8-sig", errors="replace"))
+
     if is_pdf:
         parser_name = "pdfplumber_table"
         lines, tables, page_count = extract_pdf_layout_and_tables(content)
@@ -463,7 +468,7 @@ def scan_statement_bytes(
             )
     elif lower_name.endswith(".csv"):
         parser_name = "csv_dict_reader"
-        rows, csv_warnings = _parse_csv_bytes(content, account_id or "preview", "generic_csv", None)
+        rows, csv_warnings = _parse_csv_bytes(content, account_id or "preview", detected_institution or "generic_csv", None)
         warnings.extend(csv_warnings)
         raw_line_count = len(content.splitlines())
         for r in rows:
