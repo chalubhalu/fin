@@ -815,6 +815,9 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
       expect(await screen.findByText('Ask about your money')).toBeInTheDocument();
 
       const input = screen.getByTestId('advisor-chat-input');
+      const composerForm = input.closest('form');
+      expect(composerForm?.className).toContain('bottom-[calc(4rem+env(safe-area-inset-bottom))]');
+      expect(composerForm?.className).toContain('md:bottom-0');
       fireEvent.change(input, { target: { value: 'Check my VTI and W-2' } });
       fireEvent.click(screen.getByTestId('advisor-send-btn'));
 

@@ -2,6 +2,19 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.11.1] - 2026-12-21
+
+### Fixed
+- **Advisor Live Vault Grounding (`backend/app/services/advisor_chat_service.py`):**
+  - Fixed the silent `TypeError` crash calling `compute_tax_estimate(db, ctx, scope, tax_year=tax_year)` (swapped arguments) — now called cleanly with keyword args `(db, ctx, tax_year=tax_year, scope=scope)`.
+  - Fixed mismatched dict keys that silently returned `$0` / empty text: Tax Estimate (`annualized_gross_minor`, `total_liability_minor`, `projected_total_withheld_minor`, `safe_harbor_target_minor`, `safe_harbor_gap_minor`, `federal.effective_rate_bps`, `state.effective_rate_bps`, etc.), Net Worth (`assets_minor` / `liabilities_minor`, preferring live repriced `compute_realtime_net_worth`), and 4-Pillar Insights (`rationale`).
+  - Wired **all** integrated Fin pillars into every Advisor turn (Net Worth & Accounts, Portfolio Holdings, Cashflow Actuals, Cashflow Model, Tax Estimate, Retirement Forecast, 4-Pillar Insights, and Vault Docs), ordered with the active `context_preset` as Source `[1]`.
+  - Deduplicated Vault document citations by `document_id` (merging up to 3 unique `section_label`s per document across up to 4 distinct docs) so duplicate chunks from the same PDF no longer crowd source pills.
+  - Matched `suggested_actions` checklist tasks to the active pillar (e.g., Tax questions pick a tax recommendation instead of a portfolio concentration alert).
+  - Replaced silent `except Exception: pass` blocks in context assembly with `logger.warning(..., exc_info=True)`.
+- **Mobile Advisor Composer Clearance (`frontend/src/features/advisor/AdvisorChatPanel.tsx`):**
+  - Floated the sticky composer above the fixed mobile bottom tab bar (`sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] md:bottom-0 z-10`) with solid `--bg-canvas` backing and proper scroll padding so the Focus selector and Send button are never clipped.
+
 ## [3.11.0] - 2026-12-21
 
 ### Improved

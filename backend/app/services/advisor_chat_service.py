@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Iterator
 from datetime import date
@@ -16,10 +17,15 @@ from app.db.repository import ScopeType, ViewerContext, scoped_accounts_stmt, va
 from app.errors import ApiError
 from app.services.advisor_service import generate_recommendations
 from app.services.analytics.cashflow_sankey import compute_cashflow_summary
+from app.services.analytics.net_worth_guards import compute_realtime_net_worth
+from app.services.cashflow.flex_budget import get_cashflow_model
 from app.services.llm_provider import llm_manager
 from app.services.portfolio_math import compute_net_worth_summary, compute_portfolio
+from app.services.projection_service import simulate_forecast
 from app.services.rag_documents import _scoped_documents_stmt, search_documents
 from app.services.tax_service import compute_tax_estimate
+
+logger = logging.getLogger(__name__)
 
 VALID_CONTEXT_PRESETS: tuple[str, ...] = ("all", "portfolio", "tax", "cashflow", "retirement", "documents")
 DEFAULT_THREAD_TITLE = "New Conversation"
@@ -394,142 +400,280 @@ def build_financial_context_snapshot(
     query: str,
     prior_user_query: str | None = None,
 ) -> tuple[str, list[str], list[dict[str, Any]], dict[str, Any]]:
-    """Assemble read-only local financial context and unified 1-based numbered sources."""
+    """Assemble ALL integrated local financial pillars and unified 1-based numbered sources (focused pillar first)."""
     tags: list[str] = []
     metrics: dict[str, Any] = {}
+    preset = (context_preset or "all").strip().lower()
+    raw_ledger_slices: dict[str, dict[str, Any]] = {}
+
+    def _make_ledger_slice(
+        key: str,
+        title: str,
+        section_label: str,
+        snippet: str,
+        llm_detail: str,
+        route: str,
+    ) -> None:
+        raw_ledger_slices[key] = {
+            "source_kind": "ledger",
+            "document_id": None,
+            "title": title,
+            "section_label": section_label,
+            "snippet": snippet[:240],
+            "llm_detail": llm_detail[:700],
+            "citation_label": f"{title} ({section_label})",
+            "score": 1.0,
+            "route": route,
+            "is_user_note": False,
+        }
+
+    # 1. Net Worth & Accounts (prefer live repriced realtime NW)
+    try:
+        try:
+            nw = compute_realtime_net_worth(db, ctx, scope)
+        except Exception:
+            nw = compute_net_worth_summary(db, ctx, scope)
+        accs = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
+        metrics["net_worth"] = nw
+        metrics["account_count"] = len(accs)
+        assets_minor = int(nw.get("assets_minor") or 0)
+        liabilities_minor = int(nw.get("liabilities_minor") or 0)
+        rt_bal_map = {row["account_id"]: int(row["value_minor"]) for row in nw.get("accounts", []) if row.get("account_id")}
+        top_accs = sorted(
+            accs,
+            key=lambda x: abs(rt_bal_map.get(x.id, int(x.current_balance_minor or 0))),
+            reverse=True,
+        )[:6]
+        top_str = ", ".join(
+            f"{a.name} ({a.account_class}): {_fmt_usd(rt_bal_map.get(a.id, a.current_balance_minor))}"
+            for a in top_accs
+        )
+        snippet = (
+            f"Net Worth {_fmt_usd(nw.get('net_worth_minor'))} "
+            f"(Assets {_fmt_usd(assets_minor)}, Liabilities {_fmt_usd(liabilities_minor)})"
+            + (f". Top: {top_str}" if top_str else "")
+        )
+        _make_ledger_slice("net_worth", "Net Worth & Accounts", f"{len(accs)} active accounts", snippet, snippet, "/accounts")
+        tags.append("Net Worth")
+    except Exception as exc:
+        logger.warning("Advisor context slice '%s' failed: %s", "net_worth", exc, exc_info=True)
+
+    # 2. Portfolio Holdings
+    try:
+        p_sum, holdings = compute_portfolio(db, ctx, scope)
+        metrics["portfolio"] = p_sum
+        top_holdings = sorted(holdings, key=lambda h: int(h.get("market_value_minor") or 0), reverse=True)[:6]
+        if top_holdings and top_holdings[0].get("symbol"):
+            metrics["top_symbol"] = str(top_holdings[0]["symbol"])
+        h_str = ", ".join(f"{h.get('symbol')}: {_fmt_usd(h.get('market_value_minor'))}" for h in top_holdings)
+        p_val = p_sum.get("total_value_minor") or p_sum.get("total_market_value_minor")
+        gain_minor = p_sum.get("total_unrealized_gain_minor")
+        gain_str = f", Unrealized G/L {_fmt_usd(gain_minor)}" if gain_minor is not None else ""
+        snippet = f"Total Market Value {_fmt_usd(p_val)}{gain_str} across {len(holdings)} holdings" + (f" ({h_str})" if h_str else "")
+        _make_ledger_slice("portfolio", "Portfolio Holdings", f"{len(holdings)} holdings", snippet, snippet, "/portfolio")
+        tags.append("Portfolio")
+    except Exception as exc:
+        logger.warning("Advisor context slice '%s' failed: %s", "portfolio", exc, exc_info=True)
+
+    # 3. Cashflow Actuals
+    try:
+        month_str = date.today().strftime("%Y-%m")
+        cf = compute_cashflow_summary(db, ctx, scope, month_str)
+        metrics["cashflow"] = cf
+        sr_pct = round(int(cf.get("savings_rate_bps") or 0) / 100.0, 1)
+        snippet = (
+            f"Income {_fmt_usd(cf.get('income_minor'))}, Expenses {_fmt_usd(cf.get('expense_minor'))}, "
+            f"Net {_fmt_usd(cf.get('net_cashflow_minor'))} ({sr_pct}% savings rate)"
+        )
+        _make_ledger_slice("cashflow", f"Cashflow ({month_str})", str(cf.get("data_source", "actuals")), snippet, snippet, "/cashflow")
+        tags.append("Cashflow")
+    except Exception as exc:
+        logger.warning("Advisor context slice '%s' failed: %s", "cashflow", exc, exc_info=True)
+
+    # 4. Cashflow Model (Structured Monthly Plan)
+    try:
+        cf_model = get_cashflow_model(db, ctx, scope=scope)
+        metrics["cashflow_model"] = cf_model
+        cm_sum = cf_model.get("summary") or {}
+        inc_streams = [
+            f"{s.get('name')}: {_fmt_usd(s.get('monthly_amount_minor') or s.get('amount_minor'))}/mo"
+            for s in (cf_model.get("income_streams") or [])[:4]
+            if s.get("name")
+        ]
+        cm_snippet = (
+            f"Plan Net Income {_fmt_usd(cm_sum.get('monthly_net_income_minor'))}/mo, "
+            f"Expenses {_fmt_usd(cm_sum.get('monthly_expenses_typical_minor'))}/mo, "
+            f"Projected Savings {_fmt_usd(cm_sum.get('projected_monthly_savings_typical_minor'))}/mo"
+        )
+        cm_detail = cm_snippet + (f" | Streams: {', '.join(inc_streams)}" if inc_streams else "")
+        _make_ledger_slice("cashflow_model", "Cashflow Model", "monthly plan", cm_snippet, cm_detail, "/cashflow")
+    except Exception as exc:
+        logger.warning("Advisor context slice '%s' failed: %s", "cashflow_model", exc, exc_info=True)
+
+    # 5. Tax Estimate (fixed keyword call & exact keys)
+    try:
+        tax_year = date.today().year
+        tx = compute_tax_estimate(db, ctx, tax_year=tax_year, scope=scope)
+        metrics["tax"] = tx
+        fs_label = str(tx.get("filing_status_label") or str(tx.get("filing_status") or "mfj").upper())
+        state_code = str(tx.get("state_code") or "CA")
+        st_lbl = f"{state_code} {fs_label}"
+        fed_eff = round(int((tx.get("federal") or {}).get("effective_rate_bps") or 0) / 100.0, 1)
+        st_eff = round(int((tx.get("state") or {}).get("effective_rate_bps") or 0) / 100.0, 1)
+
+        tx_snippet = (
+            f"Gross {_fmt_usd(tx.get('annualized_gross_minor'))}, AGI {_fmt_usd(tx.get('agi_minor'))}, "
+            f"Total Tax {_fmt_usd(tx.get('total_liability_minor'))}, "
+            f"Withheld {_fmt_usd(tx.get('projected_total_withheld_minor'))}, "
+            f"Balance {_fmt_usd(tx.get('net_balance_due_minor'))}"
+        )
+        tx_detail = (
+            f"{tax_year} {st_lbl} (source: {tx.get('data_source', 'estimate')}): "
+            f"Annualized Gross {_fmt_usd(tx.get('annualized_gross_minor'))}, "
+            f"Pre-tax Deductions {_fmt_usd(tx.get('pretax_deductions_minor'))}, "
+            f"Employer 401k Match {_fmt_usd(tx.get('employer_401k_match_minor'))}, "
+            f"After-tax 401k {_fmt_usd(tx.get('aftertax_401k_minor'))}, "
+            f"AGI {_fmt_usd(tx.get('agi_minor'))}, "
+            f"Fed Taxable {_fmt_usd(tx.get('fed_taxable_income_minor'))}, "
+            f"State Taxable {_fmt_usd(tx.get('state_taxable_income_minor'))}, "
+            f"Fed Tax {_fmt_usd(tx.get('fed_liability_minor'))} ({fed_eff}% eff), "
+            f"State Tax {_fmt_usd(tx.get('state_liability_minor'))} ({st_eff}% eff), "
+            f"FICA {_fmt_usd(tx.get('fica_total_liability_minor'))}, "
+            f"Total Liability {_fmt_usd(tx.get('total_liability_minor'))}, "
+            f"Projected Withheld {_fmt_usd(tx.get('projected_total_withheld_minor'))} "
+            f"(Fed {_fmt_usd(tx.get('projected_fed_withheld_minor'))}, State {_fmt_usd(tx.get('projected_state_withheld_minor'))}), "
+            f"Net Balance Due/Refund {_fmt_usd(tx.get('net_balance_due_minor'))}, "
+            f"Safe Harbor Target {_fmt_usd(tx.get('safe_harbor_target_minor'))}, "
+            f"Safe Harbor Gap {_fmt_usd(tx.get('safe_harbor_gap_minor'))}"
+            + (", HSA State Non-Conforming" if tx.get("hsa_state_nonconforming") else "")
+            + (", Filed Return On File" if tx.get("filed_return") else "")
+        )
+        _make_ledger_slice("tax", f"Tax Estimate ({tax_year})", st_lbl, tx_snippet, tx_detail, "/tax")
+        tags.append("Taxes")
+    except Exception as exc:
+        logger.warning("Advisor context slice '%s' failed: %s", "tax", exc, exc_info=True)
+
+    # 6. Retirement / Net Worth Forecast
+    try:
+        fc = simulate_forecast(db, ctx, scope)
+        metrics["forecast"] = fc
+        hz = int(fc.get("horizon_years") or 30)
+        fc_assump = fc.get("assumptions_summary") or {}
+        fc_snippet = (
+            f"{hz}y Forecast: Starting {_fmt_usd(fc.get('starting_net_worth_minor'))} -> "
+            f"Ending Nominal {_fmt_usd(fc.get('ending_nominal_net_worth_minor'))} "
+            f"(Real {_fmt_usd(fc.get('ending_real_net_worth_minor'))}), "
+            f"Monthly Savings {_fmt_usd(fc_assump.get('effective_monthly_savings_minor'))}"
+        )
+        _make_ledger_slice("forecast", "Retirement Forecast", f"{hz}-year horizon", fc_snippet, fc_snippet, "/forecast")
+    except Exception as exc:
+        logger.warning("Advisor context slice '%s' failed: %s", "forecast", exc, exc_info=True)
+
+    # 7. 4-Pillar Insights (uses rationale, not summary)
+    try:
+        adv = generate_recommendations(db, ctx, scope)
+        metrics["advisor"] = adv
+        recs = (adv.get("recommendations") or [])[:4]
+        rec_short = "; ".join(f"{r.get('title')}" for r in recs if r.get("title"))
+        rec_rich = "; ".join(
+            f"[{r.get('pillar')}] {r.get('title')}: {str(r.get('rationale') or '')[:110]}"
+            for r in recs
+            if r.get("title")
+        )
+        adv_snippet = f"Health Score {adv.get('health_score', 'N/A')}/100" + (f". Top alerts: {rec_short}" if rec_short else "")
+        adv_detail = f"Health Score {adv.get('health_score', 'N/A')}/100" + (f". Alerts: {rec_rich}" if rec_rich else "")
+        _make_ledger_slice("advisor", "4-Pillar Insights", f"Score {adv.get('health_score', 'N/A')}/100", adv_snippet, adv_detail, "/advisor")
+        tags.append("4-Pillar Insights")
+    except Exception as exc:
+        logger.warning("Advisor context slice '%s' failed: %s", "advisor", exc, exc_info=True)
+
+    # 8. Deduplicated Vault Documents (top_k=10 -> up to 4 distinct document_ids)
+    dedup_doc_slices: list[dict[str, Any]] = []
+    try:
+        eff_query = _augment_search_query(query, prior_user_query)
+        doc_hits = search_documents(db, ctx, query=eff_query, scope=scope, top_k=10)
+        if doc_hits:
+            grouped: dict[str, dict[str, Any]] = {}
+            doc_order: list[str] = []
+            for hit in doc_hits:
+                doc_key = str(hit.get("document_id") or hit.get("title") or "")
+                if not doc_key:
+                    continue
+                sec_lbl = str(hit.get("section_label") or "").strip()
+                hit_snip = str(hit.get("snippet") or "").strip()
+                if doc_key not in grouped:
+                    grouped[doc_key] = {
+                        **hit,
+                        "source_kind": "document",
+                        "route": "/documents",
+                        "_sections": [sec_lbl] if sec_lbl else [],
+                        "_snippets": [hit_snip] if hit_snip else [],
+                    }
+                    doc_order.append(doc_key)
+                else:
+                    entry = grouped[doc_key]
+                    if sec_lbl and sec_lbl not in entry["_sections"] and len(entry["_sections"]) < 3:
+                        entry["_sections"].append(sec_lbl)
+                    if hit_snip and hit_snip not in entry["_snippets"] and len(entry["_snippets"]) < 2:
+                        entry["_snippets"].append(hit_snip)
+                    if float(hit.get("score") or 0) > float(entry.get("score") or 0):
+                        entry["score"] = hit.get("score")
+                        if hit_snip:
+                            entry["snippet"] = hit_snip
+            for dk in doc_order[:4]:
+                entry = grouped[dk]
+                secs = entry.pop("_sections", [])
+                snips = entry.pop("_snippets", [])
+                combined_sec = ", ".join(secs) if secs else str(entry.get("section_label") or "Document")
+                primary_snip = str(entry.get("snippet") or (snips[0] if snips else ""))[:240]
+                rich_snip = " | ".join(snips)[:500] if snips else primary_snip
+                entry["section_label"] = combined_sec
+                entry["snippet"] = primary_snip
+                entry["llm_detail"] = rich_snip
+                dedup_doc_slices.append(entry)
+            if dedup_doc_slices:
+                tags.append("Vault Docs")
+    except Exception as exc:
+        logger.warning("Advisor context slice '%s' failed: %s", "documents", exc, exc_info=True)
+
+    # Order sources so the focused pillar is ALWAYS Source [1]
+    order_by_preset: dict[str, list[str]] = {
+        "tax": ["tax", "cashflow_model", "net_worth", "portfolio", "cashflow", "forecast", "advisor"],
+        "portfolio": ["portfolio", "net_worth", "tax", "cashflow_model", "cashflow", "forecast", "advisor"],
+        "cashflow": ["cashflow", "cashflow_model", "net_worth", "tax", "portfolio", "forecast", "advisor"],
+        "retirement": ["forecast", "portfolio", "net_worth", "cashflow_model", "cashflow", "tax", "advisor"],
+        "documents": ["net_worth", "tax", "portfolio", "cashflow", "cashflow_model", "forecast", "advisor"],
+        "all": ["net_worth", "portfolio", "cashflow", "cashflow_model", "tax", "forecast", "advisor"],
+    }
+    ordered_keys = order_by_preset.get(preset, order_by_preset["all"])
+
+    combined_raw: list[dict[str, Any]] = []
+    if preset == "documents":
+        combined_raw.extend(dedup_doc_slices)
+        for k in ordered_keys:
+            if k in raw_ledger_slices:
+                combined_raw.append(raw_ledger_slices[k])
+    else:
+        for k in ordered_keys:
+            if k in raw_ledger_slices:
+                combined_raw.append(raw_ledger_slices[k])
+        combined_raw.extend(dedup_doc_slices)
+
     sources: list[dict[str, Any]] = []
-    preset = context_preset or "all"
-
-    include_nw = preset in ("all", "portfolio", "retirement", "cashflow")
-    include_portfolio = preset in ("all", "portfolio", "retirement")
-    include_cashflow = preset in ("all", "cashflow", "retirement")
-    include_tax = preset in ("all", "tax")
-    include_advisor = preset in ("all", "portfolio", "tax", "cashflow", "retirement")
-    include_docs = True
-
-    def _add_ledger_source(title: str, section_label: str, snippet: str, route: str) -> None:
-        idx = len(sources) + 1
-        sources.append(
-            {
-                "index": idx,
-                "source_kind": "ledger",
-                "document_id": None,
-                "title": title,
-                "section_label": section_label,
-                "snippet": snippet[:240],
-                "citation_label": f"{title} ({section_label})",
-                "score": 1.0,
-                "route": route,
-                "is_user_note": False,
-            }
+    prompt_lines: list[str] = []
+    for idx, item in enumerate(combined_raw, start=1):
+        llm_detail = str(item.pop("llm_detail", item.get("snippet") or ""))
+        item["index"] = idx
+        sources.append(item)
+        prompt_lines.append(
+            f"[{idx}] {item['title']} ({item.get('section_label') or item['source_kind']}): {llm_detail}"
         )
 
-    if include_nw:
-        try:
-            nw = compute_net_worth_summary(db, ctx, scope)
-            accs = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
-            metrics["net_worth"] = nw
-            metrics["account_count"] = len(accs)
-            top_accs = sorted(accs, key=lambda x: abs(int(x.current_balance_minor or 0)), reverse=True)[:5]
-            top_str = ", ".join(f"{a.name}: {_fmt_usd(a.current_balance_minor)}" for a in top_accs)
-            snippet = (
-                f"Net Worth {_fmt_usd(nw.get('net_worth_minor'))} "
-                f"(Assets {_fmt_usd(nw.get('total_assets_minor'))}, Liabilities {_fmt_usd(nw.get('total_liabilities_minor'))})"
-                + (f". Top: {top_str}" if top_str else "")
-            )
-            _add_ledger_source("Net Worth & Accounts", f"{len(accs)} active accounts", snippet, "/accounts")
-            tags.append("Net Worth")
-        except Exception:
-            pass
-
-    if include_portfolio:
-        try:
-            p_sum, holdings = compute_portfolio(db, ctx, scope)
-            metrics["portfolio"] = p_sum
-            top_holdings = sorted(holdings, key=lambda h: int(h.get("market_value_minor") or 0), reverse=True)[:5]
-            if top_holdings and top_holdings[0].get("symbol"):
-                metrics["top_symbol"] = str(top_holdings[0]["symbol"])
-            h_str = ", ".join(f"{h.get('symbol')}: {_fmt_usd(h.get('market_value_minor'))}" for h in top_holdings)
-            p_val = p_sum.get("total_value_minor") or p_sum.get("total_market_value_minor")
-            snippet = f"Total Market Value {_fmt_usd(p_val)} across {len(holdings)} holdings" + (f" ({h_str})" if h_str else "")
-            _add_ledger_source("Portfolio Holdings", f"{len(holdings)} holdings", snippet, "/portfolio")
-            tags.append("Portfolio")
-        except Exception:
-            pass
-
-    if include_cashflow:
-        try:
-            month_str = date.today().strftime("%Y-%m")
-            cf = compute_cashflow_summary(db, ctx, scope, month_str)
-            metrics["cashflow"] = cf
-            sr_pct = round(int(cf.get("savings_rate_bps") or 0) / 100.0, 1)
-            snippet = (
-                f"Income {_fmt_usd(cf.get('income_minor'))}, Expenses {_fmt_usd(cf.get('expense_minor'))}, "
-                f"Net {_fmt_usd(cf.get('net_cashflow_minor'))} ({sr_pct}% savings rate)"
-            )
-            _add_ledger_source(f"Cashflow ({month_str})", str(cf.get("data_source", "actuals")), snippet, "/cashflow")
-            tags.append("Cashflow")
-        except Exception:
-            pass
-
-    if include_tax:
-        try:
-            tax_year = date.today().year
-            tx = compute_tax_estimate(db, ctx, scope, tax_year=tax_year)
-            metrics["tax"] = tx
-            st_lbl = f"{tx.get('state_code', 'CA')} {str(tx.get('filing_status', 'mfj')).upper()}"
-            snippet = (
-                f"Est. Income {_fmt_usd(tx.get('gross_income_minor') or tx.get('wages_minor'))}, "
-                f"Total Tax {_fmt_usd(tx.get('total_tax_minor'))}, "
-                f"Withheld {_fmt_usd(tx.get('total_withheld_minor'))}, "
-                f"Balance {_fmt_usd(tx.get('net_balance_due_minor'))}"
-            )
-            _add_ledger_source(f"Tax Estimate ({tax_year})", st_lbl, snippet, "/tax")
-            tags.append("Taxes")
-        except Exception:
-            pass
-
-    if include_advisor:
-        try:
-            adv = generate_recommendations(db, ctx, scope)
-            metrics["advisor"] = adv
-            recs = (adv.get("recommendations") or [])[:3]
-            rec_str = "; ".join(f"{r.get('title')}" for r in recs if r.get("title"))
-            snippet = f"Health Score {adv.get('health_score', 'N/A')}/100" + (f". Top alerts: {rec_str}" if rec_str else "")
-            _add_ledger_source("4-Pillar Insights", f"Score {adv.get('health_score', 'N/A')}/100", snippet, "/advisor")
-            tags.append("4-Pillar Insights")
-        except Exception:
-            pass
-
-    if include_docs:
-        try:
-            eff_query = _augment_search_query(query, prior_user_query)
-            doc_hits = search_documents(db, ctx, query=eff_query, scope=scope, top_k=5)
-            if doc_hits:
-                for hit in doc_hits:
-                    idx = len(sources) + 1
-                    sources.append(
-                        {
-                            **hit,
-                            "index": idx,
-                            "source_kind": "document",
-                            "snippet": str(hit.get("snippet") or "")[:240],
-                            "route": "/documents",
-                        }
-                    )
-                tags.append("Vault Docs")
-        except Exception:
-            pass
-
-    if sources:
-        source_lines = [
-            f"[{s['index']}] {s['title']} ({s.get('section_label') or s['source_kind']}): {s['snippet']}"
-            for s in sources
-        ]
-        context_text = "SOURCES:\n" + "\n".join(source_lines)
-    else:
-        context_text = "SOURCES:\n(No financial records are currently populated in this vault.)"
-
+    context_text = (
+        "SOURCES:\n" + "\n".join(prompt_lines)
+        if prompt_lines
+        else "SOURCES:\n(No financial records are currently populated in this vault.)"
+    )
     return context_text, tags, sources, metrics
 
 
@@ -540,15 +684,24 @@ def _contextual_fallback_followups(
 ) -> list[str]:
     """Generate concise, data-specific follow-up questions when the model omits FOLLOWUPS:."""
     out: list[str] = []
+    tx = metrics.get("tax") if isinstance(metrics.get("tax"), dict) else None
+    if preset == "tax" and tx is not None:
+        gap = int(tx.get("safe_harbor_gap_minor") or 0)
+        due = int(tx.get("net_balance_due_minor") or 0)
+        if gap > 0:
+            out.append(f"How do I close my {_fmt_usd(gap)} safe-harbor gap?")
+        elif due > 0:
+            out.append(f"How can I cover my {_fmt_usd(due)} est. tax balance?")
+        else:
+            out.append(f"Compare my {tx.get('tax_year', date.today().year)} fed vs. state tax rates")
     top_sym = metrics.get("top_symbol")
-    if top_sym:
+    if top_sym and len(out) < 3:
         out.append(f"How concentrated am I in {top_sym}?")
     doc_cits = [c for c in citations if c.get("source_kind") == "document"]
-    if doc_cits:
+    if doc_cits and len(out) < 3:
         doc_title = str(doc_cits[0].get("title") or "my document")[:32]
         out.append(f"Key figures in {doc_title}?")
-    tx = metrics.get("tax") if isinstance(metrics.get("tax"), dict) else None
-    if tx is not None:
+    if tx is not None and preset != "tax" and len(out) < 3:
         due = int(tx.get("net_balance_due_minor") or 0)
         if due > 0:
             out.append(f"How can I cover my {_fmt_usd(due)} tax gap?")
@@ -644,7 +797,7 @@ def _build_structured_meta(
         grounding_steps.append(
             {
                 "label": "Tax Estimate",
-                "detail": f"{tx.get('tax_year', date.today().year)} {str(tx.get('filing_status') or 'mfj').upper()} / {tx.get('state_code', 'CA')} — Total tax {_fmt_usd(tx.get('total_tax_minor'))}",
+                "detail": f"{tx.get('tax_year', date.today().year)} {str(tx.get('filing_status') or 'mfj').upper()} / {tx.get('state_code', 'CA')} — Total tax {_fmt_usd(tx.get('total_liability_minor'))}",
             }
         )
 
@@ -726,10 +879,20 @@ def _build_structured_meta(
 
     top_recs = (adv.get("recommendations") or []) if adv else []
     if top_recs:
-        first_rec = top_recs[0]
-        rec_title = str(first_rec.get("title") or "").strip()[:120]
+        pillar_by_preset = {
+            "portfolio": "portfolio",
+            "tax": "tax",
+            "cashflow": "cashflow",
+            "retirement": "forecast",
+        }
+        wanted_pillar = pillar_by_preset.get(preset)
+        matched_rec = next(
+            (r for r in top_recs if wanted_pillar and str(r.get("pillar") or "").lower() == wanted_pillar),
+            top_recs[0],
+        )
+        rec_title = str(matched_rec.get("title") or "").strip()[:120]
         if rec_title:
-            rec_pillar = str(first_rec.get("pillar") or "general")[:32]
+            rec_pillar = str(matched_rec.get("pillar") or "general")[:32]
             suggested_actions.append(
                 {
                     "id": "action-task-top-rec",
@@ -778,7 +941,7 @@ def _build_deterministic_fallback_answer(
     tx = metrics.get("tax")
     if isinstance(tx, dict):
         cite = f" [{idx_by_route['/tax']}]" if "/tax" in idx_by_route else ""
-        rows.append((f"Taxes ({tx.get('tax_year', date.today().year)})", f"Est. **{_fmt_usd(tx.get('total_tax_minor'))}**{cite}"))
+        rows.append((f"Taxes ({tx.get('tax_year', date.today().year)})", f"Est. **{_fmt_usd(tx.get('total_liability_minor'))}**{cite}"))
 
     lines: list[str] = []
     if rows:

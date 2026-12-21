@@ -549,3 +549,155 @@ def test_numbered_citations_followups_strip_edit_rewind_and_sse_stream(vault_env
         json={"content": "Bad edit", "edit_from_message_id": "nonexistent-msg-id"},
     )
     assert bad_edit.status_code == 404
+
+
+def test_v3111_tax_context_exact_keys_doc_dedup_and_pillar_matched_actions(vault_env) -> None:
+    """Regression for v3.11.1: tax estimate call & exact keys, NW assets/liabilities, doc dedup, and tax-matched actions."""
+    from datetime import date as _date
+
+    from app.db.models import DocumentChunk, Holding, PaystubSnapshot, Security, VaultDocument
+    from app.db.repository import ViewerContext
+    from app.services.advisor_chat_service import _build_structured_meta, build_financial_context_snapshot
+
+    app, c, csrf = vault_env
+
+    # Seed asset + liability accounts + holding + paystub + multi-chunk PDF
+    brok_id = c.post(
+        "/api/v1/accounts/manual",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "institution_id": "schwab",
+            "name": "Synthetic Brokerage",
+            "account_class": "investment",
+            "account_subtype": "brokerage",
+            "is_liability": False,
+            "current_balance_minor": 40_000_000,
+            "visibility": "household",
+        },
+    ).json()["id"]
+    c.post(
+        "/api/v1/accounts/manual",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "institution_id": "chase",
+            "name": "Synthetic Mortgage",
+            "account_class": "loan",
+            "account_subtype": "mortgage",
+            "is_liability": True,
+            "current_balance_minor": 15_000_000,
+            "visibility": "household",
+        },
+    )
+
+    tax_yr = _date.today().year
+    with Session(app.state.vault_runtime.engine) as db:
+        user = db.scalar(select(User).where(User.email == "alex@example.com"))
+        assert user is not None
+        sec = Security(symbol="MEGA", name="Synthetic Concentrated Corp", asset_class="us_equity")
+        db.add(sec)
+        db.flush()
+        db.add(
+            Holding(
+                account_id=brok_id,
+                security_id=sec.id,
+                quantity_decimal="1000",
+                unit_price_decimal="400.00",
+                market_value_minor=40_000_000,
+                cost_basis_minor=30_000_000,
+                quote_source="manual",
+            )
+        )
+        db.add(
+            PaystubSnapshot(
+                household_id=user.household_id,
+                partner_user_id=user.id,
+                tax_year=tax_yr,
+                employer_name="Synthetic Tech",
+                pay_date=_date(tax_yr, 6, 30),
+                pay_periods_per_year=24,
+                periods_elapsed=12,
+                ytd_gross_minor=15_000_000,
+                ytd_fed_withheld_minor=1_200_000,
+                ytd_ca_withheld_minor=400_000,
+                ytd_pretax_401k_minor=1_150_000,
+                ytd_pretax_hsa_minor=200_000,
+            )
+        )
+        # Create one VaultDocument with 4 matching chunks (should collapse into 1 deduplicated citation!)
+        doc = VaultDocument(
+            household_id=user.household_id,
+            owner_user_id=user.id,
+            series_key="2025-tax-return",
+            version_number=1,
+            category="tax_returns",
+            title="2025 Synthetic Tax Return.pdf",
+            document_date=f"{tax_yr}-04-10",
+            filename="2025_tax_return.pdf",
+            file_ext=".pdf",
+            sha256="a" * 64,
+            byte_size=1234,
+            visibility="household",
+        )
+        db.add(doc)
+        db.flush()
+        for pg in (1, 4, 8, 12):
+            db.add(
+                DocumentChunk(
+                    document_id=doc.id,
+                    household_id=user.household_id,
+                    chunk_index=pg,
+                    source_type="document_text",
+                    section_label=f"p.{pg}",
+                    content=f"Form 1040 safe harbor withholding and estimated tax summary page {pg}",
+                    term_freq_json='{"form":1,"1040":1,"safe":1,"harbor":1,"withholding":1,"tax":1}',
+                    token_count=10,
+                )
+            )
+        db.commit()
+
+        ctx = ViewerContext(user_id=user.id, household_id=user.household_id, session_id="s-v3111")
+        context_text, _tags, sources, metrics = build_financial_context_snapshot(
+            db,
+            ctx,
+            scope="household",
+            context_preset="tax",
+            query="safe harbor withholding tax estimate",
+        )
+
+        # 1) Focused Tax Estimate is Source [1] with non-zero exact figures
+        assert sources[0]["title"] == f"Tax Estimate ({tax_yr})"
+        assert sources[0]["index"] == 1
+        assert "Annualized Gross $300,000" in context_text
+        assert "Total Liability $0" not in context_text
+        assert "Safe Harbor Target" in context_text
+        assert metrics["tax"]["total_liability_minor"] > 0
+
+        # 2) Net Worth & Accounts uses exact assets_minor ($400,000) & liabilities_minor ($150,000)
+        nw_src = next(s for s in sources if s["title"] == "Net Worth & Accounts")
+        assert "Assets $400,000" in nw_src["snippet"]
+        assert "Liabilities $150,000" in nw_src["snippet"]
+
+        # 3) Integrated Portfolio, Cashflow, and Cashflow Model all present in context_text
+        assert "Portfolio Holdings" in context_text
+        assert "Cashflow (" in context_text
+        assert "Cashflow Model" in context_text
+
+        # 4) All 4 matching chunks from the same PDF collapse into 1 deduplicated document citation
+        doc_cits = [s for s in sources if s["source_kind"] == "document"]
+        assert len(doc_cits) == 1
+        assert doc_cits[0]["document_id"] == doc.id
+        assert "p.1" in doc_cits[0]["section_label"]
+
+        # 5) Pillar-matched suggested_actions for preset="tax" prefers tax recommendation over portfolio
+        meta = _build_structured_meta(
+            query="safe harbor withholding",
+            preset="tax",
+            scope="household",
+            metrics=metrics,
+            citations=sources,
+            model_used="gemma4:e4b",
+            provider_used="ollama",
+        )
+        task_actions = [a for a in meta["suggested_actions"] if a["kind"] == "create_task"]
+        if task_actions:
+            assert task_actions[0]["task_category"] == "tax"

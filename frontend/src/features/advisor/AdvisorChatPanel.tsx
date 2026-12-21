@@ -521,7 +521,7 @@ export function AdvisorChatPanel({
   return (
     <div
       data-testid="advisor-chat-panel"
-      className="relative flex flex-col min-h-[calc(100dvh-10rem)] max-w-[760px] mx-auto w-full"
+      className="relative flex flex-col min-h-[calc(100dvh-10.5rem-env(safe-area-inset-bottom))] md:min-h-[calc(100dvh-8.5rem)] max-w-[760px] mx-auto w-full"
     >
       {/* Sleek Minimal Header */}
       <header className="flex items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -826,7 +826,7 @@ export function AdvisorChatPanel({
       )}
 
       {/* Open Single-Column Reading Canvas */}
-      <div className="flex-1 overflow-y-auto py-5 space-y-6">
+      <div className="flex-1 overflow-y-auto py-5 pb-4 md:pb-3 space-y-6">
         {messages.length === 0 && !streaming ? (
           <div className="py-10 sm:py-16 flex flex-col items-center text-center space-y-5">
             <div className="space-y-1.5">
@@ -1127,8 +1127,8 @@ export function AdvisorChatPanel({
           e.preventDefault();
           handleSend();
         }}
-        className="sticky bottom-0 pt-2 pb-1"
-        style={{ backgroundColor: 'var(--bg-base)' }}
+        className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] md:bottom-0 z-10 pt-2 pb-2"
+        style={{ backgroundColor: 'var(--bg-canvas)' }}
       >
         {editingMsgId && (
           <div
