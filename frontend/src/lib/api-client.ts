@@ -23,7 +23,7 @@ export class ApiError extends Error {
   }
 }
 
-async function ensureCsrfToken(): Promise<string> {
+export async function ensureCsrfToken(): Promise<string> {
   if (inMemoryCsrfToken) return inMemoryCsrfToken;
   const res = await fetch('/api/v1/auth/csrf', {
     method: 'GET',

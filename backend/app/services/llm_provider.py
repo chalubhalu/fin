@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -721,6 +722,8 @@ class LocalLlmManager:
                 "model": eff.model,
                 "messages": chat_messages,
                 "stream": False,
+                "keep_alive": "10m",
+                "options": {"num_predict": 900, "temperature": 0.25},
             }
             provider_tag = "ollama"
         elif eff.provider == "openai_compat":
@@ -784,6 +787,149 @@ class LocalLlmManager:
         except Exception as exc:
             self._set_last_error(f"Local LLM unreachable ({type(exc).__name__}: {exc})")
             return None
+
+    def stream_chat_answer(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, str]],
+        timeout_seconds: float | None = None,
+    ) -> Iterator[tuple[str, str, str]]:
+        """Stream multi-turn local chat deltas (delta_text, model, provider) over Ollama or OpenAI-compat."""
+        eff, _ = self._effective_settings()
+        if eff.provider == "disabled" or not eff.model:
+            self._set_last_error("Local AI is disabled in Settings.")
+            return
+
+        try:
+            clean_url = validate_loopback_base_url(eff.base_url, provider=eff.provider)
+        except Exception as exc:
+            self._set_last_error(f"Invalid loopback LLM URL: {exc}")
+            return
+
+        chat_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        for m in messages:
+            role = str(m.get("role") or "user").strip().lower()
+            if role not in ("user", "assistant", "system"):
+                role = "user"
+            content = str(m.get("content") or "").strip()
+            if content:
+                chat_messages.append({"role": role, "content": content})
+
+        if eff.provider == "ollama":
+            endpoint = f"{clean_url.rstrip('/')}/api/chat"
+            body: dict[str, Any] = {
+                "model": eff.model,
+                "messages": chat_messages,
+                "stream": True,
+                "keep_alive": "10m",
+                "options": {"num_predict": 900, "temperature": 0.25},
+            }
+            provider_tag = "ollama"
+        elif eff.provider == "openai_compat":
+            base = clean_url.rstrip("/")
+            endpoint = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
+            body = {
+                "model": eff.model,
+                "messages": chat_messages,
+                "temperature": 0.25,
+                "max_tokens": 900,
+                "stream": True,
+            }
+            provider_tag = "openai_compat"
+        else:
+            self._set_last_error(f"Unsupported LLM provider: {eff.provider}")
+            return
+
+        allowed, reason = egress_monitor.check_outbound(endpoint, provider=provider_tag, method="POST")
+        if not allowed:
+            self._set_last_error(f"Blocked by privacy gate: {reason}")
+            return
+
+        read_timeout = max(float(timeout_seconds if timeout_seconds is not None else eff.timeout_seconds), 60.0)
+        yielded_any = False
+        bytes_seen = 0
+        try:
+            with httpx.Client(
+                timeout=httpx.Timeout(connect=1.5, read=read_timeout, write=5.0, pool=1.5),
+                follow_redirects=False,
+            ) as client:
+                with client.stream("POST", endpoint, json=body) as resp:
+                    status_code = resp.status_code
+                    if status_code != 200:
+                        raw_err = resp.read()
+                        bytes_seen = len(raw_err or b"")
+                        egress_monitor.record_allowed(
+                            endpoint,
+                            provider=provider_tag,
+                            method="POST",
+                            status_code=status_code,
+                            bytes_received=bytes_seen,
+                        )
+                        detail = ""
+                        try:
+                            err_json = json.loads(raw_err.decode("utf-8", errors="replace"))
+                            if isinstance(err_json, dict) and err_json.get("error"):
+                                detail = f" — {err_json['error']}"
+                        except Exception:
+                            pass
+                        self._set_last_error(f"Local LLM HTTP {status_code}{detail}")
+                        return
+
+                    for line in resp.iter_lines():
+                        if not line:
+                            continue
+                        bytes_seen += len(line.encode("utf-8", errors="ignore"))
+                        if eff.provider == "ollama":
+                            try:
+                                obj = json.loads(line)
+                            except Exception:
+                                continue
+                            if not isinstance(obj, dict):
+                                continue
+                            if obj.get("error"):
+                                self._set_last_error(str(obj["error"]))
+                                return
+                            msg = obj.get("message") or {}
+                            delta = str(msg.get("content") or "")
+                            if delta:
+                                yielded_any = True
+                                yield (delta, eff.model, eff.provider)
+                            if obj.get("done") is True:
+                                break
+                        else:
+                            s_line = line.strip()
+                            if not s_line.startswith("data:"):
+                                continue
+                            payload_str = s_line[5:].strip()
+                            if payload_str == "[DONE]":
+                                break
+                            try:
+                                obj = json.loads(payload_str)
+                            except Exception:
+                                continue
+                            choices = obj.get("choices") or []
+                            delta_obj = (choices[0] or {}).get("delta") if choices else {}
+                            delta = str((delta_obj or {}).get("content") or "")
+                            if delta:
+                                yielded_any = True
+                                yield (delta, eff.model, eff.provider)
+
+            egress_monitor.record_allowed(
+                endpoint,
+                provider=provider_tag,
+                method="POST",
+                status_code=200,
+                bytes_received=bytes_seen,
+            )
+            if yielded_any:
+                self._set_last_error(None)
+            else:
+                self._set_last_error("Local LLM returned an empty response.")
+        except httpx.TimeoutException:
+            self._set_last_error(f"Local LLM timed out after {int(read_timeout)}s ({eff.model}).")
+        except Exception as exc:
+            self._set_last_error(f"Local LLM unreachable ({type(exc).__name__}: {exc})")
 
 
 llm_manager = LocalLlmManager()

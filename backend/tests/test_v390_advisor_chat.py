@@ -379,8 +379,9 @@ def test_rich_structured_meta_and_regenerate_endpoint(vault_env) -> None:
     assert len(asst1["key_metrics"]) >= 2
     assert all(k["tone"] in ("neutral", "positive", "warning") for k in asst1["key_metrics"])
     kinds = {a["kind"] for a in asst1["suggested_actions"]}
-    assert {"create_task", "navigate", "prompt"} <= kinds
-    assert len(asst1["follow_ups"]) >= 3
+    assert 1 <= len(asst1["suggested_actions"]) <= 2
+    assert "navigate" in kinds
+    assert len(asst1["follow_ups"]) >= 2
     assert any("gemma4:e4b" in s["detail"] for s in asst1["grounding_steps"])
 
     # Regenerate replaces trailing assistant message & logs AuditLog("advisor.chat_regenerate")
@@ -418,3 +419,133 @@ def test_rich_structured_meta_and_regenerate_endpoint(vault_env) -> None:
     with Session(app.state.vault_runtime.engine) as db:
         actions = [row.action for row in db.scalars(select(AuditLog).where(AuditLog.target_id == tid)).all()]
         assert "advisor.chat_regenerate" in actions
+
+
+def _parse_sse_events(raw_text: str) -> list[tuple[str, dict]]:
+    import json
+
+    events: list[tuple[str, dict]] = []
+    for block in raw_text.strip().split("\n\n"):
+        if not block.strip():
+            continue
+        ev_name = ""
+        ev_data = ""
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                ev_name = line[6:].strip()
+            elif line.startswith("data:"):
+                ev_data = line[5:].strip()
+        if ev_name and ev_data:
+            events.append((ev_name, json.loads(ev_data)))
+    return events
+
+
+def test_numbered_citations_followups_strip_edit_rewind_and_sse_stream(vault_env) -> None:
+    _app, c, csrf = vault_env
+
+    c.post(
+        "/api/v1/accounts/manual",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "institution_id": "schwab",
+            "name": "Synthetic Taxable",
+            "account_class": "investment",
+            "account_subtype": "brokerage",
+            "is_liability": False,
+            "current_balance_minor": 15_000_000,
+            "visibility": "household",
+        },
+    )
+    c.post(
+        "/api/v1/documents/upload",
+        headers={"X-CSRF-Token": csrf},
+        data={"category": "tax_returns", "title": "2025 W2 Summary", "document_date": "2026-02-01"},
+        files={"file": ("w2.txt", b"Total federal tax withheld was 42000 for 2025.", "text/plain")},
+    )
+
+    llm_manager.update_settings(
+        provider="ollama",
+        base_url="http://127.0.0.1:11434",
+        model="gemma4:e4b",
+        timeout_seconds=15.0,
+    )
+
+    tid = c.post(
+        "/api/v1/advisor/threads",
+        headers={"X-CSRF-Token": csrf},
+        json={"scope": "household", "context_preset": "all"},
+    ).json()["thread"]["id"]
+
+    # 1) Non-streaming turn: verify numbered ledger + document citations AND FOLLOWUPS: stripping
+    cm1, _ = _mock_ollama_client(
+        "Your taxable balance is **$150,000** [1] and W2 withholding is $42,000 [5].\n"
+        "FOLLOWUPS: Compare my 2025 withholding | Check concentration risk"
+    )
+    with patch("app.services.llm_provider.httpx.Client", return_value=cm1):
+        r1 = c.post(
+            f"/api/v1/advisor/threads/{tid}/messages",
+            headers={"X-CSRF-Token": csrf},
+            json={"content": "Summarize my taxable balance and federal tax withheld"},
+        )
+    assert r1.status_code == 200, r1.text
+    d1 = r1.json()
+    u1_id = d1["user_message"]["id"]
+    a1 = d1["assistant_message"]
+    assert "FOLLOWUPS:" not in a1["content"]
+    assert a1["follow_ups"] == ["Compare my 2025 withholding", "Check concentration risk"]
+    cits = a1["citations"]
+    assert any(ct["source_kind"] == "ledger" and ct["route"] == "/accounts" and ct["index"] == 1 for ct in cits)
+    assert any(ct["source_kind"] == "document" and ct["route"] == "/documents" and ct["document_id"] for ct in cits)
+
+    # 2) SSE streaming endpoint: verify user_message -> sources -> delta* -> done and FOLLOWUPS stripped from stream
+    def _fake_stream(*, system_prompt, messages, timeout_seconds=None):
+        _ = (system_prompt, messages, timeout_seconds)
+        yield ("Your net worth ", "gemma4:e4b", "ollama")
+        yield ("is **$150,000** [1].\n", "gemma4:e4b", "ollama")
+        yield ("FOLLOWUPS: Review cashflow | Check tax gap", "gemma4:e4b", "ollama")
+
+    with patch.object(llm_manager, "stream_chat_answer", side_effect=_fake_stream):
+        s_res = c.post(
+            f"/api/v1/advisor/threads/{tid}/messages/stream",
+            headers={"X-CSRF-Token": csrf},
+            json={"content": "Why?"},
+        )
+    assert s_res.status_code == 200
+    assert "text/event-stream" in s_res.headers.get("content-type", "")
+    evs = _parse_sse_events(s_res.text)
+    ev_names = [e[0] for e in evs]
+    assert ev_names[0] == "user_message"
+    assert ev_names[1] == "sources"
+    assert "delta" in ev_names
+    assert ev_names[-1] == "done"
+    streamed_text = "".join(data["text"] for name, data in evs if name == "delta")
+    assert "$150,000" in streamed_text
+    assert "FOLLOWUPS:" not in streamed_text
+    done_asst = evs[-1][1]["assistant_message"]
+    assert done_asst["model_used"] == "gemma4:e4b"
+    assert done_asst["follow_ups"] == ["Review cashflow", "Check tax gap"]
+
+    # 3) Edit & rewind from u1_id deletes both prior turns and replaces with 1 edited turn (2 messages total)
+    with patch.object(llm_manager, "stream_chat_answer", return_value=iter([])):
+        llm_manager._set_last_error("simulated offline")
+        s_edit = c.post(
+            f"/api/v1/advisor/threads/{tid}/messages/stream",
+            headers={"X-CSRF-Token": csrf},
+            json={"content": "Edited prompt about my net worth", "edit_from_message_id": u1_id},
+        )
+    assert s_edit.status_code == 200
+    evs_fb = _parse_sse_events(s_edit.text)
+    assert evs_fb[-1][0] == "done"
+    assert evs_fb[-1][1]["thread"]["message_count"] == 2
+    fb_asst = evs_fb[-1][1]["assistant_message"]
+    assert fb_asst["model_used"] is None
+    assert "$150,000" in fb_asst["content"]
+    assert any(st["label"] == "Inference Fallback" for st in fb_asst["grounding_steps"])
+
+    # Invalid edit_from_message_id -> 404
+    bad_edit = c.post(
+        f"/api/v1/advisor/threads/{tid}/messages",
+        headers={"X-CSRF-Token": csrf},
+        json={"content": "Bad edit", "edit_from_message_id": "nonexistent-msg-id"},
+    )
+    assert bad_edit.status_code == 404

@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from 'react';
+import { Children, Fragment, isValidElement, useState, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy } from 'lucide-react';
+import type { AdvisorCitation } from '../../types/api';
 
 function CodeBlock({ children, className }: { children: ReactNode; className?: string | undefined }) {
   const [copied, setCopied] = useState(false);
@@ -47,36 +48,128 @@ function CodeBlock({ children, className }: { children: ReactNode; className?: s
   );
 }
 
+const CITATION_GROUP_RE = /(\[\d+(?:\s*,\s*\d+)*\])/g;
+
+function renderTextWithCitations(
+  node: ReactNode,
+  validIndices: Set<number>,
+  onCiteClick?: (index: number) => void,
+): ReactNode {
+  if (validIndices.size === 0 || !onCiteClick) return node;
+
+  return Children.map(node, (child, childIdx) => {
+    if (typeof child === 'string') {
+      const parts = child.split(CITATION_GROUP_RE);
+      if (parts.length === 1) return child;
+      return (
+        <Fragment key={childIdx}>
+          {parts.map((part, pIdx) => {
+            if (part.startsWith('[') && part.endsWith(']')) {
+              const nums = part
+                .slice(1, -1)
+                .split(',')
+                .map((s) => Number(s.trim()))
+                .filter((n) => Number.isInteger(n) && validIndices.has(n));
+              if (nums.length > 0) {
+                return (
+                  <span key={pIdx} className="inline-flex items-baseline gap-0.5 mx-0.5 align-baseline">
+                    {nums.map((num) => (
+                      <button
+                        key={num}
+                        type="button"
+                        data-testid={`inline-citation-${num}`}
+                        onClick={() => onCiteClick(num)}
+                        className="inline-flex items-center justify-center rounded-full px-1.5 min-w-[16px] h-[16px] text-[10px] font-semibold leading-none align-super cursor-pointer transition-colors"
+                        style={{
+                          backgroundColor: 'var(--brand-subtle)',
+                          color: 'var(--brand-primary)',
+                        }}
+                        title={`View source [${num}]`}
+                      >
+                        {num}
+                      </button>
+                    ))}
+                  </span>
+                );
+              }
+            }
+            return <Fragment key={pIdx}>{part}</Fragment>;
+          })}
+        </Fragment>
+      );
+    }
+
+    if (isValidElement<{ children?: ReactNode }>(child) && child.props.children !== undefined) {
+      if (child.type === 'code' || child.type === CodeBlock) {
+        return child;
+      }
+      return {
+        ...child,
+        props: {
+          ...child.props,
+          children: renderTextWithCitations(child.props.children, validIndices, onCiteClick),
+        },
+      };
+    }
+
+    return child;
+  });
+}
+
 /**
  * Safe Markdown + GFM renderer for Advisor responses.
  * Never uses rehype-raw or dangerouslySetInnerHTML.
  */
-export function AdvisorMarkdown({ content }: { content: string }) {
+export function AdvisorMarkdown({
+  content,
+  citations = [],
+  onCiteClick,
+  isStreaming = false,
+}: {
+  content: string;
+  citations?: AdvisorCitation[];
+  onCiteClick?: (index: number) => void;
+  isStreaming?: boolean;
+}) {
+  const validIndices = new Set<number>(
+    citations.map((c, idx) => c.index ?? idx + 1),
+  );
+
   return (
-    <div className="space-y-2 text-xs leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+    <div className="space-y-2.5 text-sm leading-relaxed" style={{ color: 'var(--text-primary)' }}>
       <Markdown
         remarkPlugins={[remarkGfm]}
         components={{
-          h1: ({ children }) => <h1 className="text-sm font-bold pt-1">{children}</h1>,
+          h1: ({ children }) => <h1 className="text-base font-bold pt-1">{children}</h1>,
           h2: ({ children }) => <h2 className="text-sm font-semibold pt-1">{children}</h2>,
-          h3: ({ children }) => <h3 className="text-xs font-semibold pt-1">{children}</h3>,
-          p: ({ children }) => <p className="leading-relaxed">{children}</p>,
-          strong: ({ children }) => (
-            <strong className="font-semibold tabular-nums">{children}</strong>
+          h3: ({ children }) => <h3 className="text-sm font-semibold pt-0.5">{children}</h3>,
+          p: ({ children }) => (
+            <p className="leading-relaxed">
+              {renderTextWithCitations(children, validIndices, onCiteClick)}
+            </p>
           ),
-          ul: ({ children }) => <ul className="list-disc pl-4 space-y-1">{children}</ul>,
-          ol: ({ children }) => <ol className="list-decimal pl-4 space-y-1">{children}</ol>,
-          li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+          strong: ({ children }) => (
+            <strong className="font-semibold tabular-nums">
+              {renderTextWithCitations(children, validIndices, onCiteClick)}
+            </strong>
+          ),
+          ul: ({ children }) => <ul className="list-disc pl-5 space-y-1">{children}</ul>,
+          ol: ({ children }) => <ol className="list-decimal pl-5 space-y-1">{children}</ol>,
+          li: ({ children }) => (
+            <li className="leading-relaxed">
+              {renderTextWithCitations(children, validIndices, onCiteClick)}
+            </li>
+          ),
           blockquote: ({ children }) => (
             <blockquote
-              className="border-l-2 pl-3 py-1 my-1.5 rounded-r-lg text-xs"
+              className="border-l-2 pl-3 py-1 my-1.5 rounded-r-lg text-sm"
               style={{
                 borderColor: 'var(--brand-primary)',
-                backgroundColor: 'var(--bg-surface)',
+                backgroundColor: 'var(--bg-surface-subtle)',
                 color: 'var(--text-secondary)',
               }}
             >
-              {children}
+              {renderTextWithCitations(children, validIndices, onCiteClick)}
             </blockquote>
           ),
           table: ({ children }) => (
@@ -95,7 +188,7 @@ export function AdvisorMarkdown({ content }: { content: string }) {
               className="px-3 py-2 text-left font-semibold border-b whitespace-nowrap"
               style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
             >
-              {children}
+              {renderTextWithCitations(children, validIndices, onCiteClick)}
             </th>
           ),
           td: ({ children }) => (
@@ -103,7 +196,7 @@ export function AdvisorMarkdown({ content }: { content: string }) {
               className="px-3 py-1.5 border-b whitespace-nowrap"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
-              {children}
+              {renderTextWithCitations(children, validIndices, onCiteClick)}
             </td>
           ),
           code: ({ className, children }) => {
@@ -113,9 +206,9 @@ export function AdvisorMarkdown({ content }: { content: string }) {
             }
             return (
               <code
-                className="rounded px-1 py-0.5 text-[11px] font-mono"
+                className="rounded px-1 py-0.5 text-xs font-mono"
                 style={{
-                  backgroundColor: 'var(--bg-surface)',
+                  backgroundColor: 'var(--bg-surface-subtle)',
                   color: 'var(--brand-primary)',
                 }}
               >
@@ -127,6 +220,15 @@ export function AdvisorMarkdown({ content }: { content: string }) {
       >
         {content}
       </Markdown>
+      {isStreaming && (
+        <span
+          data-testid="advisor-streaming-caret"
+          className="inline-block align-middle ml-0.5 text-xs animate-pulse"
+          style={{ color: 'var(--brand-primary)' }}
+        >
+          ▌
+        </span>
+      )}
     </div>
   );
 }

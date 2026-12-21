@@ -2,6 +2,25 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.10.0] - 2026-12-21
+
+### Added
+- **True SSE Streaming Local Advisor (`POST /api/v1/advisor/threads/{thread_id}/messages/stream`):**
+  - Streams live tokens from local Ollama (`/api/chat`, `keep_alive: "10m"`, `num_predict: 900`, `temperature: 0.25`) or OpenAI-compat servers (`stream: true`), with optimistic user message echo, blinking cursor, **Stop** abort button (`AbortController`), and graceful deterministic fallback.
+- **Unified Numbered Inline Citations (`[1]`, `[2]`):**
+  - Combines live SQLCipher ledger slices (`Net Worth & Accounts`, `Portfolio Holdings`, `Cashflow`, `Taxes`) and BM25 Vault document matches in a single 1-based numbered source list.
+  - Renders clickable inline superscript pills inside safe React text nodes (`AdvisorMarkdown.tsx`, zero `rehype-raw` / `dangerouslySetInnerHTML`) with preview popovers (`AdvisorCitations.tsx`) that link directly to documents (`DocumentPreviewModal`) or workspaces (`onNavigate`), plus a compact source strip beneath each reply.
+- **Conversation Edit & Rewind (`edit_from_message_id`):**
+  - Hover/tap **Edit** on any user message to rewind from that turn forward and continue the conversation cleanly (enforces strict thread ownership and `404` safety).
+
+### Improved
+- **Zero-Slop Minimal Advisor UI (`AdvisorPage.tsx`, `AdvisorChatPanel.tsx`):**
+  - Removed verbose hero banner, nested 3-pane cockpit borders, repeated 4-badge KPI strips, and boilerplate filler prompts.
+  - Unified mobile and desktop around one calm single-column reading canvas (`max-w-[760px] mx-auto`), collapsible `History` and `Tasks` slide-over drawers, minimal composer pill (inline Focus select, model status dot, circular Send/Stop), contextual `FOLLOWUPS:` parsing/stripping, compact 8-turn memory, and max 2 relevant suggested actions.
+- **Mobile-First, Unified Desktop Parity (`AppShell.tsx`, `CashflowSankey.tsx`, `LedgerNetworkView.tsx`):**
+  - Reordered desktop `PRIMARY_WORKSPACES` to match mobile priority order (**Overview**, **Taxes**, **Advisor**, **Plan**, **Accounts**, **Portfolio**, **Cashflow**, **Vault**, **Checklist**).
+  - Exposed `Flow List | Chart | Table` on **both** mobile (default `Flow List`) and desktop (default `Chart`) in `CashflowSankey.tsx`, and `Cards | Network` on **both** mobile (default `Cards`) and desktop (default `Network`) in `LedgerNetworkView.tsx`.
+
 ## [3.9.4] - 2026-12-21
 
 ### Improved

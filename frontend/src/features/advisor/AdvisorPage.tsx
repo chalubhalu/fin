@@ -7,7 +7,6 @@ import {
   ChevronDown,
   HeartPulse,
   Info,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api-client';
@@ -63,51 +62,39 @@ export function AdvisorPage({ onNavigate }: { onNavigate: (r: NavRoute) => void 
   );
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Sparkles className="h-5 w-5" style={{ color: 'var(--brand-primary)' }} />
-          <div>
-            <h2 className="text-base font-semibold">Local Financial Advisor</h2>
-            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              100% local read-only 4-pillar analysis across Portfolio, Multi-State Tax, Cashflow, and Forecast
-            </p>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <SegmentedControl
+          ariaLabel="Advisor workspace view"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: 'chat', label: 'Chat' },
+            { value: 'insights', label: 'Insights' },
+          ]}
+        />
+        {tab === 'insights' && data && (
+          <div className="flex items-center gap-2 text-xs">
+            <span
+              className="rounded-full px-2.5 py-0.5 font-medium"
+              style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
+            >
+              {data.summary_counts.high} High
+            </span>
+            <span
+              className="rounded-full px-2.5 py-0.5 font-medium"
+              style={{ backgroundColor: 'var(--status-stale-bg)', color: 'var(--status-stale)' }}
+            >
+              {data.summary_counts.medium} Medium
+            </span>
+            <span
+              className="rounded-full px-2.5 py-0.5 font-medium"
+              style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
+            >
+              {data.summary_counts.low} Low
+            </span>
           </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <SegmentedControl
-            ariaLabel="Advisor workspace view"
-            value={tab}
-            onChange={setTab}
-            options={[
-              { value: 'chat', label: 'AI Chat' },
-              { value: 'insights', label: '4-Pillar Insights' },
-            ]}
-          />
-          {tab === 'insights' && data && (
-            <div className="flex items-center gap-2 text-xs">
-              <span
-                className="rounded-full px-2.5 py-0.5 font-medium"
-                style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
-              >
-                {data.summary_counts.high} High
-              </span>
-              <span
-                className="rounded-full px-2.5 py-0.5 font-medium"
-                style={{ backgroundColor: 'var(--status-stale-bg)', color: 'var(--status-stale)' }}
-              >
-                {data.summary_counts.medium} Medium
-              </span>
-              <span
-                className="rounded-full px-2.5 py-0.5 font-medium"
-                style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
-              >
-                {data.summary_counts.low} Low
-              </span>
-            </div>
-          )}
-        </div>
+        )}
       </div>
 
       {tab === 'chat' && <AdvisorChatPanel scope={scope} onNavigate={onNavigate} />}

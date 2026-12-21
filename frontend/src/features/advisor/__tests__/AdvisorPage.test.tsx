@@ -85,8 +85,8 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
         </QueryClientProvider>,
       );
 
-      // Switch to 4-Pillar Insights tab (AI Chat is default)
-      fireEvent.click(screen.getByRole('radio', { name: '4-Pillar Insights' }));
+      // Switch to Insights tab (Chat is default)
+      fireEvent.click(screen.getByRole('radio', { name: 'Insights' }));
 
       const ladderCard = await screen.findByTestId('hnw-positioning-card');
       expect(screen.getByTestId('hnw-tier-badge')).toHaveTextContent('VHNW ($5M+)');
@@ -322,6 +322,9 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.endsWith('/messages/stream') && method === 'POST') {
+        return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } });
+      }
       if (url.includes('/messages') && method === 'POST') {
         const body = JSON.parse(String(init?.body ?? '{}')) as { content: string };
         const tid = url.split('/threads/')[1]!.split('/messages')[0]!;
@@ -403,31 +406,27 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
       ).toBeInTheDocument();
 
       // Starter prompt click creates thread & sends prompt
-      const starterBtn = await screen.findByTestId('starter-prompt-p-1');
+      const starterBtn = await screen.findByTestId('advisor-starter-p-1');
       fireEvent.click(starterBtn);
       expect(
         await screen.findByText('Local Gemma 4 answer for: How many months of runway do we have?'),
       ).toBeInTheDocument();
 
-      // Switch to existing historical thread: renders GFM table, KPI strip, grounding trace, and Add to Checklist
-      fireEvent.click(screen.getByText('Existing Tax Thread'));
+      // Open History drawer and switch to existing historical thread: renders GFM table and Add to Checklist
+      fireEvent.click(screen.getByTestId('advisor-history-toggle'));
+      fireEvent.click(await screen.findByText('Existing Tax Thread'));
       expect(await screen.findByText('Safe Harbor Table')).toBeInTheDocument();
       expect(screen.getByRole('table')).toHaveTextContent('Federal');
-      expect(screen.getByTestId('advisor-kpi-strip-m-h2')).toHaveTextContent('110%');
-
-      // Expand grounding trace
-      fireEvent.click(screen.getByTestId('grounding-trace-toggle-m-h2'));
-      expect(screen.getByTestId('grounding-trace-body-m-h2')).toHaveTextContent('Checked 2025 Form 540');
 
       // Click + Add to Checklist suggested action
       fireEvent.click(screen.getByTestId('suggested-action-act-add-1'));
       await waitFor(() => {
         expect(checklistPosts).toHaveLength(1);
-        expect(screen.getByTestId('suggested-action-act-add-1')).toHaveTextContent('Added ✓');
+        expect(screen.getByTestId('suggested-action-act-add-1')).toHaveTextContent('Added');
       });
 
       // Click follow-up chip
-      fireEvent.click(screen.getByTestId('followup-chip-0'));
+      fireEvent.click(screen.getByTestId('advisor-followup-0'));
       expect(
         await screen.findByText('Local Gemma 4 answer for: What if I adjust my W-4?'),
       ).toBeInTheDocument();
@@ -437,15 +436,17 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
       expect(await screen.findByText('Regenerated Summary')).toBeInTheDocument();
       expect(regenerateCalls).toBe(1);
 
-      // Right rail shows checklist task & Ask Gemma button
+      // Open Tasks drawer and verify checklist task & Ask Gemma button
+      fireEvent.click(screen.getByTestId('advisor-rail-toggle'));
       expect(await screen.findByTestId('rail-task-task-1')).toHaveTextContent('Confirm Q4 withholding');
       fireEvent.click(screen.getByTestId('ask-gemma-pa-1'));
       expect(
         await screen.findByText(/Local Gemma 4 answer for: Analyze this priority/),
       ).toBeInTheDocument();
 
-      // Rename historical thread
-      fireEvent.click(screen.getByTestId('rename-thread-t-hist-1'));
+      // Re-open History drawer, rename and delete historical thread
+      fireEvent.click(screen.getByTestId('advisor-history-toggle'));
+      fireEvent.click(await screen.findByTestId('rename-thread-t-hist-1'));
       const renameInput = screen.getByLabelText('Rename thread Existing Tax Thread');
       fireEvent.change(renameInput, { target: { value: 'Renamed Tax Chat' } });
       fireEvent.click(screen.getByLabelText('Save thread title'));
@@ -607,6 +608,7 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
         </QueryClientProvider>,
       );
 
+      fireEvent.click(screen.getByTestId('advisor-history-toggle'));
       fireEvent.click(await screen.findByText('Fallback Thread'));
       const restartRetryBtn = await screen.findByTestId('advisor-restart-retry-btn');
       fireEvent.click(restartRetryBtn);
@@ -622,27 +624,147 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
     }
   });
 
-  it('renders mobile Chat/History/Tasks tabs and switches back to Chat on New Chat', async () => {
+  it('supports SSE streaming, Stop button, interactive inline [1]/[2] citations, and user Edit/continue', async () => {
     const onNavigate = vi.fn();
+    let lastStreamBody: Record<string, unknown> | null = null;
+    let streamCount = 0;
+
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
       const method = init?.method ?? 'GET';
+      if (url.endsWith('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'csrf-test' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
       if (url.endsWith('/api/v1/advisor/threads') && method === 'POST') {
         return new Response(
           JSON.stringify({
             thread: {
-              id: 't-new-mobile',
-              title: 'New Chat',
+              id: 't-sse-1',
+              title: 'SSE Thread',
               scope: 'household',
               context_preset: 'all',
               message_count: 0,
-              last_message_preview: null,
               created_at: '2026-12-20T10:00:00Z',
               updated_at: '2026-12-20T10:00:00Z',
             },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
+      }
+      if (url.endsWith('/messages/stream') && method === 'POST') {
+        streamCount += 1;
+        lastStreamBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        const ssePayload = [
+          `event: user_message\ndata: ${JSON.stringify({
+            thread: {
+              id: 't-sse-1',
+              title: 'SSE Thread',
+              scope: 'household',
+              context_preset: 'all',
+              message_count: 2,
+              created_at: '2026-12-20T10:00:00Z',
+              updated_at: '2026-12-20T10:01:00Z',
+            },
+            user_message: {
+              id: `u-sse-${streamCount}`,
+              thread_id: 't-sse-1',
+              role: 'user',
+              content: String(lastStreamBody['content'] ?? ''),
+              context_tags: [],
+              citations: [],
+              key_metrics: [],
+              suggested_actions: [],
+              follow_ups: [],
+              grounding_steps: [],
+              created_at: '2026-12-20T10:00:00Z',
+            },
+          })}\n\n`,
+          `event: sources\ndata: ${JSON.stringify({
+            citations: [
+              {
+                index: 1,
+                source_kind: 'ledger',
+                document_id: null,
+                title: 'Portfolio Holdings',
+                section_label: '8 holdings',
+                snippet: 'VTI $240,000 (60%)',
+                route: '/portfolio',
+              },
+              {
+                index: 2,
+                source_kind: 'document',
+                document_id: 'doc-w2-2025',
+                title: 'W-2 2025',
+                section_label: 'Box 1',
+                snippet: 'Wages $320,000',
+                route: '/documents',
+              },
+            ],
+            context_tags: ['Portfolio'],
+            model: 'gemma4:e4b',
+          })}\n\n`,
+          `event: delta\ndata: ${JSON.stringify({ text: 'Your VTI stake is $240,000 [1] and W-2 wages are $320,000 [2].' })}\n\n`,
+          `event: done\ndata: ${JSON.stringify({
+            thread: {
+              id: 't-sse-1',
+              title: 'SSE Thread',
+              scope: 'household',
+              context_preset: 'all',
+              message_count: 2,
+              created_at: '2026-12-20T10:00:00Z',
+              updated_at: '2026-12-20T10:01:00Z',
+            },
+            assistant_message: {
+              id: `a-sse-${streamCount}`,
+              thread_id: 't-sse-1',
+              role: 'assistant',
+              content: 'Your VTI stake is $240,000 [1] and W-2 wages are $320,000 [2].',
+              model_used: 'gemma4:e4b',
+              provider_used: 'ollama',
+              context_tags: ['Portfolio'],
+              citations: [
+                {
+                  index: 1,
+                  source_kind: 'ledger',
+                  document_id: null,
+                  title: 'Portfolio Holdings',
+                  section_label: '8 holdings',
+                  snippet: 'VTI $240,000 (60%)',
+                  route: '/portfolio',
+                },
+                {
+                  index: 2,
+                  source_kind: 'document',
+                  document_id: 'doc-w2-2025',
+                  title: 'W-2 2025',
+                  section_label: 'Box 1',
+                  snippet: 'Wages $320,000',
+                  route: '/documents',
+                },
+              ],
+              key_metrics: [],
+              suggested_actions: [],
+              follow_ups: [],
+              grounding_steps: [],
+              created_at: '2026-12-20T10:01:00Z',
+            },
+          })}\n\n`,
+        ].join('');
+
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(ssePayload));
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
       }
       if (url.endsWith('/api/v1/advisor/threads')) {
         return new Response(JSON.stringify({ threads: [] }), {
@@ -662,17 +784,23 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/v1/checklist')) {
-        return new Response(JSON.stringify({ year: 2026, pending_count: 0, items: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      if (url.includes('/api/v1/actions/pending')) {
-        return new Response(JSON.stringify({ scope: 'household', actions: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+      if (url.includes('/api/v1/documents/doc-w2-2025')) {
+        return new Response(
+          JSON.stringify({
+            document: {
+              id: 'doc-w2-2025',
+              title: 'W-2 2025',
+              category: 'tax',
+              document_date: '2026-01-31',
+              version_number: 1,
+              mime_type: 'text/plain',
+              extracted_text: 'Wages $320,000',
+              user_notes: null,
+              created_at: '2026-01-31T10:00:00Z',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
       }
       return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
@@ -684,20 +812,33 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
         </QueryClientProvider>,
       );
 
-      const mobileTabs = await screen.findByTestId('advisor-mobile-tabs');
-      expect(mobileTabs).toHaveTextContent('Chat');
-      expect(mobileTabs).toHaveTextContent('History');
-      expect(mobileTabs).toHaveTextContent('Tasks');
+      expect(await screen.findByText('Ask about your money')).toBeInTheDocument();
 
-      const aside = screen.getByTestId('advisor-new-chat-btn').closest('aside');
-      expect(aside?.className).toContain('hidden lg:flex');
+      const input = screen.getByTestId('advisor-chat-input');
+      fireEvent.change(input, { target: { value: 'Check my VTI and W-2' } });
+      fireEvent.click(screen.getByTestId('advisor-send-btn'));
 
-      fireEvent.click(screen.getByRole('button', { name: 'History' }));
-      expect(aside?.className).toContain('flex');
+      // Inline citation [1] opens Live Ledger popover and navigates
+      const cite1 = await screen.findByTestId('inline-citation-1');
+      fireEvent.click(cite1);
+      expect(screen.getByTestId('advisor-citation-popover')).toHaveTextContent('Live Ledger');
+      fireEvent.click(screen.getByTestId('citation-open-route'));
+      expect(onNavigate).toHaveBeenCalledWith('portfolio');
 
-      fireEvent.click(screen.getByTestId('advisor-new-chat-btn'));
+      // Inline citation [2] opens Vault Doc popover
+      fireEvent.click(screen.getByTestId('inline-citation-2'));
+      expect(screen.getByTestId('advisor-citation-popover')).toHaveTextContent('Vault Doc');
+      expect(screen.getByTestId('citation-open-document')).toBeInTheDocument();
+
+      // Edit user message and re-send with edit_from_message_id
+      fireEvent.click(screen.getByTestId('edit-msg-u-sse-1'));
+      fireEvent.change(screen.getByTestId('advisor-chat-input'), {
+        target: { value: 'Edited question about VTI' },
+      });
+      fireEvent.click(screen.getByTestId('advisor-send-btn'));
+
       await waitFor(() => {
-        expect(aside?.className).toContain('hidden lg:flex');
+        expect(lastStreamBody?.['edit_from_message_id']).toBe('u-sse-1');
       });
     } finally {
       fetchSpy.mockRestore();

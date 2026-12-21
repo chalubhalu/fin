@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator
 from datetime import date
 from typing import Any
 
@@ -339,6 +340,51 @@ def delete_thread(db: Session, ctx: ViewerContext, thread_id: str) -> dict[str, 
     return {"deleted": True, "id": thread_id}
 
 
+_FOLLOWUP_TRIGGER_WORDS = frozenset(
+    {"why", "how", "that", "this", "it", "those", "them", "more", "details", "breakdown", "taxes", "compare", "explain"}
+)
+_FOLLOWUPS_LINE_RE = re.compile(r"(?:\r?\n)?[ \t]*FOLLOWUPS:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+
+
+def _augment_search_query(query: str, prior_user_query: str | None) -> str:
+    """Augment short or pronoun-heavy follow-up queries with the previous user turn for better BM25 recall."""
+    clean = (query or "").strip()
+    if not prior_user_query:
+        return clean
+    words = re.findall(r"[a-zA-Z0-9]+", clean.lower())
+    if len(words) < 6 or any(w in _FOLLOWUP_TRIGGER_WORDS for w in words[:4]):
+        return f"{prior_user_query.strip()[:160]} {clean}"
+    return clean
+
+
+def _parse_and_strip_followups(raw_text: str) -> tuple[str, list[str]]:
+    """Strip any trailing `FOLLOWUPS: q1 | q2 | q3` line from prose and return (clean_text, follow_ups)."""
+    matches = list(_FOLLOWUPS_LINE_RE.finditer(raw_text or ""))
+    if not matches:
+        return (raw_text or "").strip(), []
+    last = matches[-1]
+    parsed = [
+        q.strip().strip("-•*\"' ")[:64]
+        for q in last.group(1).split("|")
+        if q.strip()
+    ]
+    clean = (raw_text[: last.start()] + raw_text[last.end() :]).strip()
+    return clean, [q for q in parsed if len(q) >= 4][:3]
+
+
+def _build_compact_history(history_messages: list[AdvisorMessage]) -> list[dict[str, str]]:
+    """Keep up to 8 prior turns; truncate older assistant replies (>2 turns ago) to ~600 chars."""
+    recent = history_messages[-8:]
+    cutoff = max(0, len(recent) - 2)
+    out: list[dict[str, str]] = []
+    for idx, m in enumerate(recent):
+        content = m.content or ""
+        if m.role == "assistant" and idx < cutoff and len(content) > 600:
+            content = content[:597].rstrip() + "..."
+        out.append({"role": m.role, "content": content})
+    return out
+
+
 def build_financial_context_snapshot(
     db: Session,
     ctx: ViewerContext,
@@ -346,11 +392,12 @@ def build_financial_context_snapshot(
     scope: ScopeType,
     context_preset: str,
     query: str,
+    prior_user_query: str | None = None,
 ) -> tuple[str, list[str], list[dict[str, Any]], dict[str, Any]]:
-    """Assemble read-only local financial context respecting ViewerContext, scope, and preset."""
-    sections: list[str] = []
+    """Assemble read-only local financial context and unified 1-based numbered sources."""
     tags: list[str] = []
     metrics: dict[str, Any] = {}
+    sources: list[dict[str, Any]] = []
     preset = context_preset or "all"
 
     include_nw = preset in ("all", "portfolio", "retirement", "cashflow")
@@ -360,21 +407,37 @@ def build_financial_context_snapshot(
     include_advisor = preset in ("all", "portfolio", "tax", "cashflow", "retirement")
     include_docs = True
 
+    def _add_ledger_source(title: str, section_label: str, snippet: str, route: str) -> None:
+        idx = len(sources) + 1
+        sources.append(
+            {
+                "index": idx,
+                "source_kind": "ledger",
+                "document_id": None,
+                "title": title,
+                "section_label": section_label,
+                "snippet": snippet[:240],
+                "citation_label": f"{title} ({section_label})",
+                "score": 1.0,
+                "route": route,
+                "is_user_note": False,
+            }
+        )
+
     if include_nw:
         try:
             nw = compute_net_worth_summary(db, ctx, scope)
             accs = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
             metrics["net_worth"] = nw
             metrics["account_count"] = len(accs)
-            acc_lines = [
-                f"  - {a.name} ({a.account_class}/{a.account_subtype}, {'liability' if a.is_liability else 'asset'}): {_fmt_usd(a.current_balance_minor)}"
-                for a in sorted(accs, key=lambda x: abs(int(x.current_balance_minor or 0)), reverse=True)[:10]
-            ]
-            sections.append(
-                f"NET WORTH ({scope}): Net Worth {_fmt_usd(nw.get('net_worth_minor'))} | "
-                f"Assets {_fmt_usd(nw.get('total_assets_minor'))} | Liabilities {_fmt_usd(nw.get('total_liabilities_minor'))} | "
-                f"Active Accounts: {len(accs)}\n" + ("\n".join(acc_lines) if acc_lines else "  (No accounts yet)")
+            top_accs = sorted(accs, key=lambda x: abs(int(x.current_balance_minor or 0)), reverse=True)[:5]
+            top_str = ", ".join(f"{a.name}: {_fmt_usd(a.current_balance_minor)}" for a in top_accs)
+            snippet = (
+                f"Net Worth {_fmt_usd(nw.get('net_worth_minor'))} "
+                f"(Assets {_fmt_usd(nw.get('total_assets_minor'))}, Liabilities {_fmt_usd(nw.get('total_liabilities_minor'))})"
+                + (f". Top: {top_str}" if top_str else "")
             )
+            _add_ledger_source("Net Worth & Accounts", f"{len(accs)} active accounts", snippet, "/accounts")
             tags.append("Net Worth")
         except Exception:
             pass
@@ -383,15 +446,13 @@ def build_financial_context_snapshot(
         try:
             p_sum, holdings = compute_portfolio(db, ctx, scope)
             metrics["portfolio"] = p_sum
-            top_holdings = sorted(holdings, key=lambda h: int(h.get("market_value_minor") or 0), reverse=True)[:8]
-            h_lines = [
-                f"  - {h.get('symbol')} ({h.get('asset_class')}): {_fmt_usd(h.get('market_value_minor'))}"
-                for h in top_holdings
-            ]
-            sections.append(
-                f"PORTFOLIO ({scope}): Total Market Value {_fmt_usd(p_sum.get('total_value_minor') or p_sum.get('total_market_value_minor'))} | "
-                f"Holdings: {len(holdings)}\n" + ("\n".join(h_lines) if h_lines else "  (No holdings yet)")
-            )
+            top_holdings = sorted(holdings, key=lambda h: int(h.get("market_value_minor") or 0), reverse=True)[:5]
+            if top_holdings and top_holdings[0].get("symbol"):
+                metrics["top_symbol"] = str(top_holdings[0]["symbol"])
+            h_str = ", ".join(f"{h.get('symbol')}: {_fmt_usd(h.get('market_value_minor'))}" for h in top_holdings)
+            p_val = p_sum.get("total_value_minor") or p_sum.get("total_market_value_minor")
+            snippet = f"Total Market Value {_fmt_usd(p_val)} across {len(holdings)} holdings" + (f" ({h_str})" if h_str else "")
+            _add_ledger_source("Portfolio Holdings", f"{len(holdings)} holdings", snippet, "/portfolio")
             tags.append("Portfolio")
         except Exception:
             pass
@@ -402,11 +463,11 @@ def build_financial_context_snapshot(
             cf = compute_cashflow_summary(db, ctx, scope, month_str)
             metrics["cashflow"] = cf
             sr_pct = round(int(cf.get("savings_rate_bps") or 0) / 100.0, 1)
-            sections.append(
-                f"CASHFLOW ({month_str}, {cf.get('data_source', 'auto')}): "
-                f"Income {_fmt_usd(cf.get('income_minor'))} | Expenses {_fmt_usd(cf.get('expense_minor'))} | "
-                f"Net Cashflow {_fmt_usd(cf.get('net_cashflow_minor'))} | Savings Rate {sr_pct}%"
+            snippet = (
+                f"Income {_fmt_usd(cf.get('income_minor'))}, Expenses {_fmt_usd(cf.get('expense_minor'))}, "
+                f"Net {_fmt_usd(cf.get('net_cashflow_minor'))} ({sr_pct}% savings rate)"
             )
+            _add_ledger_source(f"Cashflow ({month_str})", str(cf.get("data_source", "actuals")), snippet, "/cashflow")
             tags.append("Cashflow")
         except Exception:
             pass
@@ -416,13 +477,14 @@ def build_financial_context_snapshot(
             tax_year = date.today().year
             tx = compute_tax_estimate(db, ctx, scope, tax_year=tax_year)
             metrics["tax"] = tx
-            sections.append(
-                f"TAX ESTIMATE ({tax_year}, {tx.get('filing_status', 'mfj')}, {tx.get('state_code', 'CA')}): "
-                f"Est. Gross Income {_fmt_usd(tx.get('gross_income_minor') or tx.get('wages_minor'))} | "
-                f"Total Tax {_fmt_usd(tx.get('total_tax_minor'))} | "
-                f"Withheld {_fmt_usd(tx.get('total_withheld_minor'))} | "
-                f"Balance Due/Refund {_fmt_usd(tx.get('net_balance_due_minor'))}"
+            st_lbl = f"{tx.get('state_code', 'CA')} {str(tx.get('filing_status', 'mfj')).upper()}"
+            snippet = (
+                f"Est. Income {_fmt_usd(tx.get('gross_income_minor') or tx.get('wages_minor'))}, "
+                f"Total Tax {_fmt_usd(tx.get('total_tax_minor'))}, "
+                f"Withheld {_fmt_usd(tx.get('total_withheld_minor'))}, "
+                f"Balance {_fmt_usd(tx.get('net_balance_due_minor'))}"
             )
+            _add_ledger_source(f"Tax Estimate ({tax_year})", st_lbl, snippet, "/tax")
             tags.append("Taxes")
         except Exception:
             pass
@@ -431,32 +493,76 @@ def build_financial_context_snapshot(
         try:
             adv = generate_recommendations(db, ctx, scope)
             metrics["advisor"] = adv
-            recs = (adv.get("recommendations") or [])[:5]
-            rec_lines = [f"  - [{r.get('pillar')}/{r.get('severity')}] {r.get('title')}: {r.get('summary')}" for r in recs]
-            sections.append(
-                f"4-PILLAR INSIGHTS: Overall Health Score {adv.get('health_score', 'N/A')}/100\n"
-                + ("\n".join(rec_lines) if rec_lines else "  (No active alerts)")
-            )
+            recs = (adv.get("recommendations") or [])[:3]
+            rec_str = "; ".join(f"{r.get('title')}" for r in recs if r.get("title"))
+            snippet = f"Health Score {adv.get('health_score', 'N/A')}/100" + (f". Top alerts: {rec_str}" if rec_str else "")
+            _add_ledger_source("4-Pillar Insights", f"Score {adv.get('health_score', 'N/A')}/100", snippet, "/advisor")
             tags.append("4-Pillar Insights")
         except Exception:
             pass
 
-    citations: list[dict[str, Any]] = []
     if include_docs:
         try:
-            citations = search_documents(db, ctx, query=query, scope=scope, top_k=5)
-            if citations:
-                c_lines = [
-                    f"  - [{c.get('citation_label') or c.get('title')}] {c.get('snippet')}"
-                    for c in citations
-                ]
-                sections.append("VAULT DOCUMENTS (BM25 matches):\n" + "\n".join(c_lines))
+            eff_query = _augment_search_query(query, prior_user_query)
+            doc_hits = search_documents(db, ctx, query=eff_query, scope=scope, top_k=5)
+            if doc_hits:
+                for hit in doc_hits:
+                    idx = len(sources) + 1
+                    sources.append(
+                        {
+                            **hit,
+                            "index": idx,
+                            "source_kind": "document",
+                            "snippet": str(hit.get("snippet") or "")[:240],
+                            "route": "/documents",
+                        }
+                    )
                 tags.append("Vault Docs")
         except Exception:
-            citations = []
+            pass
 
-    context_text = "\n\n".join(sections) if sections else "No financial records are currently populated in this vault."
-    return context_text, tags, citations, metrics
+    if sources:
+        source_lines = [
+            f"[{s['index']}] {s['title']} ({s.get('section_label') or s['source_kind']}): {s['snippet']}"
+            for s in sources
+        ]
+        context_text = "SOURCES:\n" + "\n".join(source_lines)
+    else:
+        context_text = "SOURCES:\n(No financial records are currently populated in this vault.)"
+
+    return context_text, tags, sources, metrics
+
+
+def _contextual_fallback_followups(
+    preset: str,
+    metrics: dict[str, Any],
+    citations: list[dict[str, Any]],
+) -> list[str]:
+    """Generate concise, data-specific follow-up questions when the model omits FOLLOWUPS:."""
+    out: list[str] = []
+    top_sym = metrics.get("top_symbol")
+    if top_sym:
+        out.append(f"How concentrated am I in {top_sym}?")
+    doc_cits = [c for c in citations if c.get("source_kind") == "document"]
+    if doc_cits:
+        doc_title = str(doc_cits[0].get("title") or "my document")[:32]
+        out.append(f"Key figures in {doc_title}?")
+    tx = metrics.get("tax") if isinstance(metrics.get("tax"), dict) else None
+    if tx is not None:
+        due = int(tx.get("net_balance_due_minor") or 0)
+        if due > 0:
+            out.append(f"How can I cover my {_fmt_usd(due)} tax gap?")
+        else:
+            out.append(f"Check my {tx.get('tax_year', date.today().year)} withholding safe harbor")
+    cf = metrics.get("cashflow") if isinstance(metrics.get("cashflow"), dict) else None
+    if cf is not None and len(out) < 3:
+        sr_pct = round(int(cf.get("savings_rate_bps") or 0) / 100.0, 1)
+        out.append(f"How do I raise my {sr_pct}% savings rate?")
+    if len(out) < 3:
+        out.append("What is my highest-impact move this month?")
+    if len(out) < 3:
+        out.append("Break down my largest accounts")
+    return out[:3]
 
 
 def _build_structured_meta(
@@ -469,6 +575,7 @@ def _build_structured_meta(
     model_used: str | None,
     provider_used: str | None,
     fallback_reason: str | None = None,
+    parsed_followups: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build grounded KPI pills, interactive actions, follow-up chips, and transparent local grounding trace."""
     key_metrics: list[dict[str, str]] = []
@@ -597,49 +704,15 @@ def _build_structured_meta(
     # Cap KPI strip cleanly at 4 items
     key_metrics = key_metrics[:4]
 
-    # Build actionable next steps (mix of create_task, navigate, and prompt)
+    # Minimal, non-slop suggested_actions (max 2: 1 contextual navigate + at most 1 concrete top-rec task)
     suggested_actions: list[dict[str, str]] = []
-    top_recs = (adv.get("recommendations") or []) if adv else []
-    if top_recs:
-        first_rec = top_recs[0]
-        rec_title = str(first_rec.get("title") or "Review top advisor priority")[:120]
-        rec_pillar = str(first_rec.get("pillar") or "general")[:32]
-        suggested_actions.append(
-            {
-                "id": "action-task-top-rec",
-                "label": f"Add to Checklist: {rec_title[:42]}",
-                "kind": "create_task",
-                "task_title": rec_title,
-                "task_category": rec_pillar,
-            }
-        )
-    else:
-        preset_tasks = {
-            "portfolio": ("Review portfolio allocation & concentration", "portfolio"),
-            "tax": ("Verify quarterly tax withholding & safe harbor", "tax"),
-            "cashflow": ("Audit recurring expenses & savings target", "cashflow"),
-            "retirement": ("Review retirement contribution limits", "retirement"),
-            "documents": ("Upload latest statements to Document Vault", "documents"),
-            "all": ("Run monthly net worth & cashflow review", "general"),
-        }
-        t_title, t_cat = preset_tasks.get(preset, preset_tasks["all"])
-        suggested_actions.append(
-            {
-                "id": f"action-task-{preset}",
-                "label": f"Add to Checklist: {t_title[:42]}",
-                "kind": "create_task",
-                "task_title": t_title,
-                "task_category": t_cat,
-            }
-        )
-
     nav_map = {
-        "portfolio": ("Open Portfolio Analytics", "/portfolio"),
+        "portfolio": ("Open Portfolio", "/portfolio"),
         "tax": ("Open Tax Center", "/tax"),
-        "cashflow": ("Open Cashflow & Budget", "/cashflow"),
-        "retirement": ("Open Forecast & Retirement", "/forecast"),
-        "documents": ("Open Document Vault", "/documents"),
-        "all": ("Open Accounts Overview", "/accounts"),
+        "cashflow": ("Open Cashflow", "/cashflow"),
+        "retirement": ("Open Forecast", "/forecast"),
+        "documents": ("Open Vault Docs", "/documents"),
+        "all": ("Open Accounts", "/accounts"),
     }
     nav_label, nav_route = nav_map.get(preset, nav_map["all"])
     suggested_actions.append(
@@ -650,61 +723,29 @@ def _build_structured_meta(
             "route": nav_route,
         }
     )
-    suggested_actions.append(
-        {
-            "id": "action-nav-checklist",
-            "label": "View Checklist",
-            "kind": "navigate",
-            "route": "/checklist",
-        }
-    )
-    suggested_actions.append(
-        {
-            "id": f"action-prompt-{preset}",
-            "label": "Build a 90-day action plan",
-            "kind": "prompt",
-            "prompt": f"Based on our discussion of '{query[:80]}', create a prioritized 90-day action plan with concrete dollar targets.",
-        }
-    )
 
-    follow_up_bank: dict[str, list[str]] = {
-        "portfolio": [
-            "Which holdings create the highest concentration risk right now?",
-            "How should I rebalance between equities, bonds, and cash?",
-            "What tax-loss harvesting or asset-location moves make sense?",
-        ],
-        "tax": [
-            "Am I on track to meet federal and state safe-harbor withholding?",
-            "How much can I still contribute to 401(k), HSA, or IRA accounts?",
-            "Compare my effective vs. marginal tax brackets in a table.",
-        ],
-        "cashflow": [
-            "Which expense categories grew the most compared to my plan?",
-            "How much extra monthly surplus would raise my savings rate by 5%?",
-            "Summarize my recurring bills and potential savings.",
-        ],
-        "retirement": [
-            "How does raising my monthly savings by $1,000 shift my retirement date?",
-            "Compare conservative vs. base-case net worth trajectories.",
-            "Are my retirement accounts on track for annual IRS limits?",
-        ],
-        "documents": [
-            "What tax or cashflow directives are noted in my uploaded documents?",
-            "Are any key statements or tax forms missing from my vault?",
-            "Cross-check my uploaded paystub figures against my tax estimate.",
-        ],
-        "all": [
-            "What are the top 3 highest-impact financial moves I should make next?",
-            "Compare my liquidity, investment allocation, and tax readiness in a table.",
-            "Turn these findings into a step-by-step monthly checklist.",
-        ],
-    }
-    follow_ups = list(follow_up_bank.get(preset, follow_up_bank["all"]))
+    top_recs = (adv.get("recommendations") or []) if adv else []
+    if top_recs:
+        first_rec = top_recs[0]
+        rec_title = str(first_rec.get("title") or "").strip()[:120]
+        if rec_title:
+            rec_pillar = str(first_rec.get("pillar") or "general")[:32]
+            suggested_actions.append(
+                {
+                    "id": "action-task-top-rec",
+                    "label": f"Add task: {rec_title[:38]}",
+                    "kind": "create_task",
+                    "task_title": rec_title,
+                    "task_category": rec_pillar,
+                }
+            )
+
+    follow_ups = parsed_followups if parsed_followups else _contextual_fallback_followups(preset, metrics, citations)
 
     return {
         "key_metrics": key_metrics,
-        "suggested_actions": suggested_actions,
-        "follow_ups": follow_ups,
+        "suggested_actions": suggested_actions[:2],
+        "follow_ups": follow_ups[:3],
         "grounding_steps": grounding_steps,
     }
 
@@ -715,64 +756,71 @@ def _build_deterministic_fallback_answer(
     metrics: dict[str, Any],
     citations: list[dict[str, Any]],
 ) -> str:
-    """Build a concise, Markdown-formatted local summary when Ollama / Local AI is offline or disabled."""
-    lines: list[str] = [
-        "### Local Financial Snapshot",
-        "",
-        "Local AI synthesis is currently unavailable or disabled, so here is a deterministic summary grounded in your encrypted local vault:",
-        "",
-    ]
+    """Concise, zero-filler deterministic summary with inline [1], [2] citations when Local AI is offline."""
+    _ = query
+    idx_by_route = {str(c.get("route") or ""): int(c["index"]) for c in citations if c.get("source_kind") == "ledger" and c.get("index")}
     rows: list[tuple[str, str]] = []
+
     nw = metrics.get("net_worth")
     if isinstance(nw, dict):
-        rows.append(
-            (
-                "Net Worth",
-                f"**{_fmt_usd(nw.get('net_worth_minor'))}** (Assets {_fmt_usd(nw.get('total_assets_minor'))}, Liabilities {_fmt_usd(nw.get('total_liabilities_minor'))})",
-            )
-        )
+        cite = f" [{idx_by_route['/accounts']}]" if "/accounts" in idx_by_route else ""
+        rows.append(("Net Worth", f"**{_fmt_usd(nw.get('net_worth_minor'))}**{cite}"))
+    port = metrics.get("portfolio")
+    if isinstance(port, dict):
+        cite = f" [{idx_by_route['/portfolio']}]" if "/portfolio" in idx_by_route else ""
+        p_val = port.get("total_value_minor") or port.get("total_market_value_minor")
+        rows.append(("Portfolio", f"**{_fmt_usd(p_val)}**{cite}"))
     cf = metrics.get("cashflow")
     if isinstance(cf, dict):
+        cite = f" [{idx_by_route['/cashflow']}]" if "/cashflow" in idx_by_route else ""
         sr_pct = round(int(cf.get("savings_rate_bps") or 0) / 100.0, 1)
-        rows.append(
-            (
-                "Monthly Cashflow",
-                f"Income **{_fmt_usd(cf.get('income_minor'))}**, Expenses **{_fmt_usd(cf.get('expense_minor'))}**, Net **{_fmt_usd(cf.get('net_cashflow_minor'))}** (**{sr_pct}%** savings rate)",
-            )
-        )
+        rows.append(("Cashflow", f"Net **{_fmt_usd(cf.get('net_cashflow_minor'))}** ({sr_pct}% savings){cite}"))
     tx = metrics.get("tax")
     if isinstance(tx, dict):
-        rows.append(
-            (
-                f"Taxes ({tx.get('tax_year', date.today().year)})",
-                f"Est. Tax **{_fmt_usd(tx.get('total_tax_minor'))}**, Withheld **{_fmt_usd(tx.get('total_withheld_minor'))}**",
-            )
-        )
+        cite = f" [{idx_by_route['/tax']}]" if "/tax" in idx_by_route else ""
+        rows.append((f"Taxes ({tx.get('tax_year', date.today().year)})", f"Est. **{_fmt_usd(tx.get('total_tax_minor'))}**{cite}"))
+
+    lines: list[str] = []
     if rows:
-        lines.append("| Metric | Local Vault Value |")
+        lines.append("| Metric | Value |")
         lines.append("| --- | --- |")
         for k, v in rows:
             lines.append(f"| {k} | {v} |")
-        lines.append("")
 
     adv = metrics.get("advisor")
     if isinstance(adv, dict):
-        recs = (adv.get("recommendations") or [])[:3]
-        if recs:
-            lines.append(f"### Top Priorities (Health Score **{adv.get('health_score', 'N/A')}/100**)")
-            for r in recs:
-                if r.get("title"):
-                    lines.append(f"- **{r.get('title')}** — {r.get('summary') or ''}")
-            lines.append("")
-    if citations:
-        top_c = citations[0]
-        lines.append(
-            f"- **Matching Vault Document:** \"{top_c.get('title')}\" — {str(top_c.get('snippet') or '')[:200]}"
-        )
-    lines.append(
-        "> To enable conversational Gemma 4 responses locally, verify Ollama is running (`ollama serve`) in **Settings → Local AI**."
+        recs = adv.get("recommendations") or []
+        if recs and recs[0].get("title"):
+            cite = f" [{idx_by_route['/advisor']}]" if "/advisor" in idx_by_route else ""
+            lines.append(f"\n**Top priority:** {recs[0]['title']}{cite}")
+
+    doc_cits = [c for c in citations if c.get("source_kind") == "document"]
+    if doc_cits:
+        top_c = doc_cits[0]
+        cite = f" [{top_c['index']}]" if top_c.get("index") else ""
+        lines.append(f"\n**Vault match:** {top_c.get('title')} — {str(top_c.get('snippet') or '')[:160]}{cite}")
+
+    return "\n".join(lines).strip() or "No matching local ledger or document data found."
+
+
+def _build_system_prompt(eff_scope: ScopeType, context_preset: str, context_text: str) -> str:
+    return (
+        "You are Fin, a strictly local, read-only personal financial advisor.\n"
+        "Rules:\n"
+        "- Answer the user's exact question directly in the first sentence.\n"
+        "- Match length strictly to the question: 1-3 crisp sentences for simple lookups; use concise bullets or a compact GFM table ONLY when comparing multiple items or numbers.\n"
+        "- Zero filler preamble, zero generic disclaimers, zero unsolicited 90-day plans, and do not repeat boilerplate headings every turn.\n"
+        "- Cite supporting facts inline using [1], [2] matching the exact numbered SOURCES list below. Only cite numbers present in SOURCES. Never invent figures or cite missing data.\n"
+        "- At the very end, on a single optional line prefixed with `FOLLOWUPS:` (pipe-separated, max 3 short questions under 65 chars each), suggest genuinely specific next questions based on THIS answer.\n\n"
+        f"Scope: {eff_scope} | Focus: {context_preset}\n{context_text}"
     )
-    return "\n".join(lines)
+
+
+def _last_user_text(history_messages: list[AdvisorMessage]) -> str | None:
+    for m in reversed(history_messages):
+        if m.role == "user" and (m.content or "").strip():
+            return m.content
+    return None
 
 
 def _synthesize_assistant_reply(
@@ -784,31 +832,18 @@ def _synthesize_assistant_reply(
     user_query: str,
     history_messages: list[AdvisorMessage],
 ) -> tuple[str, str | None, str | None, list[str], list[dict[str, Any]], dict[str, Any]]:
-    """Shared local grounding + Gemma 4 synthesis (or rich deterministic fallback)."""
+    """Shared local grounding + Gemma 4 synthesis (or concise deterministic fallback)."""
     context_text, context_tags, citations, metrics = build_financial_context_snapshot(
         db,
         ctx,
         scope=eff_scope,
         context_preset=context_preset,
         query=user_query,
+        prior_user_query=_last_user_text(history_messages),
     )
 
-    system_prompt = (
-        "You are Fin, a strictly local, read-only personal wealth and financial advisor running on the user's own machine. "
-        "Ground your response strictly in the encrypted local financial snapshot and vault excerpts provided below. "
-        "Format your response using clean Markdown:\n"
-        "- Use concise `###` section headings.\n"
-        "- Use concise bullet points and **bold** key dollar figures and percentages.\n"
-        "- Include a clean GitHub-Flavored Markdown comparison table (`| Col | Col |`) whenever comparing accounts, scenarios, allocations, or tax numbers.\n"
-        "- End with concrete, prioritized next steps grounded in the user's numbers.\n"
-        "Never fabricate account balances or tax figures; state clearly if a metric is missing.\n\n"
-        f"=== LOCAL FINANCIAL CONTEXT ({eff_scope} / {context_preset}) ===\n{context_text}"
-    )
-
-    chat_history: list[dict[str, str]] = [
-        {"role": m.role, "content": m.content}
-        for m in history_messages[-10:]
-    ]
+    system_prompt = _build_system_prompt(eff_scope, context_preset, context_text)
+    chat_history = _build_compact_history(history_messages)
     chat_history.append({"role": "user", "content": user_query})
 
     llm_result = llm_manager.generate_chat_answer(
@@ -816,8 +851,10 @@ def _synthesize_assistant_reply(
         messages=chat_history,
     )
     fallback_reason: str | None = None
+    parsed_followups: list[str] = []
     if llm_result is not None:
-        reply_text, model_used, provider_used = llm_result
+        raw_reply, model_used, provider_used = llm_result
+        reply_text, parsed_followups = _parse_and_strip_followups(raw_reply)
     else:
         fallback_reason = llm_manager.last_error
         reply_text = _build_deterministic_fallback_answer(
@@ -837,11 +874,12 @@ def _synthesize_assistant_reply(
         model_used=model_used,
         provider_used=provider_used,
         fallback_reason=fallback_reason,
+        parsed_followups=parsed_followups,
     )
     return reply_text, model_used, provider_used, context_tags, citations, structured_meta
 
 
-def send_thread_message(
+def _prepare_user_turn(
     db: Session,
     ctx: ViewerContext,
     thread_id: str,
@@ -849,8 +887,9 @@ def send_thread_message(
     content: str,
     scope: str | None = None,
     context_preset: str | None = None,
-) -> dict[str, Any]:
-    """Persist user turn, run local Gemma 4 synthesis (or deterministic fallback), and return both turns."""
+    edit_from_message_id: str | None = None,
+) -> tuple[AdvisorThread, AdvisorMessage, list[AdvisorMessage]]:
+    """Validate ownership, optionally rewind from edit_from_message_id, and persist the new user turn."""
     clean_content = (content or "").strip()
     if not clean_content:
         raise ApiError("VALIDATION_ERROR", "Message content cannot be empty.", status_code=422)
@@ -861,13 +900,24 @@ def send_thread_message(
     if context_preset is not None:
         thread.context_preset = validate_context_preset(context_preset)
 
-    prior_msgs = list(
+    all_msgs = list(
         db.scalars(
             select(AdvisorMessage)
             .where(AdvisorMessage.thread_id == thread.id)
             .order_by(AdvisorMessage.created_at.asc(), AdvisorMessage.id.asc())
         )
     )
+
+    if edit_from_message_id:
+        target_idx = next((i for i, m in enumerate(all_msgs) if m.id == edit_from_message_id), -1)
+        if target_idx < 0:
+            raise ApiError("NOT_FOUND", "Message to edit not found in this thread.", status_code=404)
+        for doomed in all_msgs[target_idx:]:
+            db.delete(doomed)
+        db.flush()
+        prior_msgs = all_msgs[:target_idx]
+    else:
+        prior_msgs = all_msgs
 
     now_user_iso = utc_now_iso()
     user_msg = AdvisorMessage(
@@ -884,9 +934,33 @@ def send_thread_message(
         created_at=now_user_iso,
     )
     db.add(user_msg)
-    if thread.title == DEFAULT_THREAD_TITLE and len(prior_msgs) == 0:
+    if len(prior_msgs) == 0 and (thread.title == DEFAULT_THREAD_TITLE or edit_from_message_id):
         thread.title = _auto_title_from_prompt(clean_content)
+    thread.updated_at = now_user_iso
     db.flush()
+    return thread, user_msg, prior_msgs
+
+
+def send_thread_message(
+    db: Session,
+    ctx: ViewerContext,
+    thread_id: str,
+    *,
+    content: str,
+    scope: str | None = None,
+    context_preset: str | None = None,
+    edit_from_message_id: str | None = None,
+) -> dict[str, Any]:
+    """Persist user turn (with optional edit rewind), run local Gemma 4 synthesis, and return both turns."""
+    thread, user_msg, prior_msgs = _prepare_user_turn(
+        db,
+        ctx,
+        thread_id,
+        content=content,
+        scope=scope,
+        context_preset=context_preset,
+        edit_from_message_id=edit_from_message_id,
+    )
 
     eff_scope = validate_scope(thread.scope)
     reply_text, model_used, provider_used, context_tags, citations, structured_meta = _synthesize_assistant_reply(
@@ -894,7 +968,7 @@ def send_thread_message(
         ctx,
         eff_scope=eff_scope,
         context_preset=thread.context_preset,
-        user_query=clean_content,
+        user_query=user_msg.content,
         history_messages=prior_msgs,
     )
 
@@ -928,6 +1002,7 @@ def send_thread_message(
                     "model_used": model_used,
                     "provider_used": provider_used,
                     "citation_count": len(citations),
+                    "edited": bool(edit_from_message_id),
                 }
             ),
         )
@@ -939,6 +1014,168 @@ def send_thread_message(
         "user_message": _message_dto(user_msg),
         "assistant_message": _message_dto(asst_msg),
     }
+
+
+def stream_thread_message(
+    db: Session,
+    ctx: ViewerContext,
+    thread_id: str,
+    *,
+    content: str,
+    scope: str | None = None,
+    context_preset: str | None = None,
+    edit_from_message_id: str | None = None,
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Stream SSE events: user_message -> sources -> delta* -> done."""
+    thread, user_msg, prior_msgs = _prepare_user_turn(
+        db,
+        ctx,
+        thread_id,
+        content=content,
+        scope=scope,
+        context_preset=context_preset,
+        edit_from_message_id=edit_from_message_id,
+    )
+    db.commit()
+    yield (
+        "user_message",
+        {
+            "thread": _thread_dto(db, thread),
+            "user_message": _message_dto(user_msg),
+        },
+    )
+
+    eff_scope = validate_scope(thread.scope)
+    context_text, context_tags, citations, metrics = build_financial_context_snapshot(
+        db,
+        ctx,
+        scope=eff_scope,
+        context_preset=thread.context_preset,
+        query=user_msg.content,
+        prior_user_query=_last_user_text(prior_msgs),
+    )
+
+    llm_cfg = llm_manager.get_settings_dto()
+    active_model = llm_cfg.get("model") if llm_cfg.get("provider") != "disabled" else None
+    yield (
+        "sources",
+        {
+            "citations": citations,
+            "context_tags": context_tags,
+            "model": active_model,
+        },
+    )
+
+    system_prompt = _build_system_prompt(eff_scope, thread.context_preset, context_text)
+    chat_history = _build_compact_history(prior_msgs)
+    chat_history.append({"role": "user", "content": user_msg.content})
+
+    raw_chunks: list[str] = []
+    pending_buf = ""
+    suppressing_followups = False
+    model_used: str | None = None
+    provider_used: str | None = None
+
+    # Hold back up to 16 chars to detect a trailing `FOLLOWUPS:` marker cleanly across chunk boundaries
+    _TAIL_GUARD = 16
+    for delta, m_used, p_used in llm_manager.stream_chat_answer(
+        system_prompt=system_prompt,
+        messages=chat_history,
+    ):
+        model_used = m_used
+        provider_used = p_used
+        raw_chunks.append(delta)
+        if suppressing_followups:
+            continue
+        pending_buf += delta
+        marker_match = re.search(r"(?:\r?\n)?[ \t]*FOLLOWUPS:", pending_buf, re.IGNORECASE)
+        if marker_match:
+            safe_prefix = pending_buf[: marker_match.start()]
+            if safe_prefix:
+                yield ("delta", {"text": safe_prefix})
+            pending_buf = ""
+            suppressing_followups = True
+        elif len(pending_buf) > _TAIL_GUARD:
+            emit_now = pending_buf[:-_TAIL_GUARD]
+            pending_buf = pending_buf[-_TAIL_GUARD:]
+            yield ("delta", {"text": emit_now})
+
+    if not suppressing_followups and pending_buf:
+        yield ("delta", {"text": pending_buf})
+
+    raw_full = "".join(raw_chunks).strip()
+    fallback_reason: str | None = None
+    parsed_followups: list[str] = []
+    if raw_full:
+        reply_text, parsed_followups = _parse_and_strip_followups(raw_full)
+    else:
+        fallback_reason = llm_manager.last_error
+        reply_text = _build_deterministic_fallback_answer(
+            query=user_msg.content,
+            metrics=metrics,
+            citations=citations,
+        )
+        model_used = None
+        provider_used = None
+        yield ("delta", {"text": reply_text})
+
+    structured_meta = _build_structured_meta(
+        query=user_msg.content,
+        preset=thread.context_preset,
+        scope=eff_scope,
+        metrics=metrics,
+        citations=citations,
+        model_used=model_used,
+        provider_used=provider_used,
+        fallback_reason=fallback_reason,
+        parsed_followups=parsed_followups,
+    )
+
+    now_asst_iso = utc_now_iso()
+    asst_msg = AdvisorMessage(
+        thread_id=thread.id,
+        household_id=ctx.household_id,
+        user_id=ctx.user_id,
+        role="assistant",
+        content=reply_text,
+        model_used=model_used,
+        provider_used=provider_used,
+        context_tags_json=json.dumps(context_tags),
+        citations_json=json.dumps(citations),
+        structured_meta_json=json.dumps(structured_meta),
+        created_at=now_asst_iso,
+    )
+    db.add(asst_msg)
+    thread.updated_at = now_asst_iso
+    db.add(
+        AuditLog(
+            household_id=ctx.household_id,
+            actor_user_id=ctx.user_id,
+            action="advisor.chat_message",
+            target_type="advisor_thread",
+            target_id=thread.id,
+            metadata_json=json.dumps(
+                {
+                    "scope": eff_scope,
+                    "context_preset": thread.context_preset,
+                    "model_used": model_used,
+                    "provider_used": provider_used,
+                    "citation_count": len(citations),
+                    "streamed": True,
+                    "edited": bool(edit_from_message_id),
+                }
+            ),
+        )
+    )
+    db.commit()
+
+    yield (
+        "done",
+        {
+            "thread": _thread_dto(db, thread),
+            "assistant_message": _message_dto(asst_msg),
+        },
+    )
 
 
 def regenerate_latest_message(db: Session, ctx: ViewerContext, thread_id: str) -> dict[str, Any]:

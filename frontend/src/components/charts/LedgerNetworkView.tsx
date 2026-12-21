@@ -56,7 +56,11 @@ function LedgerNetworkViewImpl({ data }: LedgerNetworkViewProps) {
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
-  const [showMobileGraph, setShowMobileGraph] = useState(false);
+  const [showMobileGraph, setShowMobileGraph] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? !window.matchMedia('(max-width: 639px)').matches
+      : true,
+  );
 
   const rec = data.reconciliation;
 
@@ -264,14 +268,14 @@ function LedgerNetworkViewImpl({ data }: LedgerNetworkViewProps) {
               type="button"
               data-testid="ledger-network-mobile-toggle"
               onClick={() => setShowMobileGraph((v) => !v)}
-              className="sm:hidden rounded-lg border px-2.5 py-1 min-h-[34px] text-[11px] font-medium cursor-pointer"
+              className="rounded-lg border px-2.5 py-1 min-h-[34px] sm:min-h-0 text-[11px] font-medium cursor-pointer"
               style={{
                 borderColor: 'var(--border-subtle)',
                 backgroundColor: 'var(--bg-surface-subtle)',
                 color: 'var(--text-primary)',
               }}
             >
-              {showMobileGraph ? 'Account List' : 'Network Diagram'}
+              {showMobileGraph ? 'Cards' : 'Network'}
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
@@ -350,9 +354,9 @@ function LedgerNetworkViewImpl({ data }: LedgerNetworkViewProps) {
           )}
         </div>
 
-        {/* Mobile Card List (default on < 640px) */}
+        {/* Card List (default on < 640px, toggleable on desktop too) */}
         {!showMobileGraph && (
-          <div className="sm:hidden space-y-3" data-testid="ledger-network-mobile-list">
+          <div className="space-y-3" data-testid="ledger-network-mobile-list">
             {(
               [
                 {
@@ -427,7 +431,7 @@ function LedgerNetworkViewImpl({ data }: LedgerNetworkViewProps) {
           </div>
         )}
 
-        <div className={`${showMobileGraph ? 'block' : 'hidden sm:block'} w-full overflow-x-auto`}>
+        <div className={`${showMobileGraph ? 'block' : 'hidden'} w-full overflow-x-auto`}>
           <svg
             viewBox={`0 0 996 ${svgHeight}`}
             style={{ height: `${svgHeight}px` }}

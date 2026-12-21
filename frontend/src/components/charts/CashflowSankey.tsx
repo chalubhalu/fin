@@ -57,14 +57,23 @@ function CashflowSankeyImpl({
       ? window.matchMedia('(max-width: 639px)').matches
       : false,
   );
-  const [mobileDisplay, setMobileDisplay] = useState<'list' | 'chart' | 'table'>('list');
+  const [mobileDisplay, setMobileDisplay] = useState<'list' | 'chart' | 'table'>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 639px)').matches
+        ? 'list'
+        : 'chart'
+      : 'chart',
+  );
   const containerRef = useRef<HTMLDivElement | null>(null);
   const privacyMode = useUiStore((s) => s.privacyMode);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mq = window.matchMedia('(max-width: 639px)');
-    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    const onChange = (e: MediaQueryListEvent) => {
+      setIsMobile(e.matches);
+      setMobileDisplay(e.matches ? 'list' : 'chart');
+    };
     setIsMobile(mq.matches);
     if (typeof mq.addEventListener === 'function') {
       mq.addEventListener('change', onChange);
@@ -621,49 +630,47 @@ function CashflowSankeyImpl({
         </div>
 
         <div className="flex items-center gap-2 shrink-0 flex-wrap max-w-full overflow-x-auto">
-          {isMobile && (
-            <div
-              data-testid="sankey-mobile-switcher"
-              className="inline-flex items-center rounded-lg border p-0.5 text-xs shrink-0"
-              style={{
-                borderColor: 'var(--border-subtle)',
-                backgroundColor: 'var(--bg-surface-subtle)',
-              }}
-            >
-              {(
-                [
-                  { id: 'list', label: 'Flow List' },
-                  { id: 'chart', label: 'Chart' },
-                  { id: 'table', label: 'Table' },
-                ] as const
-              ).map((opt) => {
-                const active = (viewMode === 'table' ? 'table' : mobileDisplay) === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    data-testid={`sankey-mobile-tab-${opt.id}`}
-                    onClick={() => {
-                      setMobileDisplay(opt.id);
-                      if (opt.id === 'table') {
-                        setViewMode('table');
-                      } else if (viewMode === 'table') {
-                        setViewMode('groups');
-                      }
-                    }}
-                    className="min-h-[38px] px-2.5 py-1 rounded-md font-medium cursor-pointer shrink-0 whitespace-nowrap"
-                    style={{
-                      backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
-                      color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                    }}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {viewMode !== 'table' && (!isMobile || mobileDisplay === 'chart') && (
+          <div
+            data-testid="sankey-mobile-switcher"
+            className="inline-flex items-center rounded-lg border p-0.5 text-xs shrink-0"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              backgroundColor: 'var(--bg-surface-subtle)',
+            }}
+          >
+            {(
+              [
+                { id: 'list', label: 'Flow List' },
+                { id: 'chart', label: 'Chart' },
+                { id: 'table', label: 'Table' },
+              ] as const
+            ).map((opt) => {
+              const active = (viewMode === 'table' ? 'table' : mobileDisplay) === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`sankey-mobile-tab-${opt.id}`}
+                  onClick={() => {
+                    setMobileDisplay(opt.id);
+                    if (opt.id === 'table') {
+                      setViewMode('table');
+                    } else if (viewMode === 'table') {
+                      setViewMode('groups');
+                    }
+                  }}
+                  className="min-h-[36px] sm:min-h-0 px-2.5 py-1 rounded-md font-medium cursor-pointer shrink-0 whitespace-nowrap"
+                  style={{
+                    backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          {viewMode !== 'table' && mobileDisplay === 'chart' && (
             <div
               className="inline-flex items-center rounded-lg border p-0.5 text-xs shrink-0"
               style={{
@@ -816,7 +823,7 @@ function CashflowSankeyImpl({
         </div>
       )}
 
-      {viewMode === 'table' || (isMobile && mobileDisplay === 'table') ? (
+      {viewMode === 'table' || mobileDisplay === 'table' ? (
         <div
           className="overflow-x-auto rounded-lg border"
           style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
@@ -864,7 +871,7 @@ function CashflowSankeyImpl({
           </tbody>
         </table>
         </div>
-      ) : isMobile && mobileDisplay === 'list' ? (
+      ) : mobileDisplay === 'list' ? (
         <div data-testid="sankey-mobile-flow" className="space-y-3">
           {(() => {
             const maxNodeValue = Math.max(

@@ -445,6 +445,24 @@ export const AdvisorGroundingStepSchema = z.object({
 });
 export type AdvisorGroundingStep = z.infer<typeof AdvisorGroundingStepSchema>;
 
+export const AdvisorCitationSchema = z.object({
+  index: z.number().int().nullable().optional(),
+  source_kind: z.enum(['document', 'ledger']).nullable().optional(),
+  document_id: z.string().nullable().optional(),
+  title: z.string(),
+  section_label: z.string(),
+  snippet: z.string(),
+  route: z.string().nullable().optional(),
+  citation_label: z.string().nullable().optional(),
+  score: z.number().optional(),
+  category: z.string().optional(),
+  document_date: z.string().optional(),
+  version_number: z.number().int().optional(),
+  page_start: z.number().int().nullable().optional(),
+  is_user_note: z.boolean().optional(),
+});
+export type AdvisorCitation = z.infer<typeof AdvisorCitationSchema>;
+
 export const AdvisorMessageSchema = z.object({
   id: z.string(),
   thread_id: z.string(),
@@ -453,7 +471,7 @@ export const AdvisorMessageSchema = z.object({
   model_used: z.string().nullable().optional(),
   provider_used: z.string().nullable().optional(),
   context_tags: z.array(z.string()).default([]),
-  citations: z.array(DocumentCitationDTOSchema).default([]),
+  citations: z.array(AdvisorCitationSchema).default([]),
   key_metrics: z.array(AdvisorKeyMetricSchema).default([]),
   suggested_actions: z.array(AdvisorSuggestedActionSchema).default([]),
   follow_ups: z.array(z.string()).default([]),

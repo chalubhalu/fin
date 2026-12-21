@@ -72,12 +72,12 @@ interface AppShellProps {
 
 export const PRIMARY_WORKSPACES: { id: NavRoute; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'tax', label: 'Taxes', icon: Calculator },
+  { id: 'advisor', label: 'Advisor', icon: Sparkles },
+  { id: 'forecast', label: 'Plan', icon: TrendingUp },
   { id: 'accounts', label: 'Accounts', icon: Wallet },
   { id: 'portfolio', label: 'Portfolio', icon: PieChart },
   { id: 'cashflow', label: 'Cashflow', icon: Landmark },
-  { id: 'tax', label: 'Taxes', icon: Calculator },
-  { id: 'forecast', label: 'Plan', icon: TrendingUp },
-  { id: 'advisor', label: 'Advisor', icon: Sparkles },
   { id: 'documents', label: 'Vault', icon: FileText },
   { id: 'checklist', label: 'Checklist', icon: CheckSquare },
 ];
@@ -176,9 +176,9 @@ export function AppShell({
 
   const mobileTabs = [
     PRIMARY_WORKSPACES[0]!, // Overview
-    PRIMARY_WORKSPACES[4]!, // Taxes
-    PRIMARY_WORKSPACES[6]!, // Advisor (center slot)
-    PRIMARY_WORKSPACES[5]!, // Plan
+    PRIMARY_WORKSPACES[1]!, // Taxes
+    PRIMARY_WORKSPACES[2]!, // Advisor (center slot)
+    PRIMARY_WORKSPACES[3]!, // Plan
   ];
   const mobileTabIds = new Set(mobileTabs.map((t) => t.id));
   const mobileMoreItems: { id: NavRoute; label: string; sublabel?: string; icon: typeof Users }[] = [

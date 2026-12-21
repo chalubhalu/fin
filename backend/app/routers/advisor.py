@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
@@ -20,6 +22,7 @@ from app.services.advisor_chat_service import (
     list_threads,
     regenerate_latest_message,
     send_thread_message,
+    stream_thread_message,
     update_thread,
 )
 from app.services.advisor_service import generate_recommendations
@@ -92,6 +95,7 @@ class AdvisorMessageCreateRequest(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
     scope: Literal["household", "mine", "partner"] | None = None
     context_preset: Literal["all", "portfolio", "tax", "cashflow", "retirement", "documents"] | None = None
+    edit_from_message_id: str | None = Field(default=None, max_length=64)
 
 
 @router.get("/advisor/prompts")
@@ -175,6 +179,33 @@ def post_advisor_thread_message(
         content=payload.content,
         scope=payload.scope,
         context_preset=payload.context_preset,
+        edit_from_message_id=payload.edit_from_message_id,
+    )
+
+
+@router.post("/advisor/threads/{thread_id}/messages/stream")
+def post_advisor_thread_message_stream(
+    thread_id: str,
+    payload: AdvisorMessageCreateRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    def _event_gen():
+        for event_name, data in stream_thread_message(
+            db,
+            ctx,
+            thread_id,
+            content=payload.content,
+            scope=payload.scope,
+            context_preset=payload.context_preset,
+            edit_from_message_id=payload.edit_from_message_id,
+        ):
+            yield f"event: {event_name}\ndata: {json.dumps(data)}\n\n"
+
+    return StreamingResponse(
+        _event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
     )
 
 

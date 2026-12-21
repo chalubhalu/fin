@@ -171,7 +171,8 @@ describe('v2.10.0 LedgerNetworkView', () => {
     expect(table).not.toHaveTextContent('SFCU Checking');
     expect(table).toHaveTextContent('Schwab Brokerage');
 
-    // Mobile card list renders grouped accounts and updates inspector on tap
+    // Toggle to Cards list and verify grouped accounts update inspector on tap
+    fireEvent.click(screen.getByTestId('ledger-network-mobile-toggle'));
     const mobileList = screen.getByTestId('ledger-network-mobile-list');
     expect(mobileList).toHaveTextContent('Internal Accounts');
     expect(mobileList).toHaveTextContent('External Counterparties');

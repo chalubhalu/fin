@@ -1,24 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowUp,
   ArrowUpRight,
   Check,
-  ChevronDown,
-  ChevronRight,
   Copy,
-  Cpu,
-  FileText,
-  Layers,
-  Loader2,
+  History,
+  ListTodo,
   MessageSquare,
-  PanelRightClose,
-  PanelRightOpen,
   Pencil,
   Plus,
   RefreshCw,
   Search,
-  Send,
-  Sparkles,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -26,57 +20,42 @@ import { apiRequest, ApiError } from '../../lib/api-client';
 import {
   AdvisorPromptsResponseSchema,
   AdvisorRegenerateResponseSchema,
-  AdvisorSendMessageResponseSchema,
   AdvisorThreadDetailResponseSchema,
   AdvisorThreadsResponseSchema,
   LlmRestartResponseSchema,
   LlmSettingsResponseSchema,
+  type AdvisorCitation,
   type AdvisorContextPreset,
+  type AdvisorMessage,
   type AdvisorThread,
   type ViewScope,
 } from '../../types/api';
 import type { NavRoute } from '../../components/layout/AppShell';
 import { DocumentPreviewModal } from '../../components/ui/DocumentPreviewModal';
-import { Button } from '../../components/ui/Button';
 import { AdvisorMarkdown } from './AdvisorMarkdown';
 import { AdvisorActionsRail } from './AdvisorActionsRail';
+import {
+  ADVISOR_ROUTE_MAP,
+  AdvisorSourceStrip,
+  CitationPopover,
+} from './AdvisorCitations';
+import { streamAdvisorMessage } from './advisorStream';
 
 const CONTEXT_PRESETS: { value: AdvisorContextPreset; label: string }[] = [
-  { value: 'all', label: 'All Finances' },
+  { value: 'all', label: 'All' },
   { value: 'portfolio', label: 'Portfolio' },
   { value: 'tax', label: 'Taxes' },
   { value: 'cashflow', label: 'Cashflow' },
   { value: 'retirement', label: 'Retirement' },
-  { value: 'documents', label: 'Vault Docs' },
+  { value: 'documents', label: 'Docs' },
 ];
 
-const SCOPE_LABELS: Record<ViewScope, string> = {
-  household: 'Household',
-  mine: 'Mine',
-  partner: 'Partner',
-};
-
-const ROUTE_MAP: Record<string, NavRoute> = {
-  overview: 'overview',
-  accounts: 'accounts',
-  portfolio: 'portfolio',
-  transactions: 'transactions',
-  cashflow: 'cashflow',
-  tax: 'tax',
-  forecast: 'forecast',
-  calendar: 'calendar',
-  strategies: 'strategies',
-  credit: 'credit',
-  checklist: 'checklist',
-  documents: 'documents',
-  advisor: 'advisor',
-  household: 'household',
-  settings: 'settings',
-};
-
 function resolveNavRoute(raw: string | null | undefined): NavRoute {
-  const cleaned = (raw ?? '').replace(/^\/+/, '').split('?')[0]?.toLowerCase() ?? '';
-  return ROUTE_MAP[cleaned] ?? 'overview';
+  const cleaned = (raw ?? '').trim().toLowerCase();
+  if (cleaned in ADVISOR_ROUTE_MAP) return ADVISOR_ROUTE_MAP[cleaned]!;
+  const slug = cleaned.replace(/^\/+/, '').split('?')[0] ?? '';
+  if (`/${slug}` in ADVISOR_ROUTE_MAP) return ADVISOR_ROUTE_MAP[`/${slug}`]!;
+  return 'overview';
 }
 
 function formatRelativeTime(iso: string): string {
@@ -102,6 +81,14 @@ function threadDateBucket(iso: string): 'Today' | 'Yesterday' | 'Earlier' {
   return 'Earlier';
 }
 
+interface StreamingState {
+  phase: 'Searching vault…' | 'Drafting…';
+  content: string;
+  citations: AdvisorCitation[];
+  context_tags: string[];
+  model: string | null;
+}
+
 export function AdvisorChatPanel({
   scope,
   onNavigate,
@@ -114,16 +101,21 @@ export function AdvisorChatPanel({
   const [contextPreset, setContextPreset] = useState<AdvisorContextPreset>('all');
   const [threadSearch, setThreadSearch] = useState('');
   const [draft, setDraft] = useState('');
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
-  const [showRail, setShowRail] = useState(true);
-  const [mobileTab, setMobileTab] = useState<'chat' | 'history' | 'tasks'>('chat');
-  const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [addedActionIds, setAddedActionIds] = useState<Record<string, boolean>>({});
+  const [openCitation, setOpenCitation] = useState<{ msgId: string; index: number } | null>(null);
+  const [streaming, setStreaming] = useState<StreamingState | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const promptsQuery = useQuery({
     queryKey: ['advisor', 'prompts', scope],
@@ -166,6 +158,7 @@ export function AdvisorChatPanel({
       }) as Promise<{ thread: AdvisorThread }>,
     onSuccess: (res) => {
       setActiveThreadId(res.thread.id);
+      setHistoryOpen(false);
       void queryClient.invalidateQueries({ queryKey: ['advisor', 'threads'] });
     },
   });
@@ -220,21 +213,34 @@ export function AdvisorChatPanel({
     },
   });
 
-  const sendMessage = useMutation({
-    mutationFn: async ({
-      content,
-      presetOverride,
-    }: {
-      content: string;
-      presetOverride?: AdvisorContextPreset;
-    }) => {
-      let targetThreadId = activeThreadId;
-      const presetToUse = presetOverride ?? contextPreset;
+  const sendMessage = async ({
+    content,
+    presetOverride,
+    editFromMessageId,
+  }: {
+    content: string;
+    presetOverride?: AdvisorContextPreset;
+    editFromMessageId?: string | null;
+  }) => {
+    const trimmed = content.trim();
+    if (!trimmed || streaming) return;
+
+    setChatError(null);
+    setDraft('');
+    setEditingMsgId(null);
+    setOpenCitation(null);
+
+    const presetToUse = presetOverride ?? contextPreset;
+    const ac = new AbortController();
+    abortRef.current = ac;
+
+    let targetThreadId = activeThreadId;
+    try {
       if (!targetThreadId) {
         const created = (await apiRequest('/api/v1/advisor/threads', {
           method: 'POST',
           body: {
-            title: content.slice(0, 60),
+            title: trimmed.slice(0, 60),
             scope,
             context_preset: presetToUse,
           },
@@ -242,38 +248,167 @@ export function AdvisorChatPanel({
         targetThreadId = created.thread.id;
         setActiveThreadId(targetThreadId);
       }
-      return apiRequest(
-        `/api/v1/advisor/threads/${encodeURIComponent(targetThreadId)}/messages`,
-        {
-          method: 'POST',
-          body: {
-            content,
+
+      const optimisticUserId = `optimistic-user-${Date.now()}`;
+      const optimisticUser: AdvisorMessage = {
+        id: optimisticUserId,
+        thread_id: targetThreadId,
+        role: 'user',
+        content: trimmed,
+        context_tags: [],
+        citations: [],
+        key_metrics: [],
+        suggested_actions: [],
+        follow_ups: [],
+        grounding_steps: [],
+        created_at: new Date().toISOString(),
+      };
+
+      queryClient.setQueryData(['advisor', 'thread', targetThreadId], (prev: unknown) => {
+        const current = prev as
+          | { thread?: AdvisorThread; messages?: AdvisorMessage[] }
+          | undefined;
+        let existingMsgs = current?.messages ?? [];
+        if (editFromMessageId) {
+          const cutIdx = existingMsgs.findIndex((m) => m.id === editFromMessageId);
+          if (cutIdx >= 0) {
+            existingMsgs = existingMsgs.slice(0, cutIdx);
+          }
+        }
+        return {
+          thread: current?.thread ?? {
+            id: targetThreadId,
+            title: trimmed.slice(0, 60),
             scope,
             context_preset: presetToUse,
+            message_count: existingMsgs.length + 1,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
           },
-          schema: AdvisorSendMessageResponseSchema,
-        },
-      );
-    },
-    onSuccess: (res) => {
-      setChatError(null);
-      setDraft('');
-      setActiveThreadId(res.thread.id);
-      queryClient.setQueryData(['advisor', 'thread', res.thread.id], (prev: unknown) => {
-        const current = prev as { thread: AdvisorThread; messages: unknown[] } | undefined;
-        const existingMsgs = current?.messages ?? [];
-        return {
-          thread: res.thread,
-          messages: [...existingMsgs, res.user_message, res.assistant_message],
+          messages: [...existingMsgs, optimisticUser],
         };
       });
-      void queryClient.invalidateQueries({ queryKey: ['advisor', 'threads'] });
-      void queryClient.invalidateQueries({ queryKey: ['advisor', 'thread', res.thread.id] });
-    },
-    onError: (err) => {
-      setChatError(err instanceof ApiError ? err.message : 'Unable to reach local advisor.');
-    },
-  });
+
+      setStreaming({
+        phase: 'Searching vault…',
+        content: '',
+        citations: [],
+        context_tags: [],
+        model: null,
+      });
+
+      await streamAdvisorMessage(
+        targetThreadId,
+        {
+          content: trimmed,
+          scope,
+          context_preset: presetToUse,
+          ...(editFromMessageId ? { edit_from_message_id: editFromMessageId } : {}),
+        },
+        {
+          onUserMessage: ({ thread, user_message }) => {
+            queryClient.setQueryData(['advisor', 'thread', thread.id], (prev: unknown) => {
+              const current = prev as
+                | { thread: AdvisorThread; messages: AdvisorMessage[] }
+                | undefined;
+              const msgs = (current?.messages ?? []).map((m) =>
+                m.id === optimisticUserId ? user_message : m,
+              );
+              return { thread, messages: msgs };
+            });
+          },
+          onSources: ({ citations, context_tags, model }) => {
+            setStreaming((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    phase: 'Drafting…',
+                    citations,
+                    context_tags,
+                    model: model ?? null,
+                  }
+                : null,
+            );
+          },
+          onDelta: (chunk) => {
+            setStreaming((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    phase: 'Drafting…',
+                    content: `${prev.content}${chunk}`,
+                  }
+                : null,
+            );
+          },
+          onDone: ({ thread, assistant_message }) => {
+            setStreaming(null);
+            setActiveThreadId(thread.id);
+            queryClient.setQueryData(['advisor', 'thread', thread.id], (prev: unknown) => {
+              const current = prev as
+                | { thread: AdvisorThread; messages: AdvisorMessage[] }
+                | undefined;
+              const existingMsgs = current?.messages ?? [];
+              return {
+                thread,
+                messages: [...existingMsgs, assistant_message],
+              };
+            });
+            void queryClient.invalidateQueries({ queryKey: ['advisor', 'threads'] });
+            void queryClient.invalidateQueries({ queryKey: ['advisor', 'thread', thread.id] });
+          },
+          onError: (errMsg) => {
+            setStreaming(null);
+            setChatError(errMsg);
+          },
+        },
+        ac.signal,
+      );
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        setStreaming((prev) => {
+          if (prev && prev.content.trim() && targetThreadId) {
+            const partialMsg: AdvisorMessage = {
+              id: `stopped-${Date.now()}`,
+              thread_id: targetThreadId,
+              role: 'assistant',
+              content: prev.content,
+              model_used: prev.model,
+              context_tags: prev.context_tags,
+              citations: prev.citations,
+              key_metrics: [],
+              suggested_actions: [],
+              follow_ups: [],
+              grounding_steps: [],
+              created_at: new Date().toISOString(),
+            };
+            queryClient.setQueryData(['advisor', 'thread', targetThreadId], (old: unknown) => {
+              const current = old as
+                | { thread: AdvisorThread; messages: AdvisorMessage[] }
+                | undefined;
+              if (!current) return old;
+              return {
+                thread: current.thread,
+                messages: [...current.messages, partialMsg],
+              };
+            });
+          }
+          return null;
+        });
+      } else {
+        setStreaming(null);
+        setChatError(err instanceof ApiError ? err.message : 'Unable to reach local advisor.');
+      }
+    } finally {
+      if (abortRef.current === ac) {
+        abortRef.current = null;
+      }
+    }
+  };
+
+  const handleStopStreaming = () => {
+    abortRef.current?.abort();
+  };
 
   const regenerateMessage = useMutation({
     mutationFn: (threadId: string) =>
@@ -313,7 +448,7 @@ export function AdvisorChatPanel({
       if (activeThreadId && lastAssistantId) {
         regenerateMessage.mutate(activeThreadId);
       } else if (draft.trim()) {
-        sendMessage.mutate({ content: draft.trim() });
+        void sendMessage({ content: draft.trim() });
       }
     },
     onError: (err) => {
@@ -324,13 +459,22 @@ export function AdvisorChatPanel({
   const messages = threadDetailQuery.data?.messages ?? [];
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
-  }, [messages.length, sendMessage.isPending, regenerateMessage.isPending]);
+  }, [messages.length, streaming?.content, regenerateMessage.isPending]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(160, Math.max(44, el.scrollHeight))}px`;
+  }, [draft]);
 
   const handleSend = () => {
     const trimmed = draft.trim();
-    if (!trimmed || sendMessage.isPending) return;
-    setChatError(null);
-    sendMessage.mutate({ content: trimmed });
+    if (!trimmed || streaming || regenerateMessage.isPending) return;
+    void sendMessage({
+      content: trimmed,
+      editFromMessageId: editingMsgId,
+    });
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -369,836 +513,745 @@ export function AdvisorChatPanel({
   const lastAssistantMsg = [...messages].reverse().find((m) => m.role === 'assistant') ?? null;
   const lastAssistantId = lastAssistantMsg?.id ?? null;
   const isBusy =
-    sendMessage.isPending || regenerateMessage.isPending || restartAndRetry.isPending;
+    Boolean(streaming) || regenerateMessage.isPending || restartAndRetry.isPending;
   const showAdvisorFallbackCta =
-    Boolean(chatError) || (lastAssistantMsg !== null && !lastAssistantMsg.model_used);
+    Boolean(chatError) ||
+    (!streaming && lastAssistantMsg !== null && !lastAssistantMsg.model_used);
 
   return (
     <div
       data-testid="advisor-chat-panel"
-      className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-[600px]"
+      className="relative flex flex-col min-h-[calc(100dvh-10rem)] max-w-[760px] mx-auto w-full"
     >
-      {/* Mobile-only Tab Switcher */}
-      <div
-        data-testid="advisor-mobile-tabs"
-        className="lg:hidden grid grid-cols-3 gap-1 rounded-xl border p-1"
-        style={{
-          borderColor: 'var(--border-subtle)',
-          backgroundColor: 'var(--bg-surface-subtle)',
-        }}
-      >
-        {(
-          [
-            { id: 'chat', label: 'Chat' },
-            { id: 'history', label: 'History' },
-            { id: 'tasks', label: 'Tasks' },
-          ] as const
-        ).map((tab) => {
-          const active = mobileTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setMobileTab(tab.id)}
-              className="min-h-[40px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-              style={{
-                backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
-                color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                boxShadow: active ? 'var(--shadow-card)' : undefined,
-              }}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Left Sidebar: Conversation History & Context Controls */}
-      <aside
-        className={`${mobileTab === 'history' ? 'flex' : 'hidden lg:flex'} lg:col-span-3 rounded-[14px] border p-3.5 flex-col gap-3`}
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-subtle)',
-          boxShadow: 'var(--shadow-card)',
-        }}
-      >
-        <Button
-          type="button"
-          variant="primary"
-          size="sm"
-          data-testid="advisor-new-chat-btn"
-          onClick={() => {
-            setActiveThreadId(null);
-            setChatError(null);
-            setMobileTab('chat');
-            createThread.mutate({ scope, context_preset: contextPreset });
-          }}
-          className="w-full justify-center"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>New Chat</span>
-        </Button>
-
-        {/* Thread Search */}
-        <div className="relative flex items-center">
-          <Search className="h-3.5 w-3.5 absolute left-2.5 pointer-events-none" style={{ color: 'var(--text-muted)' }} />
-          <input
-            type="text"
-            aria-label="Search conversations"
-            data-testid="advisor-thread-search"
-            placeholder="Search history…"
-            value={threadSearch}
-            onChange={(e) => setThreadSearch(e.target.value)}
-            className="w-full rounded-lg border pl-8 pr-2.5 py-1.5 text-xs"
-            style={{
-              borderColor: 'var(--border-strong)',
-              backgroundColor: 'var(--bg-surface)',
-              color: 'var(--text-primary)',
-            }}
-          />
-        </div>
-
-        {/* Scope & Context Preset */}
-        <div
-          className="space-y-2 rounded-xl border p-2.5"
-          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
-        >
-          <div className="flex items-center justify-between text-[11px]">
-            <span style={{ color: 'var(--text-muted)' }}>Active Scope</span>
-            <span
-              data-testid="advisor-scope-badge"
-              className="rounded-full px-2 py-0.5 font-semibold"
-              style={{ backgroundColor: 'var(--brand-subtle)', color: 'var(--brand-primary)' }}
-            >
-              {SCOPE_LABELS[scope]}
-            </span>
-          </div>
-          <label className="block space-y-1">
-            <span className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-              Context Focus
-            </span>
-            <select
-              aria-label="Context Focus"
-              data-testid="advisor-context-select"
-              value={contextPreset}
-              onChange={(e) => setContextPreset(e.target.value as AdvisorContextPreset)}
-              className="w-full rounded-lg border px-2.5 py-1.5 text-xs"
-              style={{
-                borderColor: 'var(--border-strong)',
-                backgroundColor: 'var(--bg-surface)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              {CONTEXT_PRESETS.map((p) => (
-                <option key={p.value} value={p.value}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        {/* Grouped Thread History List */}
-        <div className="flex-1 space-y-2.5 overflow-y-auto max-h-[380px]">
-          {filteredThreads.length === 0 ? (
-            <div className="px-2 py-4 text-xs text-center" style={{ color: 'var(--text-muted)' }}>
-              {threadSearch.trim()
-                ? 'No matching conversations.'
-                : 'No conversations yet. Pick a starter question or ask anything below.'}
-            </div>
-          ) : (
-            (['Today', 'Yesterday', 'Earlier'] as const).map((bucket) => {
-              const items = groupedThreads[bucket];
-              if (items.length === 0) return null;
-              return (
-                <div key={bucket} className="space-y-1.5">
-                  <div
-                    className="text-[10px] font-semibold uppercase tracking-wider px-1"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    {bucket}
-                  </div>
-                  {items.map((t) => {
-                    const isActive = t.id === activeThreadId;
-                    const isRenaming = renamingId === t.id;
-                    return (
-                      <div
-                        key={t.id}
-                        data-testid={`advisor-thread-${t.id}`}
-                        className="rounded-xl border p-2.5 transition-colors"
-                        style={{
-                          borderColor: isActive ? 'var(--brand-primary)' : 'var(--border-subtle)',
-                          backgroundColor: isActive ? 'var(--brand-subtle)' : 'var(--bg-surface)',
-                        }}
-                      >
-                        {isRenaming ? (
-                          <form
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              if (renameText.trim()) {
-                                renameThread.mutate({ id: t.id, title: renameText.trim() });
-                              }
-                            }}
-                            className="flex items-center gap-1"
-                          >
-                            <input
-                              type="text"
-                              autoFocus
-                              aria-label={`Rename thread ${t.title}`}
-                              value={renameText}
-                              onChange={(e) => setRenameText(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Escape') {
-                                  setRenamingId(null);
-                                  setRenameText('');
-                                }
-                              }}
-                              className="flex-1 min-w-0 rounded border px-2 py-1 text-xs"
-                              style={{
-                                borderColor: 'var(--border-strong)',
-                                backgroundColor: 'var(--bg-surface)',
-                              }}
-                            />
-                            <button
-                              type="submit"
-                              aria-label="Save thread title"
-                              className="p-1 rounded cursor-pointer"
-                              style={{ color: 'var(--fin-gain)' }}
-                            >
-                              <Check className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="Cancel rename"
-                              onClick={() => {
-                                setRenamingId(null);
-                                setRenameText('');
-                              }}
-                              className="p-1 rounded cursor-pointer"
-                              style={{ color: 'var(--text-muted)' }}
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </form>
-                        ) : (
-                          <div className="flex items-start justify-between gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setActiveThreadId(t.id);
-                                setChatError(null);
-                                setMobileTab('chat');
-                              }}
-                              className="flex-1 min-w-0 text-left cursor-pointer"
-                            >
-                              <div className="flex items-center gap-1.5">
-                                <MessageSquare className="h-3 w-3 shrink-0" style={{ color: 'var(--brand-primary)' }} />
-                                <span className="text-xs font-semibold truncate">{t.title}</span>
-                              </div>
-                              <div className="mt-1 flex items-center gap-2 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                                <span>{formatRelativeTime(t.updated_at)}</span>
-                                <span
-                                  className="rounded-full px-1.5 py-0.2 font-medium"
-                                  style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
-                                >
-                                  {t.message_count} msgs
-                                </span>
-                              </div>
-                            </button>
-                            <div className="flex items-center gap-0.5 shrink-0">
-                              <button
-                                type="button"
-                                data-testid={`rename-thread-${t.id}`}
-                                aria-label={`Rename ${t.title}`}
-                                onClick={() => {
-                                  setRenamingId(t.id);
-                                  setRenameText(t.title);
-                                }}
-                                className="p-1 rounded hover:bg-black/5 cursor-pointer"
-                                style={{ color: 'var(--text-muted)' }}
-                              >
-                                <Pencil className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                data-testid={`delete-thread-${t.id}`}
-                                aria-label={`Delete ${t.title}`}
-                                onClick={() => deleteThread.mutate(t.id)}
-                                className="p-1 rounded hover:bg-black/5 cursor-pointer"
-                                style={{ color: 'var(--status-error)' }}
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            })
-          )}
-        </div>
-
-        {/* Local AI Status Pill */}
-        <div
-          data-testid="advisor-llm-badge"
-          className="rounded-xl border px-3 py-2 text-[11px] flex items-center justify-between gap-2"
-          style={{
-            borderColor: 'var(--border-subtle)',
-            backgroundColor: 'var(--bg-surface-subtle)',
-          }}
-        >
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Cpu className="h-3.5 w-3.5 shrink-0" style={{ color: llmDisabled ? 'var(--text-muted)' : 'var(--fin-gain)' }} />
-            <span className="truncate font-medium">
-              {llmDisabled
-                ? 'Local AI Disabled'
-                : `${llm?.model || 'gemma4:e4b'} · Local Ollama`}
-            </span>
-          </div>
-          {llmDisabled && (
-            <button
-              type="button"
-              onClick={() => onNavigate('settings')}
-              className="font-semibold underline cursor-pointer shrink-0"
-              style={{ color: 'var(--brand-primary)' }}
-            >
-              Settings
-            </button>
-          )}
-        </div>
-      </aside>
-
-      {/* Center Agentic Conversation Canvas */}
-      <section
-        className={`${mobileTab === 'chat' ? 'flex' : 'hidden lg:flex'} ${showRail ? 'lg:col-span-6' : 'lg:col-span-9'} rounded-[14px] border flex-col overflow-hidden`}
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-subtle)',
-          boxShadow: 'var(--shadow-card)',
-        }}
-      >
-        {/* Canvas Top Bar */}
-        <div
-          className="flex items-center justify-between gap-2 px-4 py-2.5 border-b text-xs"
-          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--brand-primary)' }} />
-            <span className="font-semibold truncate">
-              {threadDetailQuery.data?.thread.title ?? 'New Conversation'}
-            </span>
-          </div>
+      {/* Sleek Minimal Header */}
+      <header className="flex items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
-            data-testid="advisor-rail-toggle"
-            onClick={() => setShowRail((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+            data-testid="advisor-history-toggle"
+            onClick={() => {
+              setHistoryOpen((prev) => !prev);
+              setTasksOpen(false);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 min-h-[36px] text-xs font-medium cursor-pointer shrink-0"
+            style={{
+              borderColor: historyOpen ? 'var(--brand-primary)' : 'var(--border-subtle)',
+              backgroundColor: historyOpen ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+              color: historyOpen ? 'var(--brand-primary)' : 'var(--text-secondary)',
+            }}
+          >
+            <History className="h-3.5 w-3.5" />
+            <span>History</span>
+          </button>
+          <span
+            className="text-xs font-medium truncate px-1.5"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {threadDetailQuery.data?.thread.title ?? 'New Conversation'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            data-testid="advisor-header-new-btn"
+            onClick={() => {
+              setActiveThreadId(null);
+              setChatError(null);
+              setEditingMsgId(null);
+              setOpenCitation(null);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 min-h-[36px] text-xs font-medium cursor-pointer"
             style={{
               borderColor: 'var(--border-subtle)',
               backgroundColor: 'var(--bg-surface)',
               color: 'var(--text-secondary)',
             }}
           >
-            {showRail ? <PanelRightClose className="h-3.5 w-3.5" /> : <PanelRightOpen className="h-3.5 w-3.5" />}
-            <span>Tasks &amp; Insights</span>
+            <Plus className="h-3.5 w-3.5" />
+            <span>New</span>
+          </button>
+          <button
+            type="button"
+            data-testid="advisor-rail-toggle"
+            onClick={() => {
+              setTasksOpen((prev) => !prev);
+              setHistoryOpen(false);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 min-h-[36px] text-xs font-medium cursor-pointer"
+            style={{
+              borderColor: tasksOpen ? 'var(--brand-primary)' : 'var(--border-subtle)',
+              backgroundColor: tasksOpen ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+              color: tasksOpen ? 'var(--brand-primary)' : 'var(--text-secondary)',
+            }}
+          >
+            <ListTodo className="h-3.5 w-3.5" />
+            <span>Tasks</span>
           </button>
         </div>
+      </header>
 
-        <div className="flex-1 p-5 overflow-y-auto space-y-4 max-h-[540px]">
-          {(!activeThreadId || (messages.length === 0 && !threadDetailQuery.isLoading)) && (
-            <div className="space-y-4">
-              <div className="space-y-1">
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--brand-primary)' }}>
-                  <Sparkles className="h-4 w-4" />
-                  <span>Private Local Financial Advisor</span>
-                </div>
-                <h3 className="text-base font-semibold">
-                  Ask anything about your {SCOPE_LABELS[scope].toLowerCase()} finances
-                </h3>
-                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  Grounded in your encrypted SQLCipher ledger, portfolio holdings, tax profile, and vault documents — zero cloud LLM calls.
-                </p>
-              </div>
-
-              {prompts.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" data-testid="advisor-starter-prompts">
-                  {prompts.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      data-testid={`starter-prompt-${p.id}`}
-                      disabled={isBusy}
-                      onClick={() => {
-                        const preset = p.context_preset as AdvisorContextPreset;
-                        setContextPreset(preset);
-                        sendMessage.mutate({ content: p.prompt, presetOverride: preset });
-                      }}
-                      className="rounded-xl border p-3 text-left transition-colors hover:border-[var(--brand-primary)] cursor-pointer disabled:opacity-60"
-                      style={{
-                        borderColor: 'var(--border-subtle)',
-                        backgroundColor: 'var(--bg-surface-subtle)',
-                      }}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                          {p.title}
-                        </span>
-                        <span
-                          className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                          style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-muted)' }}
-                        >
-                          {p.category}
-                        </span>
-                      </div>
-                      <p className="text-[11px] mt-1 line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
-                        {p.prompt}
-                      </p>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {threadDetailQuery.isLoading && activeThreadId && (
-            <div className="py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-              Loading conversation…
-            </div>
-          )}
-
-          {messages.map((m) => {
-            const traceOpen = Boolean(expandedTraces[m.id]);
-            const isLatestAssistant = m.id === lastAssistantId;
-            return (
-              <div
-                key={m.id}
-                data-testid={`advisor-msg-${m.id}`}
-                className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+      {/* Collapsible History Slide-Over Drawer (same UX on mobile & desktop) */}
+      {historyOpen && (
+        <aside
+          data-testid="advisor-history-drawer"
+          className="mt-2 rounded-2xl border p-3.5 space-y-3 shadow-md"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-strong)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold">Conversations</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="advisor-new-chat-btn"
+                onClick={() => {
+                  setActiveThreadId(null);
+                  setChatError(null);
+                  createThread.mutate({ scope, context_preset: contextPreset });
+                }}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--brand-primary)',
+                  color: '#fff',
+                }}
               >
-                {m.role === 'user' ? (
-                  <div
-                    className="max-w-[82%] rounded-2xl px-4 py-2.5 text-xs text-white whitespace-pre-wrap"
-                    style={{ backgroundColor: 'var(--brand-primary)' }}
-                  >
-                    {m.content}
-                  </div>
-                ) : (
-                  <div
-                    className="w-full max-w-[96%] rounded-2xl border p-4 space-y-3 text-xs"
-                    style={{
-                      borderColor: 'var(--border-subtle)',
-                      backgroundColor: 'var(--bg-surface-subtle)',
-                    }}
-                  >
-                    {/* 1. Collapsible Grounded Context Trace */}
-                    {m.grounding_steps.length > 0 && (
-                      <div
-                        className="rounded-xl border overflow-hidden"
-                        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-                      >
-                        <button
-                          type="button"
-                          data-testid={`grounding-trace-toggle-${m.id}`}
-                          aria-expanded={traceOpen}
-                          onClick={() =>
-                            setExpandedTraces((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
-                          }
-                          className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-medium cursor-pointer"
-                          style={{ color: 'var(--text-secondary)' }}
-                        >
-                          <span className="inline-flex items-center gap-1.5">
-                            <Layers className="h-3 w-3" style={{ color: 'var(--brand-primary)' }} />
-                            <span>
-                              Checked {m.grounding_steps.length} local source
-                              {m.grounding_steps.length === 1 ? '' : 's'}
-                              {m.model_used ? ` · ${m.model_used}` : ''}
-                            </span>
-                          </span>
-                          {traceOpen ? (
-                            <ChevronDown className="h-3.5 w-3.5" />
-                          ) : (
-                            <ChevronRight className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                        {traceOpen && (
-                          <div
-                            data-testid={`grounding-trace-body-${m.id}`}
-                            className="border-t px-3 py-2 space-y-1 text-[11px]"
-                            style={{ borderColor: 'var(--border-subtle)' }}
-                          >
-                            {m.grounding_steps.map((step, sIdx) => (
-                              <div key={sIdx} className="flex items-start gap-2">
-                                <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                  {step.label}:
-                                </span>
-                                <span style={{ color: 'var(--text-muted)' }}>{step.detail}</span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
+                <Plus className="h-3.5 w-3.5" />
+                <span>New chat</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Close history"
+                onClick={() => setHistoryOpen(false)}
+                className="p-1 rounded cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
 
-                    {/* 2. KPI Metric Strip */}
-                    {m.key_metrics.length > 0 && (
-                      <div
-                        data-testid={`advisor-kpi-strip-${m.id}`}
-                        className="flex flex-wrap gap-2"
-                      >
-                        {m.key_metrics.map((km, kIdx) => {
-                          const toneColor =
-                            km.tone === 'positive'
-                              ? 'var(--fin-gain)'
-                              : km.tone === 'warning'
-                                ? '#B45309'
-                                : 'var(--text-primary)';
-                          return (
-                            <div
-                              key={kIdx}
-                              className="rounded-xl border px-3 py-1.5"
-                              style={{
-                                borderColor: 'var(--border-subtle)',
-                                backgroundColor: 'var(--bg-surface)',
-                              }}
-                            >
-                              <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                                {km.label}
-                              </div>
-                              <div className="text-xs font-bold tabular-nums" style={{ color: toneColor }}>
-                                {km.value}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* 3. Rich Markdown Body */}
-                    <AdvisorMarkdown content={m.content} />
-
-                    {/* 4. Interactive Suggested Actions */}
-                    {m.suggested_actions.length > 0 && (
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        {m.suggested_actions.map((act) => {
-                          if (act.kind === 'create_task') {
-                            const added = Boolean(addedActionIds[act.id]);
-                            return (
-                              <button
-                                key={act.id}
-                                type="button"
-                                data-testid={`suggested-action-${act.id}`}
-                                disabled={added || addChecklistTask.isPending}
-                                onClick={() =>
-                                  addChecklistTask.mutate({
-                                    actionId: act.id,
-                                    title: act.task_title || act.label,
-                                    category: act.task_category,
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-70"
-                                style={{
-                                  borderColor: 'var(--brand-primary)',
-                                  backgroundColor: 'var(--bg-surface)',
-                                  color: added ? 'var(--fin-gain)' : 'var(--brand-primary)',
-                                }}
-                              >
-                                {added ? (
-                                  <>
-                                    <Check className="h-3 w-3" />
-                                    <span>Added ✓</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Plus className="h-3 w-3" />
-                                    <span>Add to Checklist: {act.label}</span>
-                                  </>
-                                )}
-                              </button>
-                            );
-                          }
-                          if (act.kind === 'navigate') {
-                            return (
-                              <button
-                                key={act.id}
-                                type="button"
-                                data-testid={`suggested-action-${act.id}`}
-                                onClick={() => onNavigate(resolveNavRoute(act.route))}
-                                className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
-                                style={{
-                                  borderColor: 'var(--border-subtle)',
-                                  backgroundColor: 'var(--bg-surface)',
-                                  color: 'var(--text-primary)',
-                                }}
-                              >
-                                <span>{act.label}</span>
-                                <ArrowUpRight className="h-3 w-3" />
-                              </button>
-                            );
-                          }
-                          return (
-                            <button
-                              key={act.id}
-                              type="button"
-                              data-testid={`suggested-action-${act.id}`}
-                              disabled={isBusy}
-                              onClick={() =>
-                                sendMessage.mutate({ content: act.prompt || act.label })
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
-                              style={{
-                                borderColor: 'var(--border-subtle)',
-                                backgroundColor: 'var(--bg-surface)',
-                                color: 'var(--brand-primary)',
-                              }}
-                            >
-                              <Sparkles className="h-3 w-3" />
-                              <span>{act.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* 5. Citations + Toolbar (Copy, Regenerate) + Follow-Up Chips */}
-                    <div className="pt-1 flex flex-wrap items-center justify-between gap-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {m.context_tags.map((tag) => (
-                          <span
-                            key={tag}
-                            className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                            style={{ backgroundColor: 'var(--brand-subtle)', color: 'var(--brand-primary)' }}
-                          >
-                            {tag}
-                          </span>
-                        ))}
-                        {m.citations.map((c, idx) => (
-                          <button
-                            key={`${c.document_id}-${idx}`}
-                            type="button"
-                            onClick={() => setPreviewDocId(c.document_id)}
-                            className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:underline cursor-pointer"
-                            style={{
-                              borderColor: 'var(--border-subtle)',
-                              backgroundColor: 'var(--bg-surface)',
-                              color: 'var(--brand-primary)',
-                            }}
-                          >
-                            <FileText className="h-3 w-3" />
-                            <span>
-                              {c.title} · {c.section_label}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          data-testid={`copy-msg-${m.id}`}
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(m.content);
-                            setCopiedMsgId(m.id);
-                            setTimeout(() => setCopiedMsgId(null), 1500);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-medium cursor-pointer"
-                          style={{
-                            borderColor: 'var(--border-subtle)',
-                            backgroundColor: 'var(--bg-surface)',
-                            color: 'var(--text-secondary)',
-                          }}
-                        >
-                          {copiedMsgId === m.id ? (
-                            <>
-                              <Check className="h-3 w-3" />
-                              <span>Copied ✓</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
-                        {isLatestAssistant && activeThreadId && (
-                          <button
-                            type="button"
-                            data-testid="advisor-regenerate-btn"
-                            disabled={isBusy}
-                            onClick={() => regenerateMessage.mutate(activeThreadId)}
-                            className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-medium cursor-pointer disabled:opacity-50"
-                            style={{
-                              borderColor: 'var(--border-subtle)',
-                              backgroundColor: 'var(--bg-surface)',
-                              color: 'var(--text-secondary)',
-                            }}
-                          >
-                            <RefreshCw className={`h-3 w-3 ${regenerateMessage.isPending ? 'animate-spin' : ''}`} />
-                            <span>Regenerate</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {m.follow_ups.length > 0 && isLatestAssistant && (
-                      <div className="flex flex-wrap gap-1.5 pt-1" data-testid="advisor-followups">
-                        {m.follow_ups.map((fu, fIdx) => (
-                          <button
-                            key={fIdx}
-                            type="button"
-                            data-testid={`followup-chip-${fIdx}`}
-                            disabled={isBusy}
-                            onClick={() => sendMessage.mutate({ content: fu })}
-                            className="rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer hover:border-[var(--brand-primary)] disabled:opacity-50"
-                            style={{
-                              borderColor: 'var(--border-subtle)',
-                              backgroundColor: 'var(--bg-surface)',
-                              color: 'var(--text-primary)',
-                            }}
-                          >
-                            {fu}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-
-          {isBusy && (
-            <div
-              data-testid="advisor-thinking"
-              className="inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs"
+          <div className="relative flex items-center">
+            <Search
+              className="h-3.5 w-3.5 absolute left-2.5 pointer-events-none"
+              style={{ color: 'var(--text-muted)' }}
+            />
+            <input
+              type="text"
+              aria-label="Search conversations"
+              data-testid="advisor-thread-search"
+              placeholder="Search history…"
+              value={threadSearch}
+              onChange={(e) => setThreadSearch(e.target.value)}
+              className="w-full rounded-lg border pl-8 pr-2.5 py-1.5 text-xs"
               style={{
                 borderColor: 'var(--border-subtle)',
                 backgroundColor: 'var(--bg-surface-subtle)',
-                color: 'var(--text-secondary)',
+                color: 'var(--text-primary)',
               }}
-            >
-              <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: 'var(--brand-primary)' }} />
-              <span>Inspecting encrypted ledger &amp; portfolio → Synthesizing with Gemma 4…</span>
-            </div>
-          )}
+            />
+          </div>
 
-          {chatError && (
-            <div
-              role="alert"
-              className="rounded-xl px-3 py-2 text-xs font-medium flex items-center justify-between gap-2"
-              style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
-            >
-              <span>{chatError}</span>
-              <button
-                type="button"
-                onClick={() => setChatError(null)}
-                className="underline cursor-pointer"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {showAdvisorFallbackCta && (
-            <div
-              data-testid="advisor-llm-recovery-bar"
-              className="rounded-xl border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
-              style={{
-                borderColor: 'var(--border-subtle)',
-                backgroundColor: 'var(--status-stale-bg)',
-              }}
-            >
-              <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                Local Gemma 4 inference was unavailable — deterministic summary used.
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="advisor-restart-retry-btn"
-                  disabled={isBusy}
-                  onClick={() => restartAndRetry.mutate()}
-                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold text-white cursor-pointer disabled:opacity-60"
-                  style={{ backgroundColor: 'var(--brand-primary)' }}
-                >
-                  <RefreshCw className={`h-3 w-3 ${restartAndRetry.isPending ? 'animate-spin' : ''}`} />
-                  <span>Restart Local AI &amp; Retry</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="advisor-llm-settings-btn"
-                  onClick={() => onNavigate('settings')}
-                  className="rounded-lg border px-2.5 py-1 font-medium cursor-pointer"
-                  style={{
-                    borderColor: 'var(--border-strong)',
-                    backgroundColor: 'var(--bg-surface)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  Local AI Settings
-                </button>
+          <div className="space-y-2.5 max-h-[280px] overflow-y-auto pr-0.5">
+            {filteredThreads.length === 0 ? (
+              <div className="text-xs py-4 text-center" style={{ color: 'var(--text-muted)' }}>
+                {threads.length > 0 ? 'No conversations match your search.' : 'No conversations yet.'}
               </div>
-            </div>
-          )}
+            ) : (
+              (['Today', 'Yesterday', 'Earlier'] as const).map((bucket) => {
+                const items = groupedThreads[bucket];
+                if (items.length === 0) return null;
+                return (
+                  <div key={bucket} className="space-y-1">
+                    <div
+                      className="text-[10px] font-semibold uppercase tracking-wider px-1"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {bucket}
+                    </div>
+                    {items.map((t) => {
+                      const isActive = t.id === activeThreadId;
+                      const isRenaming = renamingId === t.id;
+                      return (
+                        <div
+                          key={t.id}
+                          data-testid={`advisor-thread-${t.id}`}
+                          className="rounded-xl border p-2 transition-colors"
+                          style={{
+                            borderColor: isActive ? 'var(--brand-primary)' : 'var(--border-subtle)',
+                            backgroundColor: isActive ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+                          }}
+                        >
+                          {isRenaming ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                if (renameText.trim()) {
+                                  renameThread.mutate({ id: t.id, title: renameText.trim() });
+                                }
+                              }}
+                              className="flex items-center gap-1"
+                            >
+                              <input
+                                type="text"
+                                autoFocus
+                                aria-label={`Rename thread ${t.title}`}
+                                value={renameText}
+                                onChange={(e) => setRenameText(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    setRenamingId(null);
+                                    setRenameText('');
+                                  }
+                                }}
+                                className="flex-1 min-w-0 rounded border px-2 py-1 text-xs"
+                                style={{
+                                  borderColor: 'var(--border-strong)',
+                                  backgroundColor: 'var(--bg-surface)',
+                                }}
+                              />
+                              <button
+                                type="submit"
+                                aria-label="Save thread title"
+                                className="p-1 rounded cursor-pointer"
+                                style={{ color: 'var(--fin-gain)' }}
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Cancel rename"
+                                onClick={() => {
+                                  setRenamingId(null);
+                                  setRenameText('');
+                                }}
+                                className="p-1 rounded cursor-pointer"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </form>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveThreadId(t.id);
+                                  setChatError(null);
+                                  setHistoryOpen(false);
+                                }}
+                                className="flex-1 min-w-0 text-left cursor-pointer"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <MessageSquare
+                                    className="h-3 w-3 shrink-0"
+                                    style={{ color: 'var(--brand-primary)' }}
+                                  />
+                                  <span className="text-xs font-medium truncate">{t.title}</span>
+                                </div>
+                                <div className="text-[10px] pl-4.5" style={{ color: 'var(--text-muted)' }}>
+                                  {t.message_count} msgs · {formatRelativeTime(t.updated_at)}
+                                </div>
+                              </button>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  aria-label={`Rename ${t.title}`}
+                                  data-testid={`rename-thread-${t.id}`}
+                                  onClick={() => {
+                                    setRenamingId(t.id);
+                                    setRenameText(t.title);
+                                  }}
+                                  className="p-1 rounded cursor-pointer"
+                                  style={{ color: 'var(--text-muted)' }}
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Delete ${t.title}`}
+                                  data-testid={`delete-thread-${t.id}`}
+                                  onClick={() => deleteThread.mutate(t.id)}
+                                  className="p-1 rounded cursor-pointer"
+                                  style={{ color: 'var(--text-muted)' }}
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      )}
 
-          <div ref={messagesEndRef} />
-        </div>
-
-        {/* Sticky Bottom Composer */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleSend();
+      {/* Collapsible Tasks Slide-Over Drawer (closed by default) */}
+      {tasksOpen && (
+        <div
+          data-testid="advisor-tasks-drawer"
+          className="mt-2 rounded-2xl border p-3.5 shadow-md"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-strong)',
           }}
-          className="border-t p-3 flex items-end gap-2"
-          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
         >
-          <textarea
-            rows={2}
-            data-testid="advisor-chat-input"
-            placeholder="Ask your local Gemma 4 advisor… (Enter to send, Shift+Enter for newline)"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={handleKeyDown}
-            className="flex-1 resize-none rounded-xl border px-3 py-2 text-base sm:text-xs"
-            style={{
-              borderColor: 'var(--border-strong)',
-              backgroundColor: 'var(--bg-surface)',
-              color: 'var(--text-primary)',
-            }}
-          />
-          <Button
-            type="submit"
-            variant="primary"
-            size="sm"
-            data-testid="advisor-send-btn"
-            className="min-h-[44px] sm:min-h-0"
-            disabled={!draft.trim() || isBusy}
-          >
-            <Send className="h-3.5 w-3.5" />
-            <span>Send</span>
-          </Button>
-        </form>
-      </section>
-
-      {/* Right Rail: Tasks, Health Score & Pending Actions */}
-      {(showRail || mobileTab === 'tasks') && (
-        <div className={`${mobileTab === 'tasks' ? 'block' : 'hidden lg:block'} lg:col-span-3`}>
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-semibold">Tasks &amp; Pending Actions</span>
+            <button
+              type="button"
+              aria-label="Close tasks"
+              onClick={() => setTasksOpen(false)}
+              className="p-1 rounded cursor-pointer"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
           <AdvisorActionsRail
             scope={scope}
             onAskPrompt={(prompt) => {
-              setMobileTab('chat');
-              sendMessage.mutate({ content: prompt });
+              setTasksOpen(false);
+              void sendMessage({ content: prompt });
             }}
           />
         </div>
       )}
 
-      <DocumentPreviewModal
-        documentId={previewDocId}
-        onClose={() => setPreviewDocId(null)}
-      />
+      {/* Open Single-Column Reading Canvas */}
+      <div className="flex-1 overflow-y-auto py-5 space-y-6">
+        {messages.length === 0 && !streaming ? (
+          <div className="py-10 sm:py-16 flex flex-col items-center text-center space-y-5">
+            <div className="space-y-1.5">
+              <h2 className="text-xl sm:text-2xl font-semibold tracking-tight">
+                Ask about your money
+              </h2>
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                Grounded locally in your ledger &amp; vault
+              </p>
+            </div>
+
+            {prompts.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-[600px]">
+                {prompts.slice(0, 4).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    data-testid={`advisor-starter-${p.id}`}
+                    onClick={() => {
+                      const preset = p.context_preset as AdvisorContextPreset;
+                      if (CONTEXT_PRESETS.some((cp) => cp.value === preset)) {
+                        setContextPreset(preset);
+                      }
+                      void sendMessage({ content: p.prompt, presetOverride: preset });
+                    }}
+                    className="rounded-xl border px-3.5 py-2.5 text-left text-xs font-medium transition-colors cursor-pointer hover:opacity-90"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    {p.title}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          messages.map((m) => {
+            const isUser = m.role === 'user';
+            const isLastAssistant = m.id === lastAssistantId;
+            const citations = m.citations ?? [];
+            const activeCitation =
+              openCitation && openCitation.msgId === m.id
+                ? citations.find((c, idx) => (c.index ?? idx + 1) === openCitation.index) ?? null
+                : null;
+
+            if (isUser) {
+              return (
+                <div key={m.id} className="group flex justify-end items-start gap-1.5">
+                  <button
+                    type="button"
+                    aria-label="Edit message"
+                    data-testid={`edit-msg-${m.id}`}
+                    onClick={() => {
+                      setEditingMsgId(m.id);
+                      setDraft(m.content);
+                      textareaRef.current?.focus();
+                    }}
+                    className="opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity p-1.5 rounded-lg cursor-pointer mt-1"
+                    style={{ color: 'var(--text-muted)' }}
+                    title="Edit & continue from here"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <div
+                    data-testid={`advisor-msg-${m.id}`}
+                    className="max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap"
+                    style={{
+                      backgroundColor: 'var(--bg-surface-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    {m.content}
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <article
+                key={m.id}
+                data-testid={`advisor-msg-${m.id}`}
+                className="space-y-2.5"
+              >
+                <AdvisorMarkdown
+                  content={m.content}
+                  citations={citations}
+                  onCiteClick={(idx) =>
+                    setOpenCitation((prev) =>
+                      prev && prev.msgId === m.id && prev.index === idx
+                        ? null
+                        : { msgId: m.id, index: idx },
+                    )
+                  }
+                />
+
+                {citations.length > 0 && (
+                  <AdvisorSourceStrip
+                    citations={citations}
+                    activeIdx={openCitation?.msgId === m.id ? openCitation.index : null}
+                    onSelect={(idx) =>
+                      setOpenCitation((prev) =>
+                        prev && prev.msgId === m.id && prev.index === idx
+                          ? null
+                          : { msgId: m.id, index: idx },
+                      )
+                    }
+                  />
+                )}
+
+                {activeCitation && (
+                  <CitationPopover
+                    citation={activeCitation}
+                    onClose={() => setOpenCitation(null)}
+                    onOpenDocument={(docId) => setPreviewDocId(docId)}
+                    onNavigate={onNavigate}
+                  />
+                )}
+
+                {/* 1 Hairline Action Row */}
+                <div
+                  className="flex flex-wrap items-center gap-2 pt-1 text-[11px]"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <button
+                    type="button"
+                    data-testid={`copy-msg-${m.id}`}
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(m.content);
+                      setCopiedMsgId(m.id);
+                      setTimeout(() => setCopiedMsgId(null), 1500);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 cursor-pointer hover:underline"
+                  >
+                    {copiedMsgId === m.id ? (
+                      <Check className="h-3 w-3" style={{ color: 'var(--fin-gain)' }} />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{copiedMsgId === m.id ? 'Copied' : 'Copy'}</span>
+                  </button>
+
+                  {isLastAssistant && activeThreadId && (
+                    <button
+                      type="button"
+                      data-testid="advisor-regenerate-btn"
+                      disabled={isBusy}
+                      onClick={() => regenerateMessage.mutate(activeThreadId)}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 cursor-pointer hover:underline disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${regenerateMessage.isPending ? 'animate-spin' : ''}`}
+                      />
+                      <span>Regenerate</span>
+                    </button>
+                  )}
+
+                  {m.suggested_actions.slice(0, 2).map((act) => {
+                    const isAdded = Boolean(addedActionIds[act.id]);
+                    return (
+                      <button
+                        key={act.id}
+                        type="button"
+                        data-testid={`suggested-action-${act.id}`}
+                        disabled={act.kind === 'create_task' && isAdded}
+                        onClick={() => {
+                          if (act.kind === 'navigate' && act.route) {
+                            onNavigate(resolveNavRoute(act.route));
+                          } else if (act.kind === 'create_task') {
+                            addChecklistTask.mutate({
+                              actionId: act.id,
+                              title: act.task_title || act.label,
+                              category: act.task_category,
+                            });
+                          } else if (act.kind === 'prompt' && act.prompt) {
+                            void sendMessage({ content: act.prompt });
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium cursor-pointer"
+                        style={{
+                          borderColor: 'var(--border-subtle)',
+                          color: isAdded ? 'var(--fin-gain)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        <span>
+                          {act.kind === 'create_task' && isAdded ? 'Added' : act.label}
+                        </span>
+                        {act.kind === 'navigate' && <ArrowUpRight className="h-3 w-3" />}
+                      </button>
+                    );
+                  })}
+
+                  {m.model_used && (
+                    <span className="ml-auto text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      {m.model_used}
+                    </span>
+                  )}
+                </div>
+
+                {/* Contextual Follow-Up Chips */}
+                {isLastAssistant && !streaming && m.follow_ups.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {m.follow_ups.slice(0, 3).map((fu, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        data-testid={`advisor-followup-${idx}`}
+                        disabled={isBusy}
+                        onClick={() => void sendMessage({ content: fu })}
+                        className="rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors hover:opacity-90"
+                        style={{
+                          borderColor: 'var(--border-subtle)',
+                          backgroundColor: 'var(--bg-surface)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        {fu}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </article>
+            );
+          })
+        )}
+
+        {/* Live Streaming Assistant Response */}
+        {streaming && (
+          <article data-testid="advisor-streaming-msg" className="space-y-2">
+            {!streaming.content && (
+              <div className="text-xs animate-pulse" style={{ color: 'var(--text-muted)' }}>
+                {streaming.phase}
+              </div>
+            )}
+            {streaming.content && (
+              <AdvisorMarkdown
+                content={streaming.content}
+                citations={streaming.citations}
+                isStreaming
+              />
+            )}
+          </article>
+        )}
+
+        {/* Compact Fallback / Error Banner */}
+        {showAdvisorFallbackCta && (
+          <div
+            data-testid="advisor-fallback-cta"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              backgroundColor: 'var(--bg-surface-subtle)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <span>
+              {chatError
+                ? chatError
+                : 'Local AI offline — showing deterministic ledger summary.'}
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {!llmDisabled && (
+                <button
+                  type="button"
+                  data-testid="advisor-restart-retry-btn"
+                  disabled={restartAndRetry.isPending || regenerateMessage.isPending}
+                  onClick={() => restartAndRetry.mutate()}
+                  className="rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                  style={{
+                    borderColor: 'var(--brand-primary)',
+                    backgroundColor: 'var(--brand-subtle)',
+                    color: 'var(--brand-primary)',
+                  }}
+                >
+                  {restartAndRetry.isPending ? 'Restarting…' : 'Restart Local AI & Retry'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate('settings')}
+                className="font-medium underline cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                Settings
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div ref={messagesEndRef} />
+      </div>
+
+      {/* Elevated Minimal Rounded-2xl Composer Bar */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleSend();
+        }}
+        className="sticky bottom-0 pt-2 pb-1"
+        style={{ backgroundColor: 'var(--bg-base)' }}
+      >
+        {editingMsgId && (
+          <div
+            className="mb-1.5 flex items-center justify-between px-3 py-1 rounded-lg text-[11px]"
+            style={{
+              backgroundColor: 'var(--brand-subtle)',
+              color: 'var(--brand-primary)',
+            }}
+          >
+            <span>Editing message — sending will continue thread from here</span>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingMsgId(null);
+                setDraft('');
+              }}
+              className="underline cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        <div
+          className="rounded-2xl border px-3.5 pt-2.5 pb-2 shadow-sm space-y-2"
+          style={{
+            borderColor: 'var(--border-strong)',
+            backgroundColor: 'var(--bg-surface)',
+          }}
+        >
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            data-testid="advisor-chat-input"
+            placeholder="Ask anything about your finances…"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={handleKeyDown}
+            className="w-full resize-none bg-transparent text-base sm:text-sm outline-none leading-relaxed"
+            style={{ color: 'var(--text-primary)' }}
+          />
+
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <label className="sr-only" htmlFor="advisor-focus-select">
+                Focus
+              </label>
+              <select
+                id="advisor-focus-select"
+                data-testid="advisor-focus-select"
+                value={contextPreset}
+                onChange={(e) => setContextPreset(e.target.value as AdvisorContextPreset)}
+                className="rounded-lg border px-2 py-1 text-[11px] font-medium bg-transparent cursor-pointer"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {CONTEXT_PRESETS.map((cp) => (
+                  <option key={cp.value} value={cp.value}>
+                    Focus: {cp.label}
+                  </option>
+                ))}
+              </select>
+
+              <span
+                data-testid="advisor-model-status"
+                className="inline-flex items-center gap-1.5 text-[11px] truncate"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <span
+                  className="h-1.5 w-1.5 rounded-full shrink-0"
+                  style={{
+                    backgroundColor: llmDisabled
+                      ? 'var(--status-stale)'
+                      : 'var(--fin-gain)',
+                  }}
+                />
+                <span className="truncate">
+                  {llmDisabled ? 'Offline' : llm?.model ?? 'gemma4:e4b'}
+                </span>
+              </span>
+            </div>
+
+            {streaming ? (
+              <button
+                type="button"
+                data-testid="advisor-stop-btn"
+                aria-label="Stop generating"
+                onClick={handleStopStreaming}
+                className="inline-flex items-center justify-center rounded-full min-h-[38px] min-w-[38px] cursor-pointer transition-opacity"
+                style={{
+                  backgroundColor: 'var(--text-primary)',
+                  color: 'var(--bg-surface)',
+                }}
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                data-testid="advisor-send-btn"
+                aria-label="Send message"
+                disabled={!draft.trim() || isBusy}
+                className="inline-flex items-center justify-center rounded-full min-h-[38px] min-w-[38px] cursor-pointer transition-opacity disabled:opacity-40"
+                style={{
+                  backgroundColor: 'var(--brand-primary)',
+                  color: '#fff',
+                }}
+              >
+                <ArrowUp className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      </form>
+
+      {previewDocId && (
+        <DocumentPreviewModal
+          documentId={previewDocId}
+          onClose={() => setPreviewDocId(null)}
+        />
+      )}
     </div>
   );
 }
