@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Eye, EyeOff, Fingerprint, Loader2, Lock, ShieldCheck } from 'lucide-react';
 import { apiRequest, ApiError, clearInMemoryCsrfToken } from '../../lib/api-client';
 import {
@@ -43,6 +43,7 @@ export function VaultGate({ vaultInitialized, onUnlocked, onStartDemo }: VaultGa
   const [selectedUserId, setSelectedUserId] = useState<string>('');
   const [biometricsSupported, setBiometricsSupported] = useState(false);
   const [bioSubmitting, setBioSubmitting] = useState(false);
+  const autoAttemptedUserRef = useRef<string | null>(null);
 
   const setPrivacyMode = useUiStore((s) => s.setPrivacyMode);
   const strength = scorePassphrase(passphrase);
@@ -137,7 +138,7 @@ export function VaultGate({ vaultInitialized, onUnlocked, onStartDemo }: VaultGa
   const canBiometricUnlock =
     vaultInitialized && Boolean(selectedUser?.has_passkeys) && biometricsSupported;
 
-  const handleBiometricUnlock = async () => {
+  const handleBiometricUnlock = async (isAuto = false) => {
     if (!selectedUserId || bioSubmitting) return;
     setError(null);
     setBioSubmitting(true);
@@ -169,6 +170,14 @@ export function VaultGate({ vaultInitialized, onUnlocked, onStartDemo }: VaultGa
       clearInMemoryCsrfToken();
       onUnlocked(res);
     } catch (err) {
+      const isGestureOrCancel =
+        err instanceof DOMException ||
+        (err instanceof Error &&
+          (['NotAllowedError', 'AbortError', 'SecurityError'].includes(err.name) ||
+            /cancelled|canceled|notallowed/i.test(err.message)));
+      if (isAuto && isGestureOrCancel) {
+        return;
+      }
       if (err instanceof ApiError) {
         setError(err.message);
       } else if (err instanceof Error) {
@@ -180,6 +189,18 @@ export function VaultGate({ vaultInitialized, onUnlocked, onStartDemo }: VaultGa
       setBioSubmitting(false);
     }
   };
+
+  useEffect(() => {
+    if (
+      canBiometricUnlock &&
+      selectedUserId &&
+      autoAttemptedUserRef.current !== selectedUserId
+    ) {
+      autoAttemptedUserRef.current = selectedUserId;
+      void handleBiometricUnlock(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canBiometricUnlock, selectedUserId]);
 
   return (
     <div

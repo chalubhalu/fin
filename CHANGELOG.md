@@ -2,6 +2,14 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.9.2] - 2026-12-21
+
+### Improved
+- **Auto-Launch Biometrics on Unlock (`frontend/src/features/vault/VaultGate.tsx`):**
+  - Automatically opens the OS Face ID / Touch ID / Biometrics prompt once per selected member when biometrics are enrolled and supported, with zero button tap required.
+  - Silently falls back to the unlock button + passphrase form (without a red error alert) if the browser blocks auto-prompting without a user gesture or the user cancels (`NotAllowedError`, `AbortError`, `SecurityError`, or `DOMException`).
+  - Added auto-unlock and silent-fallback retry tests in `frontend/src/features/vault/__tests__/Biometrics.test.tsx`.
+
 ## [3.9.1] - 2026-12-21
 
 ### Fixed

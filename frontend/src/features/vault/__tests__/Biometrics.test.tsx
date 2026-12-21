@@ -10,12 +10,78 @@ describe('v3.9.2 Mobile Biometrics (WebAuthn / Passkeys)', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows biometric unlock on VaultGate only when selected user has_passkeys and completes login flow', async () => {
+  it('auto-triggers biometric unlock on VaultGate without button tap when user has_passkeys', async () => {
     vi.spyOn(webauthnLib, 'isBiometricsSupported').mockResolvedValue(true);
-    vi.spyOn(webauthnLib, 'authenticateBiometricPasskey').mockResolvedValue({
+    const authSpy = vi.spyOn(webauthnLib, 'authenticateBiometricPasskey').mockResolvedValue({
       credential: { id: 'cred-1', rawId: 'cred-1', type: 'public-key', response: {} },
       prfOutput: 'cHJmLW91dHB1dA',
     });
+
+    const onUnlocked = vi.fn();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'test-csrf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/vault/users')) {
+        return new Response(
+          JSON.stringify({
+            users: [{ id: 'u-alex', display_name: 'Alex', role: 'primary', has_passkeys: true }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/auth/webauthn/login/options')) {
+        return new Response(
+          JSON.stringify({
+            challenge_id: 'ch-auto-1',
+            options: { challenge: 'YWJj' },
+            prf_salts: { 'cred-1': 'c2FsdA' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/auth/webauthn/login/verify')) {
+        return new Response(
+          JSON.stringify({
+            user: {
+              id: 'u-alex',
+              household_id: 'hh-1',
+              email: 'alex@synthetic.example',
+              display_name: 'Alex',
+              role: 'primary',
+            },
+            household: { id: 'hh-1', name: 'Synthetic Household' },
+            idle_timeout_seconds: 900,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    render(<VaultGate vaultInitialized={true} onUnlocked={onUnlocked} />);
+
+    await waitFor(() => {
+      expect(authSpy).toHaveBeenCalledTimes(1);
+      expect(onUnlocked).toHaveBeenCalledTimes(1);
+      expect(onUnlocked.mock.calls[0]?.[0]?.user?.id).toBe('u-alex');
+    });
+    fetchSpy.mockRestore();
+  });
+
+  it('silently falls back on auto-prompt NotAllowedError and allows manual retry + user switching', async () => {
+    vi.spyOn(webauthnLib, 'isBiometricsSupported').mockResolvedValue(true);
+    const authSpy = vi
+      .spyOn(webauthnLib, 'authenticateBiometricPasskey')
+      .mockRejectedValueOnce(new DOMException('Gesture required', 'NotAllowedError'))
+      .mockResolvedValueOnce({
+        credential: { id: 'cred-1', rawId: 'cred-1', type: 'public-key', response: {} },
+        prfOutput: 'cHJmLW91dHB1dA',
+      });
 
     const onUnlocked = vi.fn();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -68,15 +134,20 @@ describe('v3.9.2 Mobile Biometrics (WebAuthn / Passkeys)', () => {
 
     render(<VaultGate vaultInitialized={true} onUnlocked={onUnlocked} />);
 
-    // Alex has passkeys -> button shown
-    const bioBtn = await screen.findByTestId('vault-biometric-unlock-btn');
-    expect(bioBtn).toHaveTextContent('Unlock with Face ID / Biometrics');
+    // Auto-prompt attempted once and silently fell back (no red error alert)
+    await waitFor(() => {
+      expect(authSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('vault-biometric-unlock-btn')).toHaveTextContent(
+      'Unlock with Face ID / Biometrics',
+    );
 
     // Switching to Jordan (has_passkeys: false) hides biometric button
     fireEvent.click(screen.getByTestId('vault-user-jordan'));
     expect(screen.queryByTestId('vault-biometric-unlock-btn')).toBeNull();
 
-    // Switching back to Alex shows it and clicking unlocks vault
+    // Switching back to Alex shows button; manual click retries & unlocks
     fireEvent.click(screen.getByTestId('vault-user-alex'));
     fireEvent.click(await screen.findByTestId('vault-biometric-unlock-btn'));
 
