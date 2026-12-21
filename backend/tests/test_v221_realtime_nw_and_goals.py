@@ -143,6 +143,14 @@ def test_realtime_net_worth_live_holdings_constant_untracked_and_crash_guardrail
         assert rt2["net_worth_minor"] == 2_600_000 + 5_000_000 + 4_000_000
         assert rt2["day_change_minor"] == 100_000
 
+        # Forecast starting_net_worth_minor must match realtime net_worth_minor to the exact cent
+        fc = c.get("/api/v1/projections/forecast?scope=household").json()
+        assert fc["starting_net_worth_minor"] == rt2["net_worth_minor"]
+        assump = c.get("/api/v1/projections/assumptions?scope=household").json()
+        bal_by_id = {a["account_id"]: a["current_balance_minor"] for a in assump["account_assumptions"]}
+        assert bal_by_id[brok_id] == 2_600_000
+        assert bal_by_id[chk_id] == 4_000_000
+
 
 def test_annual_goals_my529_ytd_and_age_aware_per_partner_mega_backdoor(tmp_path: Path) -> None:
     """get_annual_goals aggregates my529 bank transfers and computes age-aware per-partner Mega Backdoor without pooling an empty spouse's $72k."""

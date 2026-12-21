@@ -2,6 +2,14 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.9.1] - 2026-12-21
+
+### Fixed
+- **Forecast Starting Net Worth Alignment (`backend/app/services/projection_service.py`):**
+  - Aligned `simulate_forecast()` (`starting_net_worth_minor`) and `get_assumptions_payload()` per-account balances with Overview's live repriced `compute_realtime_net_worth()` (incorporating live market-quote holdings repricing and 0-balance crash guardrails, zero variance).
+  - Updated `_projection_state_stamp()` to include holdings/quotes so `_FORECAST_CACHE` invalidates automatically on quote refreshes.
+  - Added regression assertions in `backend/tests/test_v221_realtime_nw_and_goals.py`.
+
 ## [3.9.0] - 2026-12-21
 
 ### Added

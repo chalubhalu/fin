@@ -25,6 +25,7 @@ from app.db.models import (
     new_uuid,
 )
 from app.db.repository import ScopeType, ViewerContext, get_account_split_bps, scoped_accounts_stmt
+from app.services.analytics.net_worth_guards import compute_realtime_net_worth
 from app.services.cashflow_service import get_cashflow_model
 from app.services.portfolio_math import attribute_minor
 
@@ -159,6 +160,8 @@ def get_or_create_projection_settings(db: Session, household_id: str) -> Project
 def get_assumptions_payload(db: Session, ctx: ViewerContext, scope: ScopeType = "household") -> dict[str, Any]:
     ps = get_or_create_projection_settings(db, ctx.household_id)
     accounts = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
+    rt = compute_realtime_net_worth(db, ctx, scope)
+    rt_value_by_acc = {row["account_id"]: int(row["value_minor"]) for row in rt.get("accounts", [])}
     saved = {
         row.account_id: row
         for row in db.scalars(
@@ -169,11 +172,14 @@ def get_assumptions_payload(db: Session, ctx: ViewerContext, scope: ScopeType = 
     acct_assumptions = []
     for a in accounts:
         row = saved.get(a.id)
+        split_bps = get_account_split_bps(db, a, ctx.user_id, scope)
+        bal_minor = rt_value_by_acc.get(a.id, attribute_minor(a.current_balance_minor or 0, split_bps))
         acct_assumptions.append(
             {
                 "account_id": a.id,
                 "account_name": a.name,
                 "account_class": a.account_class,
+                "current_balance_minor": bal_minor,
                 "expected_annual_return_bps": (
                     row.expected_annual_return_bps if row else DEFAULT_RETURN_BPS_BY_CLASS.get(a.account_class, 500)
                 ),
@@ -345,7 +351,7 @@ def simulate_forecast(
         override_unified_return_bps,
         override_monthly_savings_minor,
     )
-    stamp = _projection_state_stamp(db, ctx.household_id)
+    stamp = _projection_state_stamp(db, ctx.household_id, include_holdings=True)
     cache_key = (*key_prefix, *stamp)
     now_ts = time.monotonic()
     cached = _FORECAST_CACHE.get(cache_key)
@@ -397,12 +403,14 @@ def simulate_forecast(
     account_states: list[dict[str, Any]] = []
     starting_nw = 0
     per_account_contrib_sum = 0
+    rt = compute_realtime_net_worth(db, ctx, scope)
+    rt_value_by_acc = {row["account_id"]: int(row["value_minor"]) for row in rt.get("accounts", [])}
 
     for a in accounts:
         if (a.currency or "USD").upper() != "USD":
             continue
         split_bps = get_account_split_bps(db, a, ctx.user_id, scope)
-        bal_minor = attribute_minor(a.current_balance_minor or 0, split_bps)
+        bal_minor = rt_value_by_acc.get(a.id, attribute_minor(a.current_balance_minor or 0, split_bps))
         signed_bal = -abs(bal_minor) if a.is_liability else bal_minor
         starting_nw += signed_bal
 
@@ -617,7 +625,7 @@ def simulate_forecast(
         "milestones_summary": milestones_summary,
         "points": points,
     }
-    post_stamp = _projection_state_stamp(db, ctx.household_id)
+    post_stamp = _projection_state_stamp(db, ctx.household_id, include_holdings=True)
     _cache_put(_FORECAST_CACHE, (*key_prefix, *post_stamp), result)
     return result
 
