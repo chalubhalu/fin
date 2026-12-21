@@ -32,12 +32,46 @@ export const VaultUserPickerItemSchema = z.object({
   display_name: z.string(),
   role: z.string(),
   avatar_color: z.string().nullable().optional(),
+  has_passkeys: z.boolean().default(false),
 });
 export type VaultUserPickerItem = z.infer<typeof VaultUserPickerItemSchema>;
 
 export const VaultUsersResponseSchema = z.object({
   users: z.array(VaultUserPickerItemSchema),
 });
+
+export const WebAuthnCredentialSchema = z.object({
+  id: z.string(),
+  device_name: z.string(),
+  rp_id: z.string(),
+  mode: z.enum(['prf', 'device_cookie']),
+  created_at: z.string(),
+  last_used_at: z.string().nullable().optional(),
+});
+export type WebAuthnCredential = z.infer<typeof WebAuthnCredentialSchema>;
+
+export const WebAuthnCredentialsResponseSchema = z.object({
+  credentials: z.array(WebAuthnCredentialSchema),
+});
+export type WebAuthnCredentialsResponse = z.infer<typeof WebAuthnCredentialsResponseSchema>;
+
+export const WebAuthnRegisterOptionsResponseSchema = z.object({
+  challenge_id: z.string(),
+  options: z.record(z.string(), z.unknown()),
+  prf_salt: z.string(),
+});
+export type WebAuthnRegisterOptionsResponse = z.infer<typeof WebAuthnRegisterOptionsResponseSchema>;
+
+export const WebAuthnRegisterVerifyResponseSchema = z.object({
+  credential: WebAuthnCredentialSchema,
+});
+
+export const WebAuthnLoginOptionsResponseSchema = z.object({
+  challenge_id: z.string(),
+  options: z.record(z.string(), z.unknown()),
+  prf_salts: z.record(z.string(), z.string()),
+});
+export type WebAuthnLoginOptionsResponse = z.infer<typeof WebAuthnLoginOptionsResponseSchema>;
 
 export const HouseholdMemberDTOSchema = z.object({
   id: z.string(),

@@ -376,3 +376,91 @@ def test_local_llm_gemma3_default_ssrf_and_providers(tmp_path: Path, monkeypatch
         ps = c.get("/api/v1/system/llm/pull-status")
         assert ps.status_code == 200
         assert ps.json()["status"] == "completed"
+
+
+def test_llm_inference_probe_failure_and_ollama_restart(tmp_path: Path, monkeypatch) -> None:
+    """Verify /system/llm/test catches 500 inference error and /system/llm/restart enforces local-only."""
+    import shutil
+    import subprocess
+
+    app = create_app(Settings(data_dir=tmp_path / "vault_llm_probe", deployment_mode="local"))
+    with TestClient(app, base_url="http://127.0.0.1:8420") as c:
+        csrf = init_and_get_csrf(c)
+
+        class _BrokenPipeOllamaClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def get(self, url, **kwargs):
+                return httpx.Response(200, json={"models": [{"name": "gemma4:e4b"}]})
+
+            def post(self, url, **kwargs):
+                assert url.endswith("/api/chat")
+                return httpx.Response(
+                    500,
+                    json={"error": "mlx runner exited unexpectedly: signal: broken pipe"},
+                )
+
+        monkeypatch.setattr(httpx, "Client", _BrokenPipeOllamaClient)
+        t_res = c.post(
+            "/api/v1/system/llm/test",
+            headers={"X-CSRF-Token": csrf},
+            json={"provider": "ollama", "base_url": "http://127.0.0.1:11434", "model": "gemma4:e4b"},
+        )
+        assert t_res.status_code == 200, t_res.text
+        td = t_res.json()
+        assert td["reachable"] is True
+        assert td["model_available"] is True
+        assert td["inference_ok"] is False
+        assert "broken pipe" in td["error"]
+        assert td["resolution_action"] == "restart_ollama"
+        assert td["resolution_label"] == "Restart Local AI"
+
+        # Now mock healthy post-restart Ollama + subprocess
+        class _HealthyOllamaClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def get(self, url, **kwargs):
+                return httpx.Response(200, json={"models": [{"name": "gemma4:e4b"}]})
+
+            def post(self, url, **kwargs):
+                return httpx.Response(200, json={"message": {"role": "assistant", "content": "pong"}})
+
+        monkeypatch.setattr(httpx, "Client", _HealthyOllamaClient)
+        monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/local/bin/ollama" if cmd == "ollama" else None)
+        monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+        monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: None)
+
+        r_ok = c.post("/api/v1/system/llm/restart", headers={"X-CSRF-Token": csrf})
+        assert r_ok.status_code == 200, r_ok.text
+        rd = r_ok.json()
+        assert rd["restarted"] is True
+        assert rd["status"]["inference_ok"] is True
+        assert rd["status"]["resolution_action"] is None
+
+    # Remote deployment mode must reject /system/llm/restart with 403
+    app_remote = create_app(
+        Settings(
+            data_dir=tmp_path / "vault_llm_remote",
+            deployment_mode="remote",
+            remote_proxy="tailscale_serve",
+            public_origin="https://fin.example.ts.net",
+        )
+    )
+    with TestClient(app_remote, base_url="https://fin.example.ts.net") as c_rem:
+        csrf_rem = init_and_get_csrf(c_rem)
+        r_forbid = c_rem.post("/api/v1/system/llm/restart", headers={"X-CSRF-Token": csrf_rem})
+        assert r_forbid.status_code == 403

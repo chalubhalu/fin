@@ -1,9 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff, Fingerprint, Loader2, Lock, ShieldCheck } from 'lucide-react';
 import { apiRequest, ApiError, clearInMemoryCsrfToken } from '../../lib/api-client';
+import {
+  authenticateBiometricPasskey,
+  isBiometricsSupported,
+} from '../../lib/webauthn';
 import {
   AuthMeResponseSchema,
   VaultUsersResponseSchema,
+  WebAuthnLoginOptionsResponseSchema,
   type AuthMeResponse,
   type VaultUserPickerItem,
 } from '../../types/api';
@@ -36,9 +41,21 @@ export function VaultGate({ vaultInitialized, onUnlocked, onStartDemo }: VaultGa
 
   const [vaultUsers, setVaultUsers] = useState<VaultUserPickerItem[]>([]);
   const [selectedUserId, setSelectedUserId] = useState<string>('');
+  const [biometricsSupported, setBiometricsSupported] = useState(false);
+  const [bioSubmitting, setBioSubmitting] = useState(false);
 
   const setPrivacyMode = useUiStore((s) => s.setPrivacyMode);
   const strength = scorePassphrase(passphrase);
+
+  useEffect(() => {
+    let active = true;
+    void isBiometricsSupported().then((ok) => {
+      if (active) setBiometricsSupported(ok);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!vaultInitialized) return;
@@ -116,6 +133,54 @@ export function VaultGate({ vaultInitialized, onUnlocked, onStartDemo }: VaultGa
     }
   };
 
+  const selectedUser = vaultUsers.find((u) => u.id === selectedUserId) ?? null;
+  const canBiometricUnlock =
+    vaultInitialized && Boolean(selectedUser?.has_passkeys) && biometricsSupported;
+
+  const handleBiometricUnlock = async () => {
+    if (!selectedUserId || bioSubmitting) return;
+    setError(null);
+    setBioSubmitting(true);
+    try {
+      const optsRes = await apiRequest('/api/v1/auth/webauthn/login/options', {
+        method: 'POST',
+        body: { user_id: selectedUserId },
+        schema: WebAuthnLoginOptionsResponseSchema,
+        skipAuthRedirect: true,
+      });
+      const { credential, prfOutput } = await authenticateBiometricPasskey(
+        optsRes.options,
+        optsRes.prf_salts,
+      );
+      const res = await apiRequest<AuthMeResponse>('/api/v1/auth/webauthn/login/verify', {
+        method: 'POST',
+        body: {
+          challenge_id: optsRes.challenge_id,
+          user_id: selectedUserId,
+          credential,
+          prf_output: prfOutput,
+        },
+        schema: AuthMeResponseSchema,
+        skipAuthRedirect: true,
+      });
+      if (unlockInPrivacy) {
+        setPrivacyMode(true);
+      }
+      clearInMemoryCsrfToken();
+      onUnlocked(res);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+      } else if (err instanceof Error) {
+        setError(err.message);
+      } else {
+        setError('Biometric unlock failed. You can always use your passphrase below.');
+      }
+    } finally {
+      setBioSubmitting(false);
+    }
+  };
+
   return (
     <div
       data-testid="vault-gate"
@@ -152,6 +217,33 @@ export function VaultGate({ vaultInitialized, onUnlocked, onStartDemo }: VaultGa
             style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
           >
             {error}
+          </div>
+        )}
+
+        {canBiometricUnlock && (
+          <div className="space-y-3">
+            <button
+              type="button"
+              data-testid="vault-biometric-unlock-btn"
+              disabled={bioSubmitting || submitting}
+              onClick={() => void handleBiometricUnlock()}
+              className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-[10px] px-4 py-2.5 text-sm font-semibold text-white cursor-pointer disabled:opacity-60"
+              style={{ backgroundColor: 'var(--brand-primary)' }}
+            >
+              {bioSubmitting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Fingerprint className="h-4 w-4" />
+              )}
+              <span>
+                {bioSubmitting ? 'Verifying Biometrics…' : 'Unlock with Face ID / Biometrics'}
+              </span>
+            </button>
+            <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              <span className="flex-1 h-px" style={{ backgroundColor: 'var(--border-subtle)' }} />
+              <span>or use passphrase</span>
+              <span className="flex-1 h-px" style={{ backgroundColor: 'var(--border-subtle)' }} />
+            </div>
           </div>
         )}
 

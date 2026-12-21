@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import secrets
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, select
@@ -16,6 +18,15 @@ from app.errors import ApiError
 from app.security.auth import SESSION_COOKIE_NAME, get_db, get_viewer_context
 from app.security.crypto import KeyEnvelope, sha256_hex
 from app.services.vault_service import init_vault, is_vault_initialized, lock_vault, unlock_vault
+from app.services.webauthn_service import (
+    BIO_WRAP_COOKIE_NAME,
+    create_login_options,
+    create_registration_options,
+    list_user_passkeys,
+    revoke_user_passkey,
+    verify_and_register_passkey,
+    verify_and_unlock_with_passkey,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["auth"])
 
@@ -214,3 +225,155 @@ def get_auth_me(
     if user is None or household is None:
         raise ApiError("UNAUTHORIZED", "Session user not found.", status_code=401)
     return {"user": _user_dto(user), "household": _household_dto(household)}
+
+
+class WebAuthnRegisterOptionsRequest(BaseModel):
+    device_name: str | None = Field(default=None, max_length=120)
+
+
+class WebAuthnRegisterVerifyRequest(BaseModel):
+    challenge_id: str = Field(min_length=1, max_length=128)
+    device_name: str | None = Field(default=None, max_length=120)
+    credential: dict[str, Any]
+    prf_output: str | None = Field(default=None, max_length=256)
+
+
+class WebAuthnLoginOptionsRequest(BaseModel):
+    user_id: str = Field(min_length=1, max_length=64)
+
+
+class WebAuthnLoginVerifyRequest(BaseModel):
+    challenge_id: str = Field(min_length=1, max_length=128)
+    user_id: str = Field(min_length=1, max_length=64)
+    credential: dict[str, Any]
+    prf_output: str | None = Field(default=None, max_length=256)
+
+
+def _set_bio_wrap_cookie(response: Response, value: str, settings: Settings, request: Request | None = None) -> None:
+    trusted_proto = getattr(request.state, "trusted_proto", "http") if request is not None else "http"
+    response.set_cookie(
+        key=BIO_WRAP_COOKIE_NAME,
+        value=value,
+        httponly=True,
+        samesite="strict",
+        secure=(settings.deployment_mode != "local" or trusted_proto == "https"),
+        path="/",
+        max_age=365 * 86400,
+    )
+
+
+@router.get("/auth/webauthn/credentials")
+def get_webauthn_credentials(
+    ctx: ViewerContext = Depends(get_viewer_context),
+    settings: Settings = Depends(get_app_settings),
+) -> dict:
+    return {"credentials": list_user_passkeys(settings, ctx.user_id)}
+
+
+@router.post("/auth/webauthn/register/options")
+def post_webauthn_register_options(
+    payload: WebAuthnRegisterOptionsRequest,
+    request: Request,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> dict:
+    _ = payload.device_name
+    return create_registration_options(request=request, settings=settings, db=db, ctx=ctx)
+
+
+@router.post("/auth/webauthn/register/verify", status_code=201)
+def post_webauthn_register_verify(
+    payload: WebAuthnRegisterVerifyRequest,
+    request: Request,
+    response: Response,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> dict:
+    runtime = request.app.state.vault_runtime
+    cred_dto, bio_cookie_val = verify_and_register_passkey(
+        request=request,
+        settings=settings,
+        runtime=runtime,
+        db=db,
+        ctx=ctx,
+        challenge_id=payload.challenge_id,
+        credential=payload.credential,
+        device_name=payload.device_name,
+        prf_output=payload.prf_output,
+    )
+    if bio_cookie_val is not None:
+        _set_bio_wrap_cookie(response, bio_cookie_val, settings, request)
+    return {"credential": cred_dto}
+
+
+@router.delete("/auth/webauthn/credentials/{credential_id}")
+def delete_webauthn_credential(
+    credential_id: str,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> dict:
+    return revoke_user_passkey(settings=settings, db=db, ctx=ctx, credential_id=credential_id)
+
+
+@router.post("/auth/webauthn/login/options")
+def post_webauthn_login_options(
+    payload: WebAuthnLoginOptionsRequest,
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+) -> dict:
+    client_ip = getattr(request.state, "trusted_client_ip", "127.0.0.1")
+    limiter = request.app.state.rate_limiter
+    retry_after = limiter.check_limited(client_ip, payload.user_id)
+    if retry_after is not None:
+        return Response(
+            status_code=429,
+            content='{"error":{"code":"RATE_LIMITED","message":"Too many unlock attempts. Try again later."}}',
+            media_type="application/json",
+            headers={"Retry-After": str(retry_after)},
+        )  # type: ignore[return-value]
+    return create_login_options(request=request, settings=settings, user_id=payload.user_id)
+
+
+@router.post("/auth/webauthn/login/verify")
+def post_webauthn_login_verify(
+    payload: WebAuthnLoginVerifyRequest,
+    request: Request,
+    response: Response,
+    settings: Settings = Depends(get_app_settings),
+) -> dict:
+    client_ip = getattr(request.state, "trusted_client_ip", "127.0.0.1")
+    limiter = request.app.state.rate_limiter
+    retry_after = limiter.check_limited(client_ip, payload.user_id)
+    if retry_after is not None:
+        return Response(
+            status_code=429,
+            content='{"error":{"code":"RATE_LIMITED","message":"Too many failed unlock attempts. Try again later."}}',
+            media_type="application/json",
+            headers={"Retry-After": str(retry_after)},
+        )  # type: ignore[return-value]
+
+    runtime = request.app.state.vault_runtime
+    try:
+        user, household, raw_session = verify_and_unlock_with_passkey(
+            request=request,
+            settings=settings,
+            runtime=runtime,
+            challenge_id=payload.challenge_id,
+            user_id=payload.user_id,
+            credential=payload.credential,
+            prf_output=payload.prf_output,
+        )
+    except ApiError:
+        limiter.record_failure(client_ip, payload.user_id)
+        raise
+
+    limiter.record_success(client_ip, payload.user_id)
+    _set_session_cookie(response, raw_session, settings, request)
+    return {
+        "user": _user_dto(user),
+        "household": _household_dto(household),
+        "idle_timeout_seconds": settings.idle_timeout_seconds,
+    }

@@ -30,6 +30,7 @@ import { ScopeSwitcher } from '../ui/ScopeSwitcher';
 import { MemberAvatar } from '../ui/MemberAvatar';
 import { FinBrandMark } from '../ui/FinBrandMark';
 import { CommandPalette } from '../ui/CommandPalette';
+import { NotificationBell } from './NotificationBell';
 import type { SseConnectionState } from '../../lib/sse';
 import { AuthMeResponseSchema, ChecklistResponseSchema, type UserDTO } from '../../types/api';
 
@@ -397,6 +398,8 @@ export function AppShell({
                 Privacy On
               </span>
             )}
+
+            <NotificationBell onNavigate={onNavigate} />
 
             <button
               type="button"

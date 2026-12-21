@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 from datetime import datetime, timedelta, UTC
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -234,6 +236,61 @@ def unlock_vault(
                 target_type="vault",
                 target_id=household.id,
                 metadata_json="{}",
+            )
+        )
+        db.commit()
+        db.refresh(user)
+        db.refresh(household)
+
+    return user, household, raw_session, raw_csrf
+
+
+def unlock_vault_with_dek(
+    *,
+    settings: Settings,
+    runtime: VaultRuntime,
+    user_id: str,
+    dek: bytes,
+    audit_action: str = "auth.webauthn_login",
+    audit_metadata: dict[str, Any] | None = None,
+) -> tuple[User, Household, str, str]:
+    """Unlock SQLCipher vault using an already-unwrapped DEK (e.g., verified WebAuthn passkey)."""
+    if not is_vault_initialized(settings):
+        raise ApiError("NOT_FOUND", "Vault is not initialized yet.", status_code=404)
+
+    try:
+        engine = create_sqlcipher_engine(settings.db_path, dek)
+    except Exception:
+        raise ApiError("UNAUTHORIZED", "Invalid credentials.", status_code=401)
+
+    enforce_db_file_permissions(settings.db_path)
+    try:
+        ensure_schema(engine)
+    except Exception:
+        raise ApiError("UNAUTHORIZED", "Invalid credentials.", status_code=401)
+
+    runtime.set_unlocked(engine, dek)
+    assert runtime.session_factory is not None
+
+    with runtime.session_factory() as db:
+        user = db.scalar(select(User).where(User.id == user_id))
+        if user is None or user.disabled_at is not None:
+            runtime.close()
+            raise ApiError("UNAUTHORIZED", "Invalid credentials.", status_code=401)
+        household = db.scalar(select(Household).where(Household.id == user.household_id))
+        if household is None:
+            runtime.close()
+            raise ApiError("NOT_FOUND", "Household not found.", status_code=404)
+
+        raw_session, raw_csrf = _create_session(db, user.id, settings)
+        db.add(
+            AuditLog(
+                household_id=household.id,
+                actor_user_id=user.id,
+                action=audit_action,
+                target_type="vault",
+                target_id=household.id,
+                metadata_json=json.dumps(audit_metadata or {}),
             )
         )
         db.commit()

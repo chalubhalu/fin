@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
+
+from typing import Literal
+
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_app_settings
-from app.db.repository import ScopeType, ViewerContext
+from app.db.models import AuditLog
+from app.db.repository import ScopeType, ViewerContext, validate_scope
 from app.errors import ApiError
 from app.security.auth import get_db, get_viewer_context
 from app.services.backup_service import (
@@ -21,6 +26,12 @@ from app.services.backup_service import (
 from app.services.egress_monitor import egress_monitor
 from app.services.finance_audit_service import run_first_principles_audit
 from app.services.llm_provider import DEFAULT_LLM_MODEL, llm_manager
+from app.services.notifications_service import (
+    dismiss_all_notifications,
+    dismiss_notification,
+    list_notifications,
+    restore_notification,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["system"])
 
@@ -249,3 +260,85 @@ def get_system_llm_pull_status(
     _ctx: ViewerContext = Depends(get_viewer_context),
 ) -> dict:
     return llm_manager.get_pull_status()
+
+
+@router.post("/system/llm/restart")
+def post_system_llm_restart(
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> dict:
+    res = llm_manager.restart_local_ollama(settings)
+    db.add(
+        AuditLog(
+            household_id=ctx.household_id,
+            actor_user_id=ctx.user_id,
+            action="system.llm_restart",
+            target_type="system_llm",
+            target_id="ollama",
+            metadata_json=json.dumps(
+                {
+                    "restarted": bool(res.get("restarted")),
+                    "inference_ok": bool((res.get("status") or {}).get("inference_ok")),
+                }
+            ),
+        )
+    )
+    db.commit()
+    return res
+
+
+class NotificationDismissRequest(BaseModel):
+    mode: Literal["smart", "snooze_7d", "mute"] = "smart"
+    fingerprint: str | None = Field(default=None, max_length=120)
+    category: str | None = Field(default=None, max_length=24)
+
+
+class NotificationDismissAllRequest(BaseModel):
+    keys: list[str] = Field(default_factory=list, max_length=50)
+
+
+@router.get("/notifications")
+def get_notifications(
+    scope: str = Query(default="household"),
+    include_snoozed: bool = Query(default=True),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict:
+    return list_notifications(db, ctx, scope=validate_scope(scope), include_snoozed=include_snoozed)
+
+
+@router.post("/notifications/dismiss-all")
+def post_notifications_dismiss_all(
+    payload: NotificationDismissAllRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict:
+    return dismiss_all_notifications(db, ctx, payload.keys)
+
+
+@router.post("/notifications/{notif_key}/dismiss")
+def post_notification_dismiss(
+    notif_key: str,
+    payload: NotificationDismissRequest | None = None,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict:
+    req = payload or NotificationDismissRequest()
+    return dismiss_notification(
+        db,
+        ctx,
+        notif_key,
+        mode=req.mode,
+        fingerprint=req.fingerprint,
+        category=req.category,
+    )
+
+
+@router.post("/notifications/{notif_key}/restore")
+def post_notification_restore(
+    notif_key: str,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict:
+    return restore_notification(db, ctx, notif_key)

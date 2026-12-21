@@ -306,3 +306,21 @@ class AdvisorMessage(Base):
     citations_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     structured_meta_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
+
+
+class NotificationState(Base):
+    __tablename__ = "notification_states"
+    __table_args__ = (UniqueConstraint("household_id", "user_id", "notif_key", name="uq_notification_state"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    household_id: Mapped[str] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    notif_key: Mapped[str] = mapped_column(String(160), nullable=False)
+    category: Mapped[str] = mapped_column(String(24), nullable=False, default="accounts")
+    dismiss_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    muted_permanently: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    snooze_until: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    last_fingerprint: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    last_dismissed_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
+    updated_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)

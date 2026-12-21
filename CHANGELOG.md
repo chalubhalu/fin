@@ -2,6 +2,23 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.9.0] - 2026-12-21
+
+### Added
+- **Mobile Biometrics Login (WebAuthn / Passkeys — Face ID, Touch ID, Android Fingerprint):**
+  - Added Duo Labs `webauthn` backend verification (`backend/app/services/webauthn_service.py`, `backend/app/routers/auth.py`) with `type: "passkey"` SQLCipher key envelope slots (`HKDF` hardware PRF mode + `HttpOnly`/`SameSite=Strict`/`Secure` `fin_bio_wrap` device-bound fallback cookie — zero plaintext secrets/DEK/KEK stored in `vault.key.json`), single-use 120s challenges, `require_user_verification=True`, monotonic `sign_count`, rate limiting, and `AuditLog` tracking.
+  - Added `has_passkeys` on `GET /api/v1/vault/users`, `BiometricsCard.tsx` in **Settings → Vault & Session Security** (enroll/list/revoke + HTTPS/Tailscale guidance), and a thumb-friendly (`min-h-[48px]`) **"Unlock with Face ID / Biometrics"** button in `VaultGate.tsx`.
+- **Dedicated Agentic Advisor Workspace (Gemma 4 Multi-Turn Chat & Threads):**
+  - Promoted **Advisor** to a primary side-nav workspace with persistent SQLCipher `AdvisorThread` / `AdvisorMessage` history, starter prompts, GFM Markdown tables (`react-markdown` + `remark-gfm`, zero `rehype-raw`), KPI metric strip, transparent grounding trace, 1-click `+ Add to Checklist` actions, Regenerate, and a collapsible right-hand Tasks & Insights rail.
+- **Top-Bar Notifications Center (Bell Icon with Smart Capping & Recurrence):**
+  - Added `NotificationState` persistence (`0004_v392_notifications`), `/api/v1/notifications*` endpoints, and `<NotificationBell />` in `AppShell.tsx` replacing the persistent top warning strip on Home.
+  - Implements exponential backoff per dismissal (`1d/3d` urgent, `3d/7d` connected stale, `14d/30d` manual/actions), auto-muting at 3 dismissals unless status materially escalates (fingerprint change resurfaces immediately), active display cap of `8`, and **Active** / **Snoozed & Muted** tabs with **Restore**.
+- **Live 1-Token Local AI Inference Probe & 1-Step Resolution CTAs:**
+  - Extended `/api/v1/system/llm/test` with a lightweight 1-token inference probe (`/api/chat` `num_predict: 1` / `/chat/completions` `max_tokens: 1`) so broken MLX/runner pipes are caught immediately (`inference_ok: false`).
+  - Added local-only `POST /api/v1/system/llm/restart` (`403` in remote mode, `shell=False`), `last_error` surfacing in Advisor grounding traces, and 1-step **Restart Local AI** / **Restart Local AI & Retry** CTAs across Settings, Advisor, and Notifications.
+- **5-Level Interactive Demo Cashflow Sankey & Organic Growth Kit:**
+  - Upgraded the GitHub Pages interactive demo (`frontend/src/lib/demo/state.ts`) to a balanced 5-level (`0..4`) drillable Sankey with exact cent conservation and linked transactions, plus `docs/marketing/launch-kit.md`.
+
 ## [3.8.0] - 2026-12-05
 
 ### Added

@@ -357,8 +357,6 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
       (a.is_stale || a.sync_health === 'mfa_required' || a.sync_health === 'error'),
   );
   const staleCount = attentionAccounts.length;
-  const attentionNames = attentionAccounts.slice(0, 3).map((a) => a.name);
-  const extraAttentionCount = Math.max(0, staleCount - attentionNames.length);
   const heroMinor =
     hoveredPoint?.net_worth_minor ??
     nwRealtime.data?.net_worth_minor ??
@@ -428,34 +426,6 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
         onResolve={(accountId, action) => resolveAnomaly.mutate({ accountId, action })}
         onNavigate={onNavigate}
       />
-
-      {/* Conditional Attention Strip */}
-      {staleCount > 0 && (
-        <div
-          className="rounded-xl border px-4 py-2.5 flex items-center justify-between text-xs"
-          style={{
-            backgroundColor: 'var(--status-stale-bg)',
-            borderColor: 'var(--border-subtle)',
-            color: 'var(--status-stale)',
-          }}
-        >
-          <span>
-            {staleCount} {staleCount === 1 ? 'account has' : 'accounts have'} stale balances or
-            pending updates
-            {attentionNames.length > 0
-              ? `: ${attentionNames.join(', ')}${extraAttentionCount > 0 ? ` +${extraAttentionCount} more` : ''}`
-              : ''}
-            .
-          </span>
-          <button
-            type="button"
-            onClick={() => onNavigate('accounts')}
-            className="font-semibold underline cursor-pointer"
-          >
-            Review Accounts
-          </button>
-        </div>
-      )}
 
       {/* Dashboard Customization Header Bar (v3.1.0 / v3.2.1 compact mobile) */}
       <div className="flex flex-wrap items-center justify-between gap-2 -mb-2">

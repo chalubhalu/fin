@@ -462,4 +462,163 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
       qc.clear();
     }
   });
+
+  it('shows Restart Local AI & Retry CTA when assistant falls back without model_used', async () => {
+    useUiStore.setState({ privacyMode: false, scope: 'household' });
+    const onNavigate = vi.fn();
+    let restartCalled = 0;
+    let regenCalled = 0;
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'test-csrf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/system/llm/restart')) {
+        restartCalled += 1;
+        return new Response(
+          JSON.stringify({
+            restarted: true,
+            message: 'Restarted',
+            status: { reachable: true, inference_ok: true },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/system/llm')) {
+        return new Response(
+          JSON.stringify({
+            provider: 'ollama',
+            base_url: 'http://127.0.0.1:11434',
+            model: 'gemma4:e4b',
+            default_model: 'gemma4:e4b',
+            timeout_seconds: 15,
+            recommended_models: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/advisor/prompts')) {
+        return new Response(JSON.stringify({ scope: 'household', prompts: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/advisor/threads')) {
+        return new Response(
+          JSON.stringify({
+            threads: [
+              {
+                id: 't-fb-1',
+                title: 'Fallback Thread',
+                scope: 'household',
+                context_preset: 'all',
+                message_count: 2,
+                last_message_preview: 'Deterministic summary',
+                created_at: '2026-12-20T10:00:00Z',
+                updated_at: '2026-12-20T10:01:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/regenerate')) {
+        regenCalled += 1;
+        return new Response(
+          JSON.stringify({
+            thread: {
+              id: 't-fb-1',
+              title: 'Fallback Thread',
+              scope: 'household',
+              context_preset: 'all',
+              message_count: 2,
+              last_message_preview: 'Recovered Gemma 4 response',
+              created_at: '2026-12-20T10:00:00Z',
+              updated_at: '2026-12-20T10:02:00Z',
+            },
+            assistant_message: {
+              id: 'm-rec-1',
+              thread_id: 't-fb-1',
+              role: 'assistant',
+              content: 'Recovered Gemma 4 response',
+              model_used: 'gemma4:e4b',
+              provider_used: 'ollama',
+              context_tags: ['Net Worth'],
+              citations: [],
+              created_at: '2026-12-20T10:02:00Z',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/advisor/threads/t-fb-1')) {
+        return new Response(
+          JSON.stringify({
+            thread: {
+              id: 't-fb-1',
+              title: 'Fallback Thread',
+              scope: 'household',
+              context_preset: 'all',
+              message_count: 2,
+              last_message_preview: 'Deterministic summary',
+              created_at: '2026-12-20T10:00:00Z',
+              updated_at: '2026-12-20T10:01:00Z',
+            },
+            messages: [
+              {
+                id: 'm-u1',
+                thread_id: 't-fb-1',
+                role: 'user',
+                content: 'Summarize net worth',
+                model_used: null,
+                provider_used: null,
+                context_tags: [],
+                citations: [],
+                created_at: '2026-12-20T10:00:00Z',
+              },
+              {
+                id: 'm-a1',
+                thread_id: 't-fb-1',
+                role: 'assistant',
+                content: 'Deterministic summary',
+                model_used: null,
+                provider_used: null,
+                context_tags: ['Deterministic'],
+                citations: [],
+                created_at: '2026-12-20T10:01:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <AdvisorPage onNavigate={onNavigate} />
+        </QueryClientProvider>,
+      );
+
+      fireEvent.click(await screen.findByText('Fallback Thread'));
+      const restartRetryBtn = await screen.findByTestId('advisor-restart-retry-btn');
+      fireEvent.click(restartRetryBtn);
+
+      await waitFor(() => {
+        expect(restartCalled).toBe(1);
+        expect(regenCalled).toBe(1);
+        expect(screen.getByText('Recovered Gemma 4 response')).toBeInTheDocument();
+      });
+    } finally {
+      fetchSpy.mockRestore();
+      qc.clear();
+    }
+  });
 });

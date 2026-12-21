@@ -29,6 +29,7 @@ import {
   AdvisorSendMessageResponseSchema,
   AdvisorThreadDetailResponseSchema,
   AdvisorThreadsResponseSchema,
+  LlmRestartResponseSchema,
   LlmSettingsResponseSchema,
   type AdvisorContextPreset,
   type AdvisorThread,
@@ -300,6 +301,25 @@ export function AdvisorChatPanel({
     },
   });
 
+  const restartAndRetry = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/system/llm/restart', {
+        method: 'POST',
+        schema: LlmRestartResponseSchema,
+      }),
+    onSuccess: () => {
+      setChatError(null);
+      if (activeThreadId && lastAssistantId) {
+        regenerateMessage.mutate(activeThreadId);
+      } else if (draft.trim()) {
+        sendMessage.mutate({ content: draft.trim() });
+      }
+    },
+    onError: (err) => {
+      setChatError(err instanceof ApiError ? err.message : 'Unable to restart Local AI.');
+    },
+  });
+
   const messages = threadDetailQuery.data?.messages ?? [];
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
@@ -345,8 +365,12 @@ export function AdvisorChatPanel({
   const prompts = promptsQuery.data?.prompts ?? [];
   const llm = llmQuery.data;
   const llmDisabled = llm?.provider === 'disabled';
-  const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id ?? null;
-  const isBusy = sendMessage.isPending || regenerateMessage.isPending;
+  const lastAssistantMsg = [...messages].reverse().find((m) => m.role === 'assistant') ?? null;
+  const lastAssistantId = lastAssistantMsg?.id ?? null;
+  const isBusy =
+    sendMessage.isPending || regenerateMessage.isPending || restartAndRetry.isPending;
+  const showAdvisorFallbackCta =
+    Boolean(chatError) || (lastAssistantMsg !== null && !lastAssistantMsg.model_used);
 
   return (
     <div
@@ -1036,6 +1060,47 @@ export function AdvisorChatPanel({
               >
                 Dismiss
               </button>
+            </div>
+          )}
+
+          {showAdvisorFallbackCta && (
+            <div
+              data-testid="advisor-llm-recovery-bar"
+              className="rounded-xl border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--status-stale-bg)',
+              }}
+            >
+              <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                Local Gemma 4 inference was unavailable — deterministic summary used.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="advisor-restart-retry-btn"
+                  disabled={isBusy}
+                  onClick={() => restartAndRetry.mutate()}
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold text-white cursor-pointer disabled:opacity-60"
+                  style={{ backgroundColor: 'var(--brand-primary)' }}
+                >
+                  <RefreshCw className={`h-3 w-3 ${restartAndRetry.isPending ? 'animate-spin' : ''}`} />
+                  <span>Restart Local AI &amp; Retry</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="advisor-llm-settings-btn"
+                  onClick={() => onNavigate('settings')}
+                  className="rounded-lg border px-2.5 py-1 font-medium cursor-pointer"
+                  style={{
+                    borderColor: 'var(--border-strong)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  Local AI Settings
+                </button>
+              </div>
             </div>
           )}
 

@@ -5,6 +5,7 @@ import { apiRequest, ApiError } from '../../lib/api-client';
 import {
   LlmDiscoverResponseSchema,
   LlmPullStatusResponseSchema,
+  LlmRestartResponseSchema,
   LlmSettingsResponseSchema,
   LlmTestResponseSchema,
   type LlmPullStatusResponse,
@@ -200,6 +201,43 @@ export function LocalLlmCard() {
     },
     onError: (err) => {
       setLlmErrorMsg(formatSaveOrMethodError(err, 'Failed to start local model download.'));
+    },
+  });
+
+  const restartMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/system/llm/restart', {
+        method: 'POST',
+        schema: LlmRestartResponseSchema,
+      }),
+    onSuccess: (res) => {
+      setLlmTestResult(res.status);
+      if (res.status.inference_ok === false || !res.status.reachable) {
+        setLlmStatusMsg(null);
+        setLlmErrorMsg(res.status.error ?? res.message);
+      } else {
+        setLlmErrorMsg(null);
+        setLlmStatusMsg(res.message);
+      }
+    },
+    onError: (err) => {
+      setLlmStatusMsg(null);
+      setLlmErrorMsg(formatSaveOrMethodError(err, 'Failed to restart Local AI.'));
+    },
+  });
+
+  const disableOfflineMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/system/privacy-egress', {
+        method: 'PUT',
+        body: { strict_offline_mode: false },
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['privacy-egress'] });
+      testLlmMutation.mutate(undefined);
+    },
+    onError: (err) => {
+      setLlmErrorMsg(formatSaveOrMethodError(err, 'Failed to turn off Strict Offline Mode.'));
     },
   });
 
@@ -515,30 +553,118 @@ export function LocalLlmCard() {
             </div>
           )}
 
-          {llmTestResult && (
-            <div
-              data-testid="llm-test-result"
-              className="rounded-lg border px-3 py-2 text-xs space-y-1"
-              style={{
-                borderColor: 'var(--border-subtle)',
-                backgroundColor:
-                  llmTestResult.reachable && selectedModelInstalled
+          {llmTestResult && (() => {
+            const inferenceFailed = llmTestResult.reachable && llmTestResult.inference_ok === false;
+            const isHealthy = llmTestResult.reachable && selectedModelInstalled && !inferenceFailed;
+            const action = llmTestResult.resolution_action;
+            const showCta = !llmTestResult.reachable || inferenceFailed || !selectedModelInstalled;
+            return (
+              <div
+                data-testid="llm-test-result"
+                className="rounded-lg border px-3 py-2.5 text-xs space-y-2"
+                style={{
+                  borderColor: inferenceFailed ? 'var(--status-error)' : 'var(--border-subtle)',
+                  backgroundColor: isHealthy
                     ? 'var(--status-fresh-bg)'
-                    : 'var(--status-stale-bg)',
-              }}
-            >
-              <div className="font-semibold">
-                {llmTestResult.reachable
-                  ? `Local AI is ready (${llmTestResult.installed_models.length} model${llmTestResult.installed_models.length === 1 ? '' : 's'} detected)`
-                  : 'Local AI app not detected on this device'}
-              </div>
-              {llmTestResult.installed_models.length > 0 && (
-                <div style={{ color: 'var(--text-secondary)' }}>
-                  Detected models: {llmTestResult.installed_models.join(', ')}
+                    : inferenceFailed
+                      ? 'var(--status-error-bg)'
+                      : 'var(--status-stale-bg)',
+                }}
+              >
+                <div className="font-semibold">
+                  {inferenceFailed
+                    ? 'Local AI server responded, but inference failed'
+                    : llmTestResult.reachable
+                      ? `Local AI is ready (${llmTestResult.installed_models.length} model${llmTestResult.installed_models.length === 1 ? '' : 's'} detected)`
+                      : 'Local AI app not detected on this device'}
                 </div>
-              )}
-            </div>
-          )}
+                {llmTestResult.error && (
+                  <div style={{ color: 'var(--status-error)' }}>{llmTestResult.error}</div>
+                )}
+                {llmTestResult.installed_models.length > 0 && (
+                  <div style={{ color: 'var(--text-secondary)' }}>
+                    Detected models: {llmTestResult.installed_models.join(', ')}
+                  </div>
+                )}
+                {showCta && (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    {action === 'restart_ollama' ? (
+                      <button
+                        type="button"
+                        data-testid="llm-restart-btn"
+                        disabled={restartMutation.isPending}
+                        onClick={() => restartMutation.mutate()}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                        style={{ backgroundColor: 'var(--brand-primary)' }}
+                      >
+                        <RefreshCw className={`h-3 w-3 ${restartMutation.isPending ? 'animate-spin' : ''}`} />
+                        <span>
+                          {restartMutation.isPending
+                            ? 'Restarting Local AI…'
+                            : llmTestResult.resolution_label || 'Restart Local AI'}
+                        </span>
+                      </button>
+                    ) : action === 'pull_model' ? (
+                      <button
+                        type="button"
+                        data-testid="llm-resolution-pull-btn"
+                        disabled={pullMutation.isPending}
+                        onClick={() => pullMutation.mutate()}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                        style={{ backgroundColor: 'var(--brand-primary)' }}
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>{llmTestResult.resolution_label || `Download ${llmModel}`}</span>
+                      </button>
+                    ) : action === 'disable_offline_mode' ? (
+                      <button
+                        type="button"
+                        data-testid="llm-disable-offline-btn"
+                        disabled={disableOfflineMutation.isPending}
+                        onClick={() => disableOfflineMutation.mutate()}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                        style={{ backgroundColor: 'var(--brand-primary)' }}
+                      >
+                        <span>{llmTestResult.resolution_label || 'Turn Off Strict Offline Mode'}</span>
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="llm-retry-check-btn"
+                          disabled={testLlmMutation.isPending}
+                          onClick={() => testLlmMutation.mutate(undefined)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                          style={{
+                            borderColor: 'var(--border-strong)',
+                            backgroundColor: 'var(--bg-surface)',
+                          }}
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          <span>Retry Check</span>
+                        </button>
+                        {llmProvider === 'ollama' && (
+                          <button
+                            type="button"
+                            data-testid="llm-restart-btn"
+                            disabled={restartMutation.isPending}
+                            onClick={() => restartMutation.mutate()}
+                            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                            style={{ backgroundColor: 'var(--brand-primary)' }}
+                          >
+                            <RefreshCw className={`h-3 w-3 ${restartMutation.isPending ? 'animate-spin' : ''}`} />
+                            <span>
+                              {restartMutation.isPending ? 'Restarting Local AI…' : 'Restart Local AI'}
+                            </span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Collapsed Advanced Server Settings */}
           <details

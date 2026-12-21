@@ -66,6 +66,54 @@ export const demoState = {
   vaultBackups: INITIAL_VAULT_BACKUPS.map((b) => ({ ...b })),
   strictOfflineMode: false,
   egressLogs: INITIAL_EGRESS_LOGS.map((e) => ({ ...e })),
+  webauthnCredentials: [
+    {
+      id: 'demo-passkey-1',
+      device_name: 'Mac · Touch ID',
+      rp_id: 'localhost',
+      mode: 'prf' as const,
+      created_at: '2026-12-01T10:00:00Z',
+      last_used_at: '2026-12-20T09:15:00Z',
+    },
+  ] as Array<{
+    id: string;
+    device_name: string;
+    rp_id: string;
+    mode: 'prf' | 'device_cookie';
+    created_at: string;
+    last_used_at: string | null;
+  }>,
+  notifications: [
+    {
+      key: 'stale_account:demo-acc-529',
+      category: 'accounts' as const,
+      severity: 'medium' as const,
+      title: 'my529 College Savings needs review',
+      detail: 'my529 College Savings has stale balances or pending updates.',
+      cta_label: 'Review Accounts',
+      cta_route: 'accounts',
+      cta_action: 'navigate' as const,
+      dismiss_count: 0,
+      state: 'active' as const,
+      snooze_until: null,
+      recurrence_hint: 'Snoozes 14d · auto-mutes after 3 dismissals',
+      fingerprint: 'stale:medium',
+    },
+  ] as Array<{
+    key: string;
+    category: 'accounts' | 'sync' | 'ai' | 'actions';
+    severity: 'high' | 'medium' | 'low';
+    title: string;
+    detail: string;
+    cta_label: string | null;
+    cta_route: string | null;
+    cta_action: 'restart_ollama' | 'navigate' | null;
+    dismiss_count: number;
+    state: 'active' | 'snoozed' | 'muted';
+    snooze_until: string | null;
+    recurrence_hint: string;
+    fingerprint: string;
+  }>,
   advisorThreads: [
     {
       id: 'demo-thread-tax-2026',

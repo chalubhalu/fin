@@ -4,6 +4,7 @@ import { apiRequest } from '../../lib/api-client';
 import { DeploymentStatusResponseSchema, type AuthMeResponse } from '../../types/api';
 import { useUiStore } from '../../stores/ui-store';
 import { BackupSyncCard } from './BackupSyncCard';
+import { BiometricsCard } from './BiometricsCard';
 import { FinanceAuditCard } from './FinanceAuditCard';
 import { LocalLlmCard } from './LocalLlmCard';
 import { PrivacyEgressCard } from './PrivacyEgressCard';
@@ -132,6 +133,8 @@ export function SettingsPage({
             Lock Vault Now (⌘⇧L)
           </button>
         </div>
+
+        <BiometricsCard />
       </section>
 
       <TaxDefaultsCard

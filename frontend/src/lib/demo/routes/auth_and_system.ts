@@ -54,12 +54,83 @@ export function handleAuthAndSystemDemoRoute(ctx: DemoRouteContext): unknown {
 
   if (pathname === '/api/v1/vault/users') {
     return {
-      users: DEMO_USERS.map((u) => ({
+      users: DEMO_USERS.map((u, idx) => ({
         id: u.id,
         display_name: u.display_name,
         role: u.role,
         avatar_color: u.avatar_color ?? null,
+        has_passkeys: idx === 0 && demoState.webauthnCredentials.length > 0,
       })),
+    };
+  }
+
+  if (pathname === '/api/v1/auth/webauthn/credentials' && method === 'GET') {
+    return { credentials: demoState.webauthnCredentials };
+  }
+
+  if (pathname === '/api/v1/auth/webauthn/register/options' && method === 'POST') {
+    return {
+      challenge_id: `demo-reg-${Date.now()}`,
+      prf_salt: 'ZGVtby1wcmYtc2FsdC0zMi1ieXRlcy1wbGFjZWhvbGRlcg',
+      options: {
+        challenge: 'ZGVtby1jaGFsbGVuZ2U',
+        rp: { name: 'Fin', id: 'localhost' },
+        user: { id: 'YWxleA', name: 'alex@demo.fin.local', displayName: 'Alex Chen' },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+        authenticatorSelection: {
+          authenticatorAttachment: 'platform',
+          userVerification: 'required',
+          residentKey: 'preferred',
+        },
+        excludeCredentials: [],
+      },
+    };
+  }
+
+  if (pathname === '/api/v1/auth/webauthn/register/verify' && method === 'POST') {
+    const body = (options?.body ?? {}) as { device_name?: string; prf_output?: string | null };
+    const created = {
+      id: `demo-passkey-${Date.now()}`,
+      device_name: body.device_name?.trim() || 'This Device',
+      rp_id: 'localhost',
+      mode: body.prf_output ? ('prf' as const) : ('device_cookie' as const),
+      created_at: new Date().toISOString(),
+      last_used_at: null,
+    };
+    demoState.webauthnCredentials = [created, ...demoState.webauthnCredentials];
+    return { credential: created };
+  }
+
+  const webauthnDeleteMatch = pathname.match(/^\/api\/v1\/auth\/webauthn\/credentials\/([^/]+)$/);
+  if (webauthnDeleteMatch && method === 'DELETE') {
+    const credId = decodeURIComponent(webauthnDeleteMatch[1]!);
+    demoState.webauthnCredentials = demoState.webauthnCredentials.filter((c) => c.id !== credId);
+    return { deleted: true, id: credId };
+  }
+
+  if (pathname === '/api/v1/auth/webauthn/login/options' && method === 'POST') {
+    return {
+      challenge_id: `demo-login-${Date.now()}`,
+      options: {
+        challenge: 'ZGVtby1sb2dpbi1jaGFsbGVuZ2U',
+        rpId: 'localhost',
+        userVerification: 'required',
+        allowCredentials: demoState.webauthnCredentials.map((c) => ({
+          type: 'public-key',
+          id: c.id,
+        })),
+      },
+      prf_salts: Object.fromEntries(
+        demoState.webauthnCredentials.map((c) => [c.id, 'ZGVtby1wcmYtc2FsdC0zMi1ieXRlcy1wbGFjZWhvbGRlcg']),
+      ),
+    };
+  }
+
+  if (pathname === '/api/v1/auth/webauthn/login/verify' && method === 'POST') {
+    return {
+      user: DEMO_USERS[0]!,
+      household: demoState.household,
+      idle_timeout_seconds: 900,
     };
   }
 
@@ -300,9 +371,117 @@ export function handleAuthAndSystemDemoRoute(ctx: DemoRouteContext): unknown {
       model: b.model ?? demoState.llmSettings.model,
       installed_models: [],
       model_available: false,
+      inference_ok: false,
+      resolution_action: 'open_settings',
+      resolution_label: 'Open Settings',
       error: 'Browser Demo runs offline without a local loopback daemon.',
       install_hint: `ollama pull ${b.model ?? 'gemma4:e4b'}`,
     };
+  }
+
+  if (pathname === '/api/v1/system/llm/restart' && method === 'POST') {
+    return {
+      restarted: false,
+      message: 'Browser Demo runs offline without a local loopback daemon.',
+      status: {
+        reachable: false,
+        provider: demoState.llmSettings.provider,
+        base_url: demoState.llmSettings.base_url,
+        model: demoState.llmSettings.model,
+        installed_models: [],
+        model_available: false,
+        inference_ok: false,
+        resolution_action: 'open_settings',
+        resolution_label: 'Open Settings',
+        error: 'Browser Demo runs offline without a local loopback daemon.',
+        install_hint: null,
+      },
+    };
+  }
+
+  if (pathname === '/api/v1/notifications' && method === 'GET') {
+    const active = demoState.notifications.filter((n) => n.state === 'active').length;
+    const snoozed = demoState.notifications.filter((n) => n.state !== 'active').length;
+    return {
+      unread_count: active,
+      snoozed_count: snoozed,
+      cap_limit: 8,
+      notifications: demoState.notifications,
+    };
+  }
+
+  if (pathname === '/api/v1/notifications/dismiss-all' && method === 'POST') {
+    const body = (options?.body ?? {}) as { keys?: string[] };
+    const keySet = new Set(body.keys ?? []);
+    let dismissed = 0;
+    demoState.notifications = demoState.notifications.map((n) => {
+      if (!keySet.has(n.key)) return n;
+      dismissed += 1;
+      const nextCount = n.dismiss_count + 1;
+      const nextState = nextCount >= 3 ? ('muted' as const) : ('snoozed' as const);
+      return {
+        ...n,
+        dismiss_count: nextCount,
+        state: nextState,
+        snooze_until: nextState === 'muted' ? null : new Date(Date.now() + 86_400_000 * 3).toISOString(),
+      };
+    });
+    return { dismissed };
+  }
+
+  const notifDismissMatch = pathname.match(/^\/api\/v1\/notifications\/([^/]+)\/dismiss$/);
+  if (notifDismissMatch && method === 'POST') {
+    const key = decodeURIComponent(notifDismissMatch[1]!);
+    const body = (options?.body ?? {}) as { mode?: 'smart' | 'snooze_7d' | 'mute' };
+    let result: {
+      key: string;
+      state: 'snoozed' | 'muted';
+      dismiss_count: number;
+      snooze_until: string | null;
+      message: string;
+    } = {
+      key,
+      state: 'snoozed',
+      dismiss_count: 1,
+      snooze_until: null,
+      message: 'Snoozed.',
+    };
+    demoState.notifications = demoState.notifications.map((n) => {
+      if (n.key !== key) return n;
+      const nextCount = n.dismiss_count + 1;
+      const isMuted = body.mode === 'mute' || (body.mode !== 'snooze_7d' && nextCount >= 3);
+      const nextState = isMuted ? ('muted' as const) : ('snoozed' as const);
+      const snoozeUntil = isMuted
+        ? null
+        : new Date(Date.now() + 86_400_000 * (body.mode === 'snooze_7d' ? 7 : 14)).toISOString();
+      result = {
+        key,
+        state: nextState,
+        dismiss_count: nextCount,
+        snooze_until: snoozeUntil,
+        message: isMuted
+          ? 'Auto-muted after repeated dismissals.'
+          : body.mode === 'snooze_7d'
+            ? 'Snoozed for 7 days.'
+            : 'Snoozed for 14 days.',
+      };
+      return {
+        ...n,
+        dismiss_count: nextCount,
+        state: nextState,
+        snooze_until: snoozeUntil,
+      };
+    });
+    return result;
+  }
+
+  const notifRestoreMatch = pathname.match(/^\/api\/v1\/notifications\/([^/]+)\/restore$/);
+  if (notifRestoreMatch && method === 'POST') {
+    const key = decodeURIComponent(notifRestoreMatch[1]!);
+    demoState.notifications = demoState.notifications.map((n) =>
+      n.key === key ? { ...n, state: 'active' as const, dismiss_count: 0, snooze_until: null } : n,
+    );
+    return { key, restored: true };
   }
 
   if (pathname === '/api/v1/system/finance-audit') {

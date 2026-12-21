@@ -7,7 +7,9 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -85,6 +87,7 @@ class LocalLlmManager:
         self._lock = threading.Lock()
         self._state_file: Path | None = None
         self._settings = LlmSettings()
+        self._last_error: str | None = None
         self._pull_state: dict[str, Any] = {
             "status": "idle",  # idle | pulling | completed | error
             "model": None,
@@ -92,6 +95,15 @@ class LocalLlmManager:
             "detail": "",
             "error": None,
         }
+
+    @property
+    def last_error(self) -> str | None:
+        with self._lock:
+            return self._last_error
+
+    def _set_last_error(self, message: str | None) -> None:
+        with self._lock:
+            self._last_error = message[:240] if message else None
 
     def configure_storage(self, data_dir: Path) -> None:
         with self._lock:
@@ -226,6 +238,7 @@ class LocalLlmManager:
         if not allowed:
             return {
                 "reachable": False,
+                "inference_ok": False,
                 "provider": prov,
                 "base_url": clean_url,
                 "model": clean_model,
@@ -233,7 +246,13 @@ class LocalLlmManager:
                 "model_available": False,
                 "error": f"Blocked by privacy gate: {reason}",
                 "install_hint": f"ollama pull {clean_model}",
+                "resolution_action": "disable_offline_mode",
+                "resolution_label": "Turn Off Strict Offline Mode",
             }
+
+        ollama_cli = shutil.which("ollama") is not None
+        unreach_action = ("restart_ollama" if ollama_cli else "install_ollama") if prov == "ollama" else "open_settings"
+        unreach_label = ("Restart Local AI" if ollama_cli else "Install Ollama") if prov == "ollama" else "Check Local Server Settings"
 
         try:
             with httpx.Client(
@@ -251,6 +270,7 @@ class LocalLlmManager:
             if resp.status_code != 200:
                 return {
                     "reachable": False,
+                    "inference_ok": False,
                     "provider": prov,
                     "base_url": clean_url,
                     "model": clean_model,
@@ -258,6 +278,8 @@ class LocalLlmManager:
                     "model_available": False,
                     "error": f"Local endpoint returned HTTP {resp.status_code}.",
                     "install_hint": f"ollama pull {clean_model}" if prov == "ollama" else f"Load {clean_model} in your local server",
+                    "resolution_action": unreach_action,
+                    "resolution_label": unreach_label,
                 }
             payload = resp.json() or {}
             if prov == "ollama":
@@ -268,19 +290,124 @@ class LocalLlmManager:
                 m == clean_model or m.split(":")[0] == clean_model.split(":")[0]
                 for m in installed
             )
-            return {
-                "reachable": True,
-                "provider": prov,
-                "base_url": clean_url,
-                "model": clean_model,
-                "installed_models": installed,
-                "model_available": model_available,
-                "error": None,
-                "install_hint": f"ollama pull {clean_model}" if (prov == "ollama" and not model_available) else None,
-            }
+            if not model_available:
+                return {
+                    "reachable": True,
+                    "inference_ok": False,
+                    "provider": prov,
+                    "base_url": clean_url,
+                    "model": clean_model,
+                    "installed_models": installed,
+                    "model_available": False,
+                    "error": None,
+                    "install_hint": f"ollama pull {clean_model}" if prov == "ollama" else f"Load {clean_model} in your local server",
+                    "resolution_action": "pull_model" if prov == "ollama" else "open_settings",
+                    "resolution_label": f"Download {clean_model}" if prov == "ollama" else "Check Local Server Settings",
+                }
+
+            # Run lightweight 1-token inference probe to verify runner health
+            if prov == "ollama":
+                chat_url = f"{clean_url.rstrip('/')}/api/chat"
+                chat_body: dict[str, Any] = {
+                    "model": clean_model,
+                    "messages": [{"role": "user", "content": "ping"}],
+                    "stream": False,
+                    "options": {"num_predict": 1},
+                }
+            else:
+                base = clean_url.rstrip("/")
+                chat_url = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
+                chat_body = {
+                    "model": clean_model,
+                    "messages": [{"role": "user", "content": "ping"}],
+                    "max_tokens": 1,
+                }
+
+            inf_allowed, inf_reason = egress_monitor.check_outbound(chat_url, provider=prov, method="POST")
+            if not inf_allowed:
+                return {
+                    "reachable": True,
+                    "inference_ok": False,
+                    "provider": prov,
+                    "base_url": clean_url,
+                    "model": clean_model,
+                    "installed_models": installed,
+                    "model_available": True,
+                    "error": f"Blocked by privacy gate: {inf_reason}",
+                    "install_hint": None,
+                    "resolution_action": "disable_offline_mode",
+                    "resolution_label": "Turn Off Strict Offline Mode",
+                }
+
+            try:
+                with httpx.Client(
+                    timeout=httpx.Timeout(connect=1.5, read=12.0, write=3.0, pool=1.5),
+                    follow_redirects=False,
+                ) as client:
+                    inf_resp = client.post(chat_url, json=chat_body)
+                egress_monitor.record_allowed(
+                    chat_url,
+                    provider=prov,
+                    method="POST",
+                    status_code=inf_resp.status_code,
+                    bytes_received=len(inf_resp.content or b""),
+                )
+                if inf_resp.status_code != 200:
+                    upstream_err = f"Inference probe returned HTTP {inf_resp.status_code}."
+                    try:
+                        err_data = inf_resp.json()
+                        if isinstance(err_data, dict) and err_data.get("error"):
+                            upstream_err = str(err_data["error"])
+                    except Exception:
+                        pass
+                    self._set_last_error(upstream_err)
+                    return {
+                        "reachable": True,
+                        "inference_ok": False,
+                        "provider": prov,
+                        "base_url": clean_url,
+                        "model": clean_model,
+                        "installed_models": installed,
+                        "model_available": True,
+                        "error": upstream_err,
+                        "install_hint": None,
+                        "resolution_action": "restart_ollama" if prov == "ollama" else "open_settings",
+                        "resolution_label": "Restart Local AI" if prov == "ollama" else "Check Local Server Settings",
+                    }
+                self._set_last_error(None)
+                return {
+                    "reachable": True,
+                    "inference_ok": True,
+                    "provider": prov,
+                    "base_url": clean_url,
+                    "model": clean_model,
+                    "installed_models": installed,
+                    "model_available": True,
+                    "error": None,
+                    "install_hint": None,
+                    "resolution_action": None,
+                    "resolution_label": None,
+                }
+            except Exception as inf_exc:
+                err_msg = str(inf_exc) or "Local inference probe failed."
+                self._set_last_error(err_msg)
+                return {
+                    "reachable": True,
+                    "inference_ok": False,
+                    "provider": prov,
+                    "base_url": clean_url,
+                    "model": clean_model,
+                    "installed_models": installed,
+                    "model_available": True,
+                    "error": err_msg,
+                    "install_hint": None,
+                    "resolution_action": "restart_ollama" if prov == "ollama" else "open_settings",
+                    "resolution_label": "Restart Local AI" if prov == "ollama" else "Check Local Server Settings",
+                }
         except Exception as exc:
             return {
                 "reachable": False,
+                "inference_ok": False,
                 "provider": prov,
                 "base_url": clean_url,
                 "model": clean_model,
@@ -288,7 +415,83 @@ class LocalLlmManager:
                 "model_available": False,
                 "error": str(exc) or "Could not connect to loopback LLM server.",
                 "install_hint": f"ollama pull {clean_model}" if prov == "ollama" else f"Start local server on {clean_url}",
+                "resolution_action": unreach_action,
+                "resolution_label": unreach_label,
             }
+
+    def restart_local_ollama(self, settings: Any) -> dict[str, Any]:
+        """Safely restart local Ollama daemon (shell=False, local deployment_mode only) and verify inference."""
+        if getattr(settings, "deployment_mode", "local") != "local":
+            raise ApiError(
+                "FORBIDDEN",
+                "Restarting local Ollama is only permitted in local deployment mode.",
+                status_code=403,
+            )
+
+        ollama_bin = shutil.which("ollama")
+        if not ollama_bin:
+            status = self.test_connection(provider="ollama")
+            return {
+                "restarted": False,
+                "status": status,
+                "message": "Ollama CLI not found on PATH. Please install Ollama first.",
+            }
+
+        try:
+            subprocess.run(
+                ["pkill", "-f", "ollama serve"],
+                shell=False,
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+            )
+        except Exception:
+            pass
+
+        try:
+            subprocess.Popen(
+                [ollama_bin, "serve"],
+                shell=False,
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception as exc:
+            status = self.test_connection(provider="ollama")
+            return {
+                "restarted": False,
+                "status": status,
+                "message": f"Failed to launch local Ollama: {exc}",
+            }
+
+        # Poll loopback /api/tags up to 8s for startup
+        deadline = time.monotonic() + 8.0
+        tags_url = f"{DEFAULT_OLLAMA_BASE_URL}/api/tags"
+        while time.monotonic() < deadline:
+            try:
+                with httpx.Client(
+                    timeout=httpx.Timeout(connect=0.5, read=1.0, write=1.0, pool=0.5),
+                    follow_redirects=False,
+                ) as client:
+                    r = client.get(tags_url)
+                if r.status_code == 200:
+                    break
+            except Exception:
+                pass
+            time.sleep(0.35)
+
+        status = self.test_connection(provider="ollama")
+        ok = bool(status.get("reachable") and status.get("inference_ok"))
+        return {
+            "restarted": ok,
+            "status": status,
+            "message": (
+                "Local Ollama restarted and inference verified."
+                if ok
+                else (status.get("error") or "Local Ollama restarted, but inference check did not pass.")
+            ),
+        }
 
     def discover_local_runtimes(self) -> dict[str, Any]:
         """Auto-detect local Ollama or LM Studio/OpenAI-compatible runtimes on loopback."""
@@ -494,11 +697,13 @@ class LocalLlmManager:
         """Run multi-turn local chat synthesis over Ollama /api/chat or OpenAI-compat /chat/completions."""
         eff, _ = self._effective_settings()
         if eff.provider == "disabled" or not eff.model:
+            self._set_last_error("Local AI is disabled in Settings.")
             return None
 
         try:
             clean_url = validate_loopback_base_url(eff.base_url, provider=eff.provider)
-        except Exception:
+        except Exception as exc:
+            self._set_last_error(f"Invalid loopback LLM URL: {exc}")
             return None
 
         chat_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
@@ -528,13 +733,15 @@ class LocalLlmManager:
             }
             provider_tag = "openai_compat"
         else:
+            self._set_last_error(f"Unsupported LLM provider: {eff.provider}")
             return None
 
-        allowed, _reason = egress_monitor.check_outbound(endpoint, provider=provider_tag, method="POST")
+        allowed, reason = egress_monitor.check_outbound(endpoint, provider=provider_tag, method="POST")
         if not allowed:
+            self._set_last_error(f"Blocked by privacy gate: {reason}")
             return None
 
-        read_timeout = max(float(timeout_seconds if timeout_seconds is not None else eff.timeout_seconds), 45.0)
+        read_timeout = max(float(timeout_seconds if timeout_seconds is not None else eff.timeout_seconds), 60.0)
         try:
             with httpx.Client(
                 timeout=httpx.Timeout(connect=1.5, read=read_timeout, write=5.0, pool=1.5),
@@ -549,6 +756,14 @@ class LocalLlmManager:
                 bytes_received=len(resp.content or b""),
             )
             if resp.status_code != 200:
+                detail = ""
+                try:
+                    err_json = resp.json()
+                    if isinstance(err_json, dict) and err_json.get("error"):
+                        detail = f" — {err_json['error']}"
+                except Exception:
+                    pass
+                self._set_last_error(f"Local LLM HTTP {resp.status_code}{detail}")
                 return None
             data = resp.json() or {}
             if eff.provider == "ollama":
@@ -559,9 +774,15 @@ class LocalLlmManager:
                 msg = (choices[0] or {}).get("message") if choices else {}
                 text = str((msg or {}).get("content") or "").strip()
             if not text:
+                self._set_last_error("Local LLM returned an empty response.")
                 return None
+            self._set_last_error(None)
             return (text, eff.model, eff.provider)
-        except Exception:
+        except httpx.TimeoutException:
+            self._set_last_error(f"Local LLM timed out after {int(read_timeout)}s ({eff.model}).")
+            return None
+        except Exception as exc:
+            self._set_last_error(f"Local LLM unreachable ({type(exc).__name__}: {exc})")
             return None
 
 

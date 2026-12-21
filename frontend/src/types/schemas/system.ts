@@ -252,10 +252,23 @@ export const LlmTestResponseSchema = z.object({
   model: z.string().default('gemma4:e4b'),
   installed_models: z.array(z.string()).default([]),
   model_available: z.boolean().default(false),
+  inference_ok: z.boolean().optional(),
+  resolution_action: z
+    .enum(['restart_ollama', 'pull_model', 'disable_offline_mode', 'install_ollama', 'open_settings'])
+    .nullable()
+    .optional(),
+  resolution_label: z.string().nullable().optional(),
   error: z.string().nullable().optional(),
   install_hint: z.string().nullable().optional(),
 });
 export type LlmTestResponse = z.infer<typeof LlmTestResponseSchema>;
+
+export const LlmRestartResponseSchema = z.object({
+  restarted: z.boolean(),
+  status: LlmTestResponseSchema,
+  message: z.string(),
+});
+export type LlmRestartResponse = z.infer<typeof LlmRestartResponseSchema>;
 
 export const LlmDiscoverResponseSchema = z.object({
   reachable: z.boolean().default(false),
@@ -275,3 +288,48 @@ export const LlmPullStatusResponseSchema = z.object({
   error: z.string().nullable().default(null),
 });
 export type LlmPullStatusResponse = z.infer<typeof LlmPullStatusResponseSchema>;
+
+// --- v3.9.2 Top-Bar Notifications Center ---
+
+export const NotificationItemSchema = z.object({
+  key: z.string(),
+  category: z.enum(['accounts', 'sync', 'ai', 'actions']).or(z.string()),
+  severity: z.enum(['high', 'medium', 'low']),
+  title: z.string(),
+  detail: z.string(),
+  cta_label: z.string().nullable().optional(),
+  cta_route: z.string().nullable().optional(),
+  cta_action: z.enum(['restart_ollama', 'navigate']).nullable().optional(),
+  dismiss_count: z.number().int().default(0),
+  state: z.enum(['active', 'snoozed', 'muted']),
+  snooze_until: z.string().nullable().optional(),
+  recurrence_hint: z.string().default(''),
+  fingerprint: z.string().optional(),
+});
+export type NotificationItem = z.infer<typeof NotificationItemSchema>;
+
+export const NotificationsResponseSchema = z.object({
+  unread_count: z.number().int(),
+  snoozed_count: z.number().int(),
+  cap_limit: z.number().int().default(8),
+  notifications: z.array(NotificationItemSchema),
+});
+export type NotificationsResponse = z.infer<typeof NotificationsResponseSchema>;
+
+export const NotificationDismissResponseSchema = z.object({
+  key: z.string(),
+  state: z.enum(['snoozed', 'muted']).or(z.string()),
+  dismiss_count: z.number().int(),
+  snooze_until: z.string().nullable().optional(),
+  message: z.string(),
+});
+export type NotificationDismissResponse = z.infer<typeof NotificationDismissResponseSchema>;
+
+export const NotificationRestoreResponseSchema = z.object({
+  key: z.string(),
+  restored: z.boolean(),
+});
+
+export const NotificationDismissAllResponseSchema = z.object({
+  dismissed: z.number().int(),
+});

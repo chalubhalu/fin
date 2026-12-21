@@ -65,6 +65,17 @@ def derive_kek(passphrase: str, salt: bytes) -> bytes:
     )
 
 
+def derive_passkey_kek(secret_bytes: bytes, salt: bytes) -> bytes:
+    """Derive a 256-bit Key Encryption Key for a WebAuthn passkey slot via HKDF-SHA256."""
+    hkdf = HKDF(
+        algorithm=hashes.SHA256(),
+        length=KEY_LEN,
+        salt=salt,
+        info=b"fin-webauthn-kek-v1",
+    )
+    return hkdf.derive(secret_bytes)
+
+
 def wrap_dek(dek: bytes, kek: bytes, slot_id: str) -> dict[str, Any]:
     """Wrap the 256-bit SQLCipher DEK with AES-256-GCM bound to slot_id AAD."""
     nonce = secrets.token_bytes(12)
@@ -168,7 +179,12 @@ class KeyEnvelope:
         return changed
 
     def list_user_selectors(self) -> list[dict[str, Any]]:
-        """Return minimal non-sensitive user selectors (id, display_name, role, avatar_color) for Vault Unlock."""
+        """Return minimal non-sensitive user selectors (id, display_name, role, avatar_color, has_passkeys) for Vault Unlock."""
+        passkey_users = {
+            str(s.get("user_id"))
+            for s in self.slots
+            if s.get("type") == "passkey" and s.get("user_id")
+        }
         out: list[dict[str, Any]] = []
         for slot in self.slots:
             if slot.get("type") == "user":
@@ -180,9 +196,121 @@ class KeyEnvelope:
                             "display_name": str(slot.get("display_name", "Member")),
                             "role": str(slot.get("role", "partner")),
                             "avatar_color": slot.get("avatar_color"),
+                            "has_passkeys": uid in passkey_users,
                         }
                     )
         return out
+
+    def add_passkey_slot(
+        self,
+        *,
+        dek: bytes,
+        user_id: str,
+        credential_id: str,
+        public_key_b64: str,
+        sign_count: int,
+        device_name: str,
+        rp_id: str,
+        mode: str,
+        wrap_secret: bytes,
+        prf_salt_b64: str | None = None,
+        created_at: str,
+    ) -> dict[str, Any]:
+        """Add or replace a WebAuthn passkey slot wrapping the DEK without storing any raw secret."""
+        slot_id = f"passkey:{credential_id}"
+        self.slots = [s for s in self.slots if s.get("slot_id") != slot_id]
+        salt = secrets.token_bytes(16)
+        kek = derive_passkey_kek(wrap_secret, salt)
+        slot = wrap_dek(dek, kek, slot_id)
+        slot["salt"] = _b64e(salt)
+        slot["kdf"] = "hkdf-sha256"
+        slot["type"] = "passkey"
+        slot["credential_id"] = credential_id
+        slot["user_id"] = user_id
+        slot["public_key"] = public_key_b64
+        slot["sign_count"] = int(sign_count)
+        slot["device_name"] = device_name
+        slot["rp_id"] = rp_id
+        slot["mode"] = mode
+        if prf_salt_b64:
+            slot["prf_salt"] = prf_salt_b64
+        slot["created_at"] = created_at
+        slot["last_used_at"] = None
+        self.slots.append(slot)
+        return {
+            "id": credential_id,
+            "device_name": device_name,
+            "rp_id": rp_id,
+            "mode": mode,
+            "created_at": created_at,
+            "last_used_at": None,
+        }
+
+    def list_passkey_slots(self, user_id: str, *, rp_id: str | None = None) -> list[dict[str, Any]]:
+        """Return raw passkey slots for a given user (optionally filtered by rp_id)."""
+        out: list[dict[str, Any]] = []
+        for slot in self.slots:
+            if slot.get("type") != "passkey":
+                continue
+            if slot.get("user_id") != user_id:
+                continue
+            if rp_id is not None and slot.get("rp_id") != rp_id:
+                continue
+            out.append(slot)
+        return out
+
+    def find_passkey_slot(self, credential_id: str, *, user_id: str | None = None) -> dict[str, Any] | None:
+        """Find a passkey slot by credential_id (and optionally verify ownership by user_id)."""
+        for slot in self.slots:
+            if slot.get("type") != "passkey":
+                continue
+            if slot.get("credential_id") != credential_id:
+                continue
+            if user_id is not None and slot.get("user_id") != user_id:
+                continue
+            return slot
+        return None
+
+    def unwrap_passkey_slot(
+        self,
+        credential_id: str,
+        wrap_secret: bytes,
+        *,
+        user_id: str | None = None,
+    ) -> bytes | None:
+        """Unwrap the 256-bit DEK from a passkey slot using its HKDF wrap secret."""
+        slot = self.find_passkey_slot(credential_id, user_id=user_id)
+        if slot is None:
+            return None
+        try:
+            salt = _b64d(slot["salt"])
+            kek = derive_passkey_kek(wrap_secret, salt)
+            return unwrap_dek(slot, kek)
+        except Exception:
+            return None
+
+    def update_passkey_usage(self, credential_id: str, *, sign_count: int, last_used_at: str) -> bool:
+        """Update monotonic sign_count and last_used_at for a passkey slot."""
+        slot = self.find_passkey_slot(credential_id)
+        if slot is None:
+            return False
+        slot["sign_count"] = int(sign_count)
+        slot["last_used_at"] = last_used_at
+        return True
+
+    def remove_passkey_slot(self, credential_id: str, *, user_id: str) -> bool:
+        """Remove a passkey slot strictly owned by user_id; returns True if deleted."""
+        before = len(self.slots)
+        self.slots = [
+            s
+            for s in self.slots
+            if not (
+                s.get("type") == "passkey"
+                and s.get("credential_id") == credential_id
+                and s.get("user_id") == user_id
+            )
+        ]
+        return len(self.slots) < before
 
     def unlock_for_user(self, user_id: str, passphrase: str) -> bytes | None:
         """Attempt to unwrap DEK for a specific user slot."""

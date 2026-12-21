@@ -499,4 +499,105 @@ describe('v2.24.0 SettingsPage First-Principles Finance System Audit', () => {
       qc.clear();
     }
   });
+
+  it('shows diagnostic banner and Restart Local AI CTA when inference_ok is false', async () => {
+    let restartCalled = 0;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'test-csrf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/system/llm')) {
+        return new Response(
+          JSON.stringify({
+            provider: 'ollama',
+            base_url: 'http://127.0.0.1:11434',
+            model: 'gemma4:e4b',
+            default_model: 'gemma4:e4b',
+            timeout_seconds: 15,
+            recommended_models: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/system/llm/test')) {
+        return new Response(
+          JSON.stringify({
+            reachable: true,
+            provider: 'ollama',
+            base_url: 'http://127.0.0.1:11434',
+            model: 'gemma4:e4b',
+            installed_models: ['gemma4:e4b'],
+            model_available: true,
+            inference_ok: false,
+            resolution_action: 'restart_ollama',
+            resolution_label: 'Restart Local AI',
+            error: 'mlx runner exited unexpectedly: signal: broken pipe',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/system/llm/restart')) {
+        restartCalled += 1;
+        return new Response(
+          JSON.stringify({
+            restarted: true,
+            message: 'Restarted Local Ollama',
+            status: {
+              reachable: true,
+              provider: 'ollama',
+              base_url: 'http://127.0.0.1:11434',
+              model: 'gemma4:e4b',
+              installed_models: ['gemma4:e4b'],
+              model_available: true,
+              inference_ok: true,
+              resolution_action: null,
+              resolution_label: null,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <SettingsPage
+            session={{
+              user: {
+                id: 'u-1',
+                household_id: 'hh-1',
+                email: 'alex@synthetic.example',
+                display_name: 'Alex',
+                role: 'primary',
+              },
+              household: { id: 'hh-1', name: 'Synthetic', base_currency: 'USD' },
+            }}
+            onLockVault={() => {}}
+          />
+        </QueryClientProvider>,
+      );
+
+      fireEvent.click(await screen.findByTestId('test-llm-btn'));
+      const result = await screen.findByTestId('llm-test-result');
+      expect(result).toHaveTextContent('Local AI server responded, but inference failed');
+      expect(result).toHaveTextContent('broken pipe');
+
+      const restartBtn = screen.getByTestId('llm-restart-btn');
+      fireEvent.click(restartBtn);
+      await waitFor(() => {
+        expect(restartCalled).toBe(1);
+        expect(screen.getByTestId('llm-test-result')).toHaveTextContent('Local AI is ready');
+      });
+    } finally {
+      fetchSpy.mockRestore();
+      qc.clear();
+    }
+  });
 });

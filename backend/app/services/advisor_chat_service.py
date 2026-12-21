@@ -468,6 +468,7 @@ def _build_structured_meta(
     citations: list[dict[str, Any]],
     model_used: str | None,
     provider_used: str | None,
+    fallback_reason: str | None = None,
 ) -> dict[str, Any]:
     """Build grounded KPI pills, interactive actions, follow-up chips, and transparent local grounding trace."""
     key_metrics: list[dict[str, str]] = []
@@ -585,6 +586,13 @@ def _build_structured_meta(
                 "detail": "Offline deterministic local summary (zero external calls)",
             }
         )
+        if fallback_reason:
+            grounding_steps.append(
+                {
+                    "label": "Inference Fallback",
+                    "detail": fallback_reason,
+                }
+            )
 
     # Cap KPI strip cleanly at 4 items
     key_metrics = key_metrics[:4]
@@ -807,9 +815,11 @@ def _synthesize_assistant_reply(
         system_prompt=system_prompt,
         messages=chat_history,
     )
+    fallback_reason: str | None = None
     if llm_result is not None:
         reply_text, model_used, provider_used = llm_result
     else:
+        fallback_reason = llm_manager.last_error
         reply_text = _build_deterministic_fallback_answer(
             query=user_query,
             metrics=metrics,
@@ -826,6 +836,7 @@ def _synthesize_assistant_reply(
         citations=citations,
         model_used=model_used,
         provider_used=provider_used,
+        fallback_reason=fallback_reason,
     )
     return reply_text, model_used, provider_used, context_tags, citations, structured_meta
 
