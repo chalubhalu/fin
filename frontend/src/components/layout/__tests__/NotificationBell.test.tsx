@@ -112,6 +112,13 @@ describe('v3.9.2 NotificationBell & Home Stale Banner Removal', () => {
 
       const popover = await screen.findByTestId('notifications-popover');
       expect(popover).toHaveTextContent('529 College Plan needs review');
+      expect(popover).toHaveClass('fixed', 'inset-x-3', 'sm:absolute', 'sm:right-0', 'sm:w-[380px]');
+
+      // Clicking mobile backdrop closes popover
+      fireEvent.click(screen.getByTestId('notifications-backdrop'));
+      expect(screen.queryByTestId('notifications-popover')).toBeNull();
+      fireEvent.click(screen.getByTestId('notifications-bell-btn'));
+      await screen.findByTestId('notifications-popover');
 
       // CTA navigates and closes popover
       fireEvent.click(screen.getByTestId('notification-cta-stale_account:acc-529'));

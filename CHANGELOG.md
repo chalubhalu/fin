@@ -2,6 +2,14 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.9.3] - 2026-12-21
+
+### Fixed
+- **Mobile Notifications Center (`frontend/src/components/layout/NotificationBell.tsx`):**
+  - Switched the Notifications popover on mobile (`< sm`) from an anchored right-aligned box that clipped off the left edge to a viewport-clamped scrollable sheet (`fixed inset-x-3 top-[4.25rem] max-h-[calc(100dvh-6rem)]`) with a tap-to-close backdrop (`notifications-backdrop`), comfortable tap targets, and `min-w-0 break-words` text wrapping.
+  - Kept the anchored `380px` dropdown on desktop (`sm:absolute sm:right-0 sm:w-[380px]`).
+  - Verified on live browser viewports (`1280×800`, `390×844`, and `360×800`) and expanded `NotificationBell.test.tsx`.
+
 ## [3.9.2] - 2026-12-21
 
 ### Improved
