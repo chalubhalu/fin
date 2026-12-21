@@ -168,7 +168,7 @@ describe('v2.26.0 NetWorthChart Dynamic Y-Axis, Intraday Ticks & Overview 1D Bad
 
     // Default 1Y shows both period-change-badge and Today badge
     expect(await screen.findByTestId('realtime-day-change-badge')).toHaveTextContent('Today');
-    expect(await screen.findByTestId('period-change-badge')).toHaveTextContent('(1Y)');
+    expect(await screen.findByTestId('period-change-badge')).toHaveTextContent('1Y');
 
     // First range button renders as "Today" (while keeping API range=1D)
     const rangeSelector = screen.getByTestId('net-worth-range-selector');
@@ -184,7 +184,7 @@ describe('v2.26.0 NetWorthChart Dynamic Y-Axis, Intraday Ticks & Overview 1D Bad
 
     // Switching to 1W restores both badges
     fireEvent.click(screen.getByRole('button', { name: '1W' }));
-    expect(await screen.findByTestId('period-change-badge')).toHaveTextContent('(1W)');
+    expect(await screen.findByTestId('period-change-badge')).toHaveTextContent('1W');
     expect(screen.getByTestId('realtime-day-change-badge')).toHaveTextContent('Today');
   });
 
@@ -316,7 +316,7 @@ describe('v2.26.0 NetWorthChart Dynamic Y-Axis, Intraday Ticks & Overview 1D Bad
         </QueryClientProvider>,
       );
 
-      expect(await screen.findByTestId('period-change-badge')).toHaveTextContent('(1Y)');
+      expect(await screen.findByTestId('period-change-badge')).toHaveTextContent('1Y');
       await waitFor(() => {
         for (const r of ['1D', '1W', '1M', '3M', '5Y', 'ALL']) {
           expect(requestedRanges).toContain(r);

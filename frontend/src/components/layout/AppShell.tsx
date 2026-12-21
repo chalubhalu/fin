@@ -340,26 +340,24 @@ export function AppShell({
               <span className="sm:hidden">{mobileTitle}</span>
               <span className="hidden sm:inline">{pageTitle}</span>
             </h1>
-            <div className="hidden sm:block">
+            <div className="shrink-0">
               <ScopeSwitcher />
             </div>
           </div>
 
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <button
               type="button"
               data-testid="command-palette-trigger"
               onClick={() => setPaletteOpen(true)}
               title="Search & Quick Jump (⌘K)"
               aria-label="Open command palette"
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg border min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 sm:px-2.5 sm:py-1 text-xs font-medium cursor-pointer transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 sm:px-2.5 sm:py-1 text-xs font-medium cursor-pointer transition-colors hover:bg-[var(--bg-surface-subtle)]"
               style={{
-                borderColor: 'var(--border-subtle)',
-                backgroundColor: 'var(--bg-surface-subtle)',
                 color: 'var(--text-secondary)',
               }}
             >
-              <Search className="h-3.5 w-3.5" />
+              <Search className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               <span className="hidden sm:inline">Jump</span>
               <kbd className="hidden sm:inline text-[10px] font-mono-ticker opacity-80">⌘K</kbd>
             </button>
@@ -408,9 +406,8 @@ export function AppShell({
               onClick={togglePrivacyMode}
               title="Toggle Privacy Mode (Shift+P)"
               aria-label={privacyMode ? 'Disable privacy mode' : 'Enable privacy mode'}
-              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 rounded-lg border cursor-pointer transition-colors"
+              className="hidden sm:inline-flex items-center justify-center p-2 rounded-lg cursor-pointer transition-colors hover:bg-[var(--bg-surface-subtle)]"
               style={{
-                borderColor: 'var(--border-subtle)',
                 backgroundColor: privacyMode ? 'var(--brand-subtle)' : 'transparent',
                 color: privacyMode ? 'var(--brand-primary)' : 'var(--text-secondary)',
               }}
@@ -424,9 +421,8 @@ export function AppShell({
               onClick={toggleTheme}
               title="Toggle Light/Dark theme"
               aria-label="Toggle theme"
-              className="hidden sm:inline-flex p-2 rounded-lg border cursor-pointer transition-colors"
+              className="hidden sm:inline-flex p-2 rounded-lg cursor-pointer transition-colors hover:bg-[var(--bg-surface-subtle)]"
               style={{
-                borderColor: 'var(--border-subtle)',
                 color: 'var(--text-secondary)',
               }}
             >
@@ -438,10 +434,10 @@ export function AppShell({
               data-testid="quick-add-btn"
               onClick={onOpenQuickAdd}
               aria-label="Add Account"
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 sm:px-3 sm:py-1.5 text-xs font-medium text-white cursor-pointer transition-colors"
+              className="hidden sm:inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white cursor-pointer transition-colors"
               style={{ backgroundColor: 'var(--brand-primary)' }}
             >
-              <span className="hidden sm:inline">Account</span>
+              <span>Account</span>
               <Plus className="h-4 w-4" />
             </button>
 
@@ -466,9 +462,8 @@ export function AppShell({
               onClick={onLockVault}
               title="Lock Vault (Cmd/Ctrl+Shift+L)"
               aria-label="Lock Vault"
-              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 rounded-lg border cursor-pointer transition-colors"
+              className="hidden sm:inline-flex items-center justify-center p-2 rounded-lg cursor-pointer transition-colors hover:bg-[var(--bg-surface-subtle)]"
               style={{
-                borderColor: 'var(--border-subtle)',
                 color: 'var(--text-secondary)',
               }}
             >
@@ -476,14 +471,6 @@ export function AppShell({
             </button>
           </div>
         </header>
-
-        {/* Mobile Scope Switcher Bar */}
-        <div
-          className="sm:hidden px-4 py-2 border-b flex justify-center"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-        >
-          <ScopeSwitcher />
-        </div>
 
         {/* Main Canvas */}
         <main
@@ -496,9 +483,9 @@ export function AppShell({
 
       {/* Mobile Bottom Tab Bar */}
       <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-20 min-h-16 pb-[env(safe-area-inset-bottom)] border-t grid grid-cols-5"
+        className="md:hidden fixed bottom-0 inset-x-0 z-20 min-h-16 pb-[env(safe-area-inset-bottom)] border-t grid grid-cols-5 backdrop-blur-md"
         style={{
-          backgroundColor: 'var(--bg-surface)',
+          backgroundColor: 'color-mix(in srgb, var(--bg-surface) 92%, transparent)',
           borderColor: 'var(--border-subtle)',
         }}
         aria-label="Mobile navigation"
@@ -592,6 +579,72 @@ export function AppShell({
               </button>
             </div>
 
+            {/* Quick Actions Grid */}
+            <div className="grid grid-cols-4 gap-2">
+              <button
+                type="button"
+                data-testid="mobile-more-privacy-toggle"
+                onClick={togglePrivacyMode}
+                className="flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium cursor-pointer"
+                style={{
+                  borderColor: privacyMode ? 'var(--brand-primary)' : 'var(--border-subtle)',
+                  backgroundColor: privacyMode ? 'var(--brand-subtle)' : 'var(--bg-surface-subtle)',
+                  color: privacyMode ? 'var(--brand-primary)' : 'var(--text-primary)',
+                }}
+              >
+                {privacyMode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                <span>Privacy</span>
+              </button>
+              <button
+                type="button"
+                data-testid="mobile-more-quick-add"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onOpenQuickAdd();
+                }}
+                className="flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium cursor-pointer"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-surface-subtle)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Plus className="h-4 w-4" />
+                <span>Add Acct</span>
+              </button>
+              <button
+                type="button"
+                data-testid="mobile-more-theme-toggle"
+                onClick={toggleTheme}
+                className="flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium cursor-pointer"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-surface-subtle)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+                <span>{theme === 'light' ? 'Dark' : 'Light'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="mobile-more-lock-vault"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onLockVault();
+                }}
+                className="flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium cursor-pointer"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-surface-subtle)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Lock className="h-4 w-4" />
+                <span>Lock</span>
+              </button>
+            </div>
+
             <div className="grid grid-cols-2 gap-2">
               {mobileMoreItems.map((item) => {
                 const Icon = item.icon;
@@ -634,24 +687,6 @@ export function AppShell({
                 );
               })}
             </div>
-
-            <button
-              type="button"
-              data-testid="mobile-more-theme-toggle"
-              onClick={toggleTheme}
-              className="w-full flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-medium cursor-pointer"
-              style={{
-                borderColor: 'var(--border-subtle)',
-                backgroundColor: 'var(--bg-surface-subtle)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <span className="flex items-center gap-2">
-                {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
-                <span>Appearance: {theme === 'light' ? 'Light Mode' : 'Dark Mode'}</span>
-              </span>
-              <span style={{ color: 'var(--brand-primary)' }}>Switch</span>
-            </button>
           </div>
         </div>
       )}

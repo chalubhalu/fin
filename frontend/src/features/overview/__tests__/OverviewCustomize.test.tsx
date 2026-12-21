@@ -202,7 +202,8 @@ describe('v3.1.0 Overview Dashboard Customize Mode', () => {
       const toggleBtn = screen.getByTestId('nw-mobile-controls-toggle');
       const drawer = screen.getByTestId('nw-chart-controls-drawer');
       expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
-      expect(drawer.className).toContain('hidden md:flex');
+      expect(drawer.className).toContain('hidden');
+      expect(drawer.className).not.toContain('md:flex');
 
       fireEvent.click(toggleBtn);
       expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');

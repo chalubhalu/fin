@@ -79,6 +79,8 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
   const queryClient = useQueryClient();
   const [customizeMode, setCustomizeMode] = useState(false);
   const [mobileChartControlsOpen, setMobileChartControlsOpen] = useState(false);
+  const [nwTableView, setNwTableView] = useState(false);
+  const [showOverviewSankey, setShowOverviewSankey] = useState(false);
   const [draggingWidget, setDraggingWidget] = useState<DashboardWidgetId | null>(null);
   const [dragOverWidget, setDragOverWidget] = useState<DashboardWidgetId | null>(null);
   const [range, setRange] = useState<(typeof RANGES)[number]>('1Y');
@@ -518,7 +520,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                   data-testid="nw-mobile-controls-toggle"
                   aria-expanded={mobileChartControlsOpen}
                   onClick={() => setMobileChartControlsOpen((v) => !v)}
-                  className="md:hidden inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer shrink-0"
                   style={{
                     borderColor: mobileChartControlsOpen ? 'var(--brand-primary)' : 'var(--border-subtle)',
                     backgroundColor: mobileChartControlsOpen ? 'var(--brand-subtle)' : 'var(--bg-surface)',
@@ -531,8 +533,8 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
 
                 <div
                   data-testid="nw-chart-controls-drawer"
-                  className={`w-full md:w-auto flex-wrap items-center gap-2 ${
-                    mobileChartControlsOpen ? 'flex pt-1' : 'hidden md:flex'
+                  className={`w-full flex-wrap items-center gap-2 ${
+                    mobileChartControlsOpen ? 'flex pt-1' : 'hidden'
                   }`}
                 >
                   <button
@@ -648,6 +650,19 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                   </button>
                   <button
                     type="button"
+                    data-testid="toggle-nw-table-view"
+                    onClick={() => setNwTableView((v) => !v)}
+                    className="rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: nwTableView ? 'var(--brand-subtle)' : 'transparent',
+                      color: nwTableView ? 'var(--brand-primary)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    {nwTableView ? 'Chart view' : 'Table view'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => onNavigate('forecast')}
                     aria-label="Expand to Forecast & Goals"
                     title="Expand to Forecast & Goals"
@@ -659,135 +674,120 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                 </div>
               </div>
 
-              {/* Row 2: Hero figure + always-mounted badges immediately below Header */}
-              <div className="flex items-center flex-wrap gap-2.5 sm:gap-3 min-h-[44px]">
-                <span className="text-3xl md:text-4xl font-semibold tracking-tight tabular-nums">
+              {/* Row 2: Hero figure + clean single inline delta + tiny muted secondary line */}
+              <div className="space-y-1">
+                <div className="text-[36px] sm:text-[42px] leading-[1.08] font-bold tracking-[-0.03em] tabular-nums">
                   <SensitiveValue
                     kind="money"
                     amountMinor={heroMinor}
                     showCents={false}
                     testId="hero-net-worth"
                   />
-                </span>
-                {range !== '1D' && deltaMinor !== null && (
-                  <span
-                    data-testid="period-change-badge"
-                    aria-hidden={!!hoveredPoint}
-                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium transition-opacity ${
-                      hoveredPoint ? 'opacity-0 invisible pointer-events-none' : ''
-                    }`}
-                    style={{
-                      backgroundColor:
-                        deltaMinor >= 0 ? 'var(--fin-gain-bg)' : 'var(--fin-loss-bg)',
-                      color: deltaMinor >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)',
-                    }}
-                  >
-                    {deltaMinor >= 0 ? (
-                      <TrendingUp className="h-3.5 w-3.5" />
-                    ) : (
-                      <TrendingDown className="h-3.5 w-3.5" />
-                    )}
-                    <SensitiveValue kind="money" amountMinor={deltaMinor} signed showCents={false} />
-                    {deltaBps !== null && deltaBps !== undefined && (
-                      <span className="tabular-nums">({formatBpsPercent(deltaBps, true)})</span>
-                    )}
-                    <span>({range})</span>
-                  </span>
-                )}
-                {nwSeries.data?.cagr_bps != null && (
-                  <span
-                    data-testid="net-worth-cagr-badge"
-                    aria-hidden={!!hoveredPoint}
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums transition-opacity ${
-                      hoveredPoint ? 'opacity-0 invisible pointer-events-none' : ''
-                    }`}
-                    style={{
-                      backgroundColor: 'var(--brand-subtle)',
-                      color: 'var(--brand-primary)',
-                    }}
-                  >
-                    CAGR {formatBpsPercent(nwSeries.data.cagr_bps, true)}
-                  </span>
-                )}
-                {nwRealtime.data &&
-                  (nwRealtime.data.live_priced_count > 0 || realtimeDayMinor !== null) && (
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-h-[20px]">
+                  {range !== '1D' && deltaMinor !== null && (
                     <span
-                      data-testid="realtime-day-change-badge"
+                      data-testid="period-change-badge"
                       aria-hidden={!!hoveredPoint}
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums transition-opacity ${
+                      className={`inline-flex items-center gap-1 text-xs font-semibold tabular-nums transition-opacity ${
                         hoveredPoint ? 'opacity-0 invisible pointer-events-none' : ''
                       }`}
                       style={{
-                        backgroundColor:
-                          (realtimeDayMinor ?? 0) >= 0
-                            ? 'var(--fin-gain-bg)'
-                            : 'var(--fin-loss-bg)',
-                        color:
-                          (realtimeDayMinor ?? 0) >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)',
+                        color: deltaMinor >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)',
                       }}
                     >
-                      {(realtimeDayMinor ?? 0) >= 0 ? (
+                      {deltaMinor >= 0 ? (
                         <TrendingUp className="h-3.5 w-3.5" />
                       ) : (
                         <TrendingDown className="h-3.5 w-3.5" />
                       )}
-                      <SensitiveValue
-                        kind="money"
-                        amountMinor={realtimeDayMinor ?? 0}
-                        signed
-                        showCents={false}
-                      />
-                      {realtimeDayBps !== null && realtimeDayBps !== undefined && (
-                        <span>({formatBpsPercent(realtimeDayBps, true)})</span>
+                      <SensitiveValue kind="money" amountMinor={deltaMinor} signed showCents={false} />
+                      {deltaBps !== null && deltaBps !== undefined && (
+                        <span>({formatBpsPercent(deltaBps, true)})</span>
                       )}
-                      <span>Today</span>
+                      <span className="font-medium" style={{ color: 'var(--text-muted)' }}>
+                        {range}
+                      </span>
                     </span>
                   )}
+                  {(nwRealtime.data?.live_priced_count || realtimeDayMinor !== null || nwSeries.data?.cagr_bps != null) && (
+                    <div
+                      className={`flex flex-wrap items-center gap-2 text-[11px] tabular-nums transition-opacity ${
+                        hoveredPoint ? 'opacity-0 invisible pointer-events-none' : ''
+                      }`}
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {nwRealtime.data &&
+                        (nwRealtime.data.live_priced_count > 0 || realtimeDayMinor !== null) && (
+                          <span data-testid="realtime-day-change-badge">
+                            Today{' '}
+                            <SensitiveValue
+                              kind="money"
+                              amountMinor={realtimeDayMinor ?? 0}
+                              signed
+                              showCents={false}
+                            />
+                            {realtimeDayBps !== null && realtimeDayBps !== undefined && (
+                              <span> ({formatBpsPercent(realtimeDayBps, true)})</span>
+                            )}
+                          </span>
+                        )}
+                      {nwSeries.data?.cagr_bps != null && (
+                        <span data-testid="net-worth-cagr-badge">
+                          {nwRealtime.data &&
+                          (nwRealtime.data.live_priced_count > 0 || realtimeDayMinor !== null)
+                            ? '· '
+                            : ''}
+                          CAGR {formatBpsPercent(nwSeries.data.cagr_bps, true)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
-            {/* Row 3: Net Worth Chart front & center */}
+            {/* Row 3: Pure Continuous Net Worth Chart */}
             <NetWorthChart
               points={nwSeries.data?.points ?? []}
               projectedPoints={includeProjection ? (nwSeries.data?.projected_points ?? []) : []}
               range={nwSeries.data?.range ?? range}
               displayMode={displayMode}
               showAssetsDebt={showAssetsDebt}
+              minimal
+              tableView={nwTableView}
+              onTableViewChange={setNwTableView}
               onHoverPoint={setHoveredPoint}
               onSelectPoint={handleSelectNetWorthPoint}
             />
 
-            {/* Row 4: Full-Width Crisp Timeframe Bar Below Chart */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Row 4: Pill-Free Underline Timeframe Bar + Calm Assets/Liabilities */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
               <div
                 data-testid="net-worth-range-selector"
-                className="flex w-full md:w-auto md:inline-flex rounded-lg p-0.5 border"
-                style={{
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                  borderColor: 'var(--border-subtle)',
-                }}
+                className="flex w-full md:w-auto items-center gap-1"
               >
-                {RANGES.map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => {
-                      setRange(r);
-                      setHoveredPoint(null);
-                    }}
-                    className="flex-1 md:flex-initial text-center px-2 py-1 text-xs font-medium rounded-md cursor-pointer"
-                    style={
-                      range === r
-                        ? {
-                            backgroundColor: 'var(--bg-surface)',
-                            color: 'var(--text-primary)',
-                          }
-                        : { color: 'var(--text-secondary)' }
-                    }
-                  >
-                    {r === '1D' ? 'Today' : r}
-                  </button>
-                ))}
+                {RANGES.map((r) => {
+                  const active = range === r;
+                  return (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => {
+                        setRange(r);
+                        setHoveredPoint(null);
+                      }}
+                      className="flex-1 md:flex-initial text-center px-2.5 py-2 text-xs cursor-pointer border-b-2 transition-colors"
+                      style={{
+                        borderBottomColor: active ? 'var(--brand-primary)' : 'transparent',
+                        color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                        fontWeight: active ? 600 : 500,
+                      }}
+                    >
+                      {r === '1D' ? 'Today' : r}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Row 5: Compact Assets / Liabilities + Untracked pill */}
@@ -1036,12 +1036,75 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                 </div>
 
                 {cf ? (
-                  <CashflowSankey
-                    summary={cf}
-                    scope={scope}
-                    includeTransfers={includeTransfers}
-                    onNavigate={onNavigate}
-                  />
+                  <div className="space-y-3">
+                    {(() => {
+                      const inc = Math.max(0, cf.income_total_minor ?? cf.income_minor);
+                      const exp = Math.abs(cf.expense_total_minor ?? cf.expense_minor);
+                      const saved = Math.max(0, inc - exp);
+                      const denom = Math.max(1, inc, exp);
+                      const expPct = Math.min(100, Math.round((exp / denom) * 100));
+                      const savedPct = Math.max(0, 100 - expPct);
+                      return (
+                        <div className="space-y-1.5">
+                          <div
+                            className="h-2.5 w-full rounded-full overflow-hidden flex"
+                            style={{ backgroundColor: 'var(--bg-surface-subtle)' }}
+                            aria-label="Income vs expenses flow ratio"
+                          >
+                            <div
+                              className="h-full"
+                              style={{ width: `${expPct}%`, backgroundColor: '#F97316' }}
+                            />
+                            <div
+                              className="h-full"
+                              style={{ width: `${savedPct}%`, backgroundColor: '#10B981' }}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <button
+                              type="button"
+                              data-testid="overview-sankey-toggle"
+                              onClick={() => setShowOverviewSankey((v) => !v)}
+                              className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer"
+                              style={{
+                                borderColor: showOverviewSankey
+                                  ? 'var(--brand-primary)'
+                                  : 'var(--border-subtle)',
+                                backgroundColor: showOverviewSankey
+                                  ? 'var(--brand-subtle)'
+                                  : 'transparent',
+                                color: showOverviewSankey
+                                  ? 'var(--brand-primary)'
+                                  : 'var(--text-secondary)',
+                              }}
+                            >
+                              <span>{showOverviewSankey ? 'Hide Flow Diagram' : 'Show Flow Diagram'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCashflowFocusTab('sankey');
+                                onNavigate('cashflow');
+                              }}
+                              className="text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                              style={{ color: 'var(--brand-primary)' }}
+                            >
+                              <span>Open Cashflow</span>
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                    {showOverviewSankey && (
+                      <CashflowSankey
+                        summary={cf}
+                        scope={scope}
+                        includeTransfers={includeTransfers}
+                        onNavigate={onNavigate}
+                      />
+                    )}
+                  </div>
                 ) : (
                   <div className="text-xs py-6 text-center" style={{ color: 'var(--text-muted)' }}>
                     Cash flow summary loads automatically when transaction or plan data is ready.

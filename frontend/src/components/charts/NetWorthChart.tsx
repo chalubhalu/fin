@@ -95,6 +95,9 @@ interface NetWorthChartProps {
   range?: string;
   displayMode?: 'currency' | 'percent';
   showAssetsDebt: boolean;
+  minimal?: boolean;
+  tableView?: boolean;
+  onTableViewChange?: (v: boolean) => void;
   onHoverPoint?: (point: NetWorthPoint | null) => void;
   onSelectPoint?: ((point: NetWorthPoint) => void) | undefined;
   onSelectDate?: ((date: string) => void) | undefined;
@@ -106,11 +109,23 @@ function NetWorthChartImpl({
   range,
   displayMode = 'currency',
   showAssetsDebt,
+  minimal = false,
+  tableView: controlledTableView,
+  onTableViewChange,
   onHoverPoint,
   onSelectPoint,
   onSelectDate,
 }: NetWorthChartProps) {
-  const [tableView, setTableView] = useState(false);
+  const [internalTableView, setInternalTableView] = useState(false);
+  const tableView = controlledTableView ?? internalTableView;
+  const setTableView = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(tableView) : next;
+    if (onTableViewChange) {
+      onTableViewChange(resolved);
+    } else {
+      setInternalTableView(resolved);
+    }
+  };
   const lastHoveredDateRef = useRef<string | null>(null);
   const privacyMode = useUiStore((s) => s.privacyMode);
   const strictPrivacyCharts = useUiStore((s) => s.strictPrivacyCharts);
@@ -181,35 +196,37 @@ function NetWorthChartImpl({
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            Click any date to inspect accounts
-          </span>
-          {hasStale && (
-            <span
-              data-testid="networth-stale-pill"
-              className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
-              style={{
-                borderColor: 'var(--border-subtle)',
-                backgroundColor: 'var(--status-stale-bg)',
-                color: 'var(--status-stale)',
-              }}
-            >
-              Some accounts pending refresh
+      {!minimal && (
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              Click any date to inspect accounts
             </span>
-          )}
+            {hasStale && (
+              <span
+                data-testid="networth-stale-pill"
+                className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--status-stale-bg)',
+                  color: 'var(--status-stale)',
+                }}
+              >
+                Some accounts pending refresh
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setTableView((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 min-h-[36px] sm:min-h-0 rounded-md cursor-pointer"
+            style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-surface-subtle)' }}
+          >
+            <Table className="h-3.5 w-3.5" />
+            <span>{tableView ? 'Chart view' : 'Table view'}</span>
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setTableView((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 min-h-[36px] sm:min-h-0 rounded-md cursor-pointer"
-          style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-surface-subtle)' }}
-        >
-          <Table className="h-3.5 w-3.5" />
-          <span>{tableView ? 'Chart view' : 'Table view'}</span>
-        </button>
-      </div>
+      )}
 
       {tableView ? (
         <div className="max-h-[220px] overflow-auto rounded-lg border" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -286,7 +303,9 @@ function NetWorthChartImpl({
                     <stop offset="100%" stopColor="var(--brand-primary)" stopOpacity={0} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid vertical={false} stroke="var(--border-subtle)" strokeOpacity={0.55} />
+                {!minimal && (
+                  <CartesianGrid vertical={false} stroke="var(--border-subtle)" strokeOpacity={0.55} />
+                )}
                 <XAxis
                   dataKey="date"
                   tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
@@ -295,23 +314,25 @@ function NetWorthChartImpl({
                   tickLine={false}
                   minTickGap={40}
                 />
-                <YAxis
-                  orientation="right"
-                  domain={yDomain}
-                  tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                  axisLine={false}
-                  tickLine={false}
-                  width={52}
-                  tickFormatter={(v: number) =>
-                    privacyMode
-                      ? displayMode === 'percent'
-                        ? '••%'
-                        : '$•••'
-                      : displayMode === 'percent'
-                        ? `${v >= 0 ? '+' : ''}${v.toFixed(0)}%`
-                        : formatMinorCompact(v)
-                  }
-                />
+                {!minimal && (
+                  <YAxis
+                    orientation="right"
+                    domain={yDomain}
+                    tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={52}
+                    tickFormatter={(v: number) =>
+                      privacyMode
+                        ? displayMode === 'percent'
+                          ? '••%'
+                          : '$•••'
+                        : displayMode === 'percent'
+                          ? `${v >= 0 ? '+' : ''}${v.toFixed(0)}%`
+                          : formatMinorCompact(v)
+                    }
+                  />
+                )}
                 <Tooltip
                   wrapperStyle={{ maxWidth: 'calc(100vw - 2rem)', zIndex: 20 }}
                   cursor={{ stroke: 'var(--border-strong)', strokeWidth: 1 }}

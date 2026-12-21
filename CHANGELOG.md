@@ -2,6 +2,15 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.11.0] - 2026-12-21
+
+### Improved
+- **Robinhood × Monarch Calm Low-Chrome Redesign (Unified Mobile-First + Desktop Parity):**
+  - **Flat Low-Drama Design Tokens (`frontend/src/index.css`):** Softened canvas/surface contrast (`--bg-canvas: #F6F7F9` / `#0B0E14`, `--border-subtle: #EAECEF` / `#1E2433`) and removed heavy card shadows (`--shadow-card: none`).
+  - **Single-Row Header & De-Crowded Mobile Chrome (`frontend/src/components/layout/AppShell.tsx`):** Removed the separate 48px mobile Scope Switcher bar (inline compact `ScopeSwitcher` in header instead), trimmed mobile header actions to 2 borderless ghost icons (`Search` + `NotificationBell`), moved `Privacy`, `Add Account`, `Theme`, and `Lock Vault` into a Quick Actions grid inside `More`, and added subtle `backdrop-blur-md` frosting on the 5-slot bottom bar (**Overview · Taxes · Advisor · Plan · More**).
+  - **Pure Net Worth Hero (`frontend/src/features/overview/OverviewPage.tsx`, `frontend/src/components/charts/NetWorthChart.tsx`):** Enlarged hero balance (`text-[36px] sm:text-[42px]`), replaced 3 stacked colored pills with 1 inline delta line + tiny muted `Today · CAGR` caption, added `minimal` continuous curve mode (zero gridlines/Y-axis clutter/helper caption on hero), switched timeframe selector to pill-free underline tabs, and collapsed chart `Options` by default on both mobile and desktop (with `Table view` inside `Options`).
+  - **Glanceable Cash Flow Snapshot (`frontend/src/features/overview/OverviewPage.tsx`):** Added a crisp proportional Income / Expenses / Net saved flow bar with an expandable `"Show Flow Diagram"` toggle (`overview-sankey-toggle`, collapsed by default on both mobile and desktop) so Home stays calm and scannable.
+
 ## [3.10.0] - 2026-12-21
 
 ### Added
