@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { IncomeReconciliationSchema } from './planning';
 
 export const TaxFilingStatusCatalogItemSchema = z.object({
   code: z.string(),
@@ -298,5 +299,6 @@ export const TaxEstimateResponseSchema = z.object({
   fica_total_liability_minor: z.number().int().optional(),
   federal: TaxJurisdictionSummarySchema.optional(),
   filed_return: TaxFiledReturnSchema.nullable().optional(),
+  income_reconciliation: IncomeReconciliationSchema.nullable().optional(),
 });
 export type TaxEstimateResponse = z.infer<typeof TaxEstimateResponseSchema>;

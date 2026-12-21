@@ -821,6 +821,14 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
       fireEvent.change(input, { target: { value: 'Check my VTI and W-2' } });
       fireEvent.click(screen.getByTestId('advisor-send-btn'));
 
+      // Sources footer is collapsed by default and expands on tap
+      const sourcesToggle = await screen.findByTestId('advisor-sources-toggle');
+      expect(sourcesToggle).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByTestId('advisor-source-strip')).toBeNull();
+      fireEvent.click(sourcesToggle);
+      expect(sourcesToggle).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByTestId('advisor-source-strip')).toHaveTextContent('Portfolio Holdings');
+
       // Inline citation [1] opens Live Ledger popover and navigates
       const cite1 = await screen.findByTestId('inline-citation-1');
       fireEvent.click(cite1);

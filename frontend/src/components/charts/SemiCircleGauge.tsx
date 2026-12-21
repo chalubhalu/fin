@@ -51,7 +51,7 @@ function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId }: SemiCircleG
   return (
     <section
       data-testid={testId}
-      className="rounded-[14px] border p-4 space-y-3"
+      className="rounded-2xl border p-4 sm:p-5 space-y-3"
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-subtle)',
@@ -101,7 +101,7 @@ function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId }: SemiCircleG
       ) : (
         <>
           <div className="relative flex justify-center">
-            <svg viewBox="0 0 220 125" className="w-full max-w-[240px] h-auto" role="img" aria-label={title}>
+            <svg viewBox="0 0 220 125" className="w-full max-w-[200px] h-auto" role="img" aria-label={title}>
               <path
                 d={describeArc(110, 110, 84, 180, 360)}
                 fill="none"
@@ -139,7 +139,7 @@ function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId }: SemiCircleG
                   {hovered ? (
                     <>
                       <div
-                        className="text-[10px] uppercase tracking-wider font-semibold max-w-[120px] truncate mx-auto"
+                        className="text-[10px] uppercase tracking-wider font-semibold mx-auto"
                         style={{ color: 'var(--text-muted)' }}
                       >
                         {hovered.label}
@@ -166,26 +166,39 @@ function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId }: SemiCircleG
             })()}
           </div>
 
-          <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
+          <div className="space-y-2.5 text-xs">
             {nonZero.map((b) => {
               const dimmed = hoveredKey !== null && hoveredKey !== b.key;
+              const barPct = Math.max(2, Math.min(100, Math.round(b.pct_bps / 100)));
               return (
                 <div
                   key={b.key}
                   onMouseEnter={() => setHoveredKey(b.key)}
                   onMouseLeave={() => setHoveredKey(null)}
-                  className="flex items-center justify-between gap-2 cursor-pointer"
+                  className="space-y-1 cursor-pointer"
                   style={{ opacity: dimmed ? 0.45 : 1 }}
                 >
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: b.color }} />
-                    <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
-                      {b.label}
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: b.color }} />
+                      <span className="font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>
+                        {b.label}
+                      </span>
                     </span>
-                  </span>
-                  <span className="font-semibold tabular-nums shrink-0">
-                    {formatBpsPercent(b.pct_bps)}
-                  </span>
+                    <span className="font-semibold tabular-nums shrink-0 text-right">
+                      <SensitiveValue kind="money" amountMinor={b.value_minor} showCents={false} />{' '}
+                      <span style={{ color: 'var(--text-muted)' }}>({formatBpsPercent(b.pct_bps)})</span>
+                    </span>
+                  </div>
+                  <div
+                    className="h-1.5 w-full rounded-full overflow-hidden"
+                    style={{ backgroundColor: 'var(--bg-surface-subtle)' }}
+                  >
+                    <div
+                      className="h-full rounded-full"
+                      style={{ width: `${barPct}%`, backgroundColor: b.color }}
+                    />
+                  </div>
                 </div>
               );
             })}

@@ -111,6 +111,7 @@ export function AdvisorChatPanel({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [addedActionIds, setAddedActionIds] = useState<Record<string, boolean>>({});
   const [openCitation, setOpenCitation] = useState<{ msgId: string; index: number } | null>(null);
+  const [expandedSourcesMsgId, setExpandedSourcesMsgId] = useState<string | null>(null);
   const [streaming, setStreaming] = useState<StreamingState | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -925,29 +926,6 @@ export function AdvisorChatPanel({
                   }
                 />
 
-                {citations.length > 0 && (
-                  <AdvisorSourceStrip
-                    citations={citations}
-                    activeIdx={openCitation?.msgId === m.id ? openCitation.index : null}
-                    onSelect={(idx) =>
-                      setOpenCitation((prev) =>
-                        prev && prev.msgId === m.id && prev.index === idx
-                          ? null
-                          : { msgId: m.id, index: idx },
-                      )
-                    }
-                  />
-                )}
-
-                {activeCitation && (
-                  <CitationPopover
-                    citation={activeCitation}
-                    onClose={() => setOpenCitation(null)}
-                    onOpenDocument={(docId) => setPreviewDocId(docId)}
-                    onNavigate={onNavigate}
-                  />
-                )}
-
                 {/* 1 Hairline Action Row */}
                 <div
                   className="flex flex-wrap items-center gap-2 pt-1 text-[11px]"
@@ -983,6 +961,22 @@ export function AdvisorChatPanel({
                         className={`h-3 w-3 ${regenerateMessage.isPending ? 'animate-spin' : ''}`}
                       />
                       <span>Regenerate</span>
+                    </button>
+                  )}
+
+                  {citations.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="advisor-sources-toggle"
+                      aria-expanded={expandedSourcesMsgId === m.id}
+                      onClick={() =>
+                        setExpandedSourcesMsgId((prev) => (prev === m.id ? null : m.id))
+                      }
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 cursor-pointer hover:underline"
+                    >
+                      <span>
+                        Sources ({citations.length}) {expandedSourcesMsgId === m.id ? '▴' : '▾'}
+                      </span>
                     </button>
                   )}
 
@@ -1027,6 +1021,29 @@ export function AdvisorChatPanel({
                     </span>
                   )}
                 </div>
+
+                {citations.length > 0 && expandedSourcesMsgId === m.id && (
+                  <AdvisorSourceStrip
+                    citations={citations}
+                    activeIdx={openCitation?.msgId === m.id ? openCitation.index : null}
+                    onSelect={(idx) =>
+                      setOpenCitation((prev) =>
+                        prev && prev.msgId === m.id && prev.index === idx
+                          ? null
+                          : { msgId: m.id, index: idx },
+                      )
+                    }
+                  />
+                )}
+
+                {activeCitation && (
+                  <CitationPopover
+                    citation={activeCitation}
+                    onClose={() => setOpenCitation(null)}
+                    onOpenDocument={(docId) => setPreviewDocId(docId)}
+                    onNavigate={onNavigate}
+                  />
+                )}
 
                 {/* Contextual Follow-Up Chips */}
                 {isLastAssistant && !streaming && m.follow_ups.length > 0 && (

@@ -210,6 +210,9 @@ describe('v3.1.0 Overview Dashboard Customize Mode', () => {
       expect(drawer.className).toContain('flex');
       fireEvent.click(toggleBtn);
       expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+
+      // v3.12.0: Account-type gauge removed
+      expect(screen.queryByTestId('gauge-account-type')).toBeNull();
     } finally {
       qc.clear();
     }

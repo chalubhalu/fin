@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ViewScopeSchema } from './common';
+import { IncomeReconciliationSchema } from './planning';
 
 export const CategoryDTOSchema = z.object({
   id: z.string(),
@@ -335,6 +336,7 @@ export const CashflowModelResponseSchema = z.object({
   sporadic_buckets: z.array(CashflowSporadicBucketSchema),
   investment_allocations: z.array(CashflowInvestmentAllocationSchema).default([]),
   summary: CashflowModelSummarySchema,
+  income_reconciliation: IncomeReconciliationSchema.nullable().optional(),
 });
 export type CashflowModelResponse = z.infer<typeof CashflowModelResponseSchema>;
 

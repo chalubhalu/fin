@@ -548,6 +548,9 @@ def build_financial_context_snapshot(
             + (", HSA State Non-Conforming" if tx.get("hsa_state_nonconforming") else "")
             + (", Filed Return On File" if tx.get("filed_return") else "")
         )
+        rec_info = tx.get("income_reconciliation")
+        if isinstance(rec_info, dict) and rec_info.get("status") not in ("reconciled", "no_data", None):
+            tx_detail += f" | Income Reconciliation ({rec_info.get('status')}): {rec_info.get('summary')}"
         _make_ledger_slice("tax", f"Tax Estimate ({tax_year})", st_lbl, tx_snippet, tx_detail, "/tax")
         tags.append("Taxes")
     except Exception as exc:

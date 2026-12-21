@@ -2,6 +2,28 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.12.0] - 2026-12-21
+
+### Added
+- **10-Year Asset-Weighted Return Modeling (`backend/app/services/projection_service.py`):**
+  - Added cited `2016–2025` trailing 10-year annualized total-return ETF benchmarks (`HISTORICAL_10Y_BENCHMARKS`: `VTI`, `VXUS`, `BND`, `SGOV`, `VNQ`, conservative `BTC` cap, `AOR`) and `compute_10y_weighted_return(db, ctx, scope)` weighting exact live holdings and non-investment asset balances (with balanced `60/40` fallback on empty vaults).
+  - Exposed `historical_10y_model` in both `get_assumptions_payload()` and `simulate_forecast()`, and defaulted `ProjectionSettings.unified_return_bps` from the user's 10Y weighted asset mix when no custom setting is saved yet.
+- **Structural Cashflow ↔ Tax Income Reconciliation (`backend/app/services/income_reconciliation.py`, `IncomeReconciliationBanner.tsx`):**
+  - Added a single shared read-only reconciliation check comparing Cashflow Model active income streams & annualized gross against Tax Engine paystub/W-2/filed-return sources (`missing_tax_w2`, `missing_cashflow_stream`, `rsu_gap`, `amount_drift`, `reconciled`, `no_data`).
+  - Wired into `compute_tax_estimate()`, `get_cashflow_model()`, `advisor_chat_service.py`, `TaxPage.tsx`, and `CashflowModeler.tsx` — surfacing a calm banner with a 1-click resolution CTA only when sources diverge.
+- **UI/UX Critique & Standing Product Principles (`docs/ux/ui-critique-robinhood-monarch.md`):**
+  - Codified 7 standing Fin product/UX principles benchmarked against Robinhood, Monarch Money, and Antigravity / Gemini / Muse.
+
+### Improved
+- **Allocation by Asset Type (`SemiCircleGauge.tsx`, `OverviewPage.tsx`, `PortfolioPage.tsx`):**
+  - Removed the unhelpful **Allocation by Account type** gauge from both Overview and Portfolio.
+  - Redesigned **Allocation by Asset type** with a spacious `max-w-[200px]` arc readout and full-width single-column non-truncated breakdown rows with proportional fill bars.
+- **Wealthfront/Monarch-Style Plan Default (`ForecastPage.tsx`):**
+  - Inverted the Plan view so the Projected Net Worth hero figure, `Real | Nominal` toggle, and projection chart appear **above the fold**.
+  - Moved sliders, per-account overrides, the **10-Year Historical Return Breakdown** (with 1-click `"Use 10Y Mix"` button), and benchmarks below inside a collapsed **`Assumptions & Modeling`** section (unified mobile & desktop parity).
+- **Minimal Antigravity / Gemini / Muse Advisor Source Footer (`AdvisorChatPanel.tsx`):**
+  - Replaced the multi-row wrapping citation pill wall with a quiet single-line expandable **`Sources (N)`** toggle inline beside `Copy · Regenerate` (inline `[1]`, `[2]` pills inside prose remain directly clickable).
+
 ## [3.11.1] - 2026-12-21
 
 ### Fixed

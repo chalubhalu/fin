@@ -89,7 +89,8 @@ def test_cashflow_fed_forecast_us_benchmark_and_milestones(tmp_path: Path) -> No
         assert asum["cashflow_monthly_savings_low_minor"] == 930_000
         assert asum["cashflow_monthly_savings_high_minor"] == 1_050_000
         assert asum["use_unified_return"] is True
-        assert asum["unified_return_bps"] == 700
+        assert asum["unified_return_bps"] == data["historical_10y_model"]["weighted_return_10y_bps"]
+        assert 300 <= asum["unified_return_bps"] <= 1400
         assert data["ending_nominal_net_worth_minor"] > data["starting_net_worth_minor"]
 
         # Verify Federal Reserve SCF US benchmark

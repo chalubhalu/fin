@@ -878,18 +878,12 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
             );
           } else if (widgetId === 'portfolio_summary') {
             content = (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 gap-4">
                 <SemiCircleGauge
                   title="Allocation by Asset type"
                   buckets={portfolioQuery.data?.allocation_by_asset_type ?? []}
                   totalMinor={portfolioQuery.data?.total_value_minor ?? 0}
                   testId="gauge-asset-type"
-                />
-                <SemiCircleGauge
-                  title="Allocation by Account type"
-                  buckets={portfolioQuery.data?.allocation_by_account_type ?? []}
-                  totalMinor={portfolioQuery.data?.total_value_minor ?? 0}
-                  testId="gauge-account-type"
                 />
               </div>
             );

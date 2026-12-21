@@ -41,6 +41,170 @@ DEFAULT_RETURN_BPS_BY_CLASS: dict[str, int] = {
     "loan": 0,
 }
 
+# Trailing 10-year annualized total-return index/ETF proxies (2016-2025, integer basis points)
+HISTORICAL_10Y_PERIOD_LABEL = "2016–2025 10Y annualized total return"
+HISTORICAL_10Y_SOURCE_CITATION = (
+    "Trailing 10Y annualized total-return ETF proxies (VTI, VXUS, BND, SGOV, VNQ; crypto capped at 15.0%)"
+)
+HISTORICAL_10Y_BENCHMARKS: dict[str, dict[str, Any]] = {
+    "us_equity": {"label": "US Equities", "proxy_ticker": "VTI", "return_10y_bps": 1280},
+    "intl_equity": {"label": "International Equities", "proxy_ticker": "VXUS", "return_10y_bps": 720},
+    "fixed_income": {"label": "Fixed Income & Bonds", "proxy_ticker": "BND", "return_10y_bps": 190},
+    "cash": {"label": "Cash & T-Bills", "proxy_ticker": "SGOV", "return_10y_bps": 220},
+    "real_estate": {"label": "Real Estate & Real Assets", "proxy_ticker": "VNQ", "return_10y_bps": 540},
+    "crypto": {"label": "Crypto (Capped)", "proxy_ticker": "BTC", "return_10y_bps": 1500},
+    "other": {"label": "Other Assets", "proxy_ticker": "AOR", "return_10y_bps": 550},
+}
+
+
+def _normalize_10y_asset_bucket(raw_class: str | None) -> str:
+    c = (raw_class or "").strip().lower()
+    if c in ("us_equity", "us_equities", "us_etfs", "us_stocks", "equity", "equities", "stock", "stocks", "etf"):
+        return "us_equity"
+    if c in ("intl_equity", "intl_equities", "international", "international_equity", "developed_intl", "emerging_markets"):
+        return "intl_equity"
+    if c in ("fixed_income", "bond", "bonds", "treasury", "treasuries", "municipal_bond"):
+        return "fixed_income"
+    if c in ("cash", "depository", "money_market", "cash_equivalents", "checking", "savings"):
+        return "cash"
+    if c in ("real_estate", "real_asset", "reit", "property", "housing"):
+        return "real_estate"
+    if c in ("crypto", "cryptocurrency", "digital_asset"):
+        return "crypto"
+    return "other"
+
+
+def compute_10y_weighted_return(
+    db: Session,
+    ctx: ViewerContext,
+    scope: ScopeType = "household",
+) -> dict[str, Any]:
+    """Compute exact Decimal asset-weighted 10-year historical return across holdings & non-investment assets."""
+    from app.services.analytics.portfolio import compute_portfolio
+
+    bucket_values: dict[str, int] = {}
+    accounts = [
+        a
+        for a in db.scalars(scoped_accounts_stmt(ctx, scope))
+        if a.is_active and not a.is_hidden and not a.is_liability and (a.currency or "USD").upper() == "USD"
+    ]
+    rt = compute_realtime_net_worth(db, ctx, scope)
+    rt_value_by_acc = {row["account_id"]: int(row["value_minor"]) for row in rt.get("accounts", [])}
+
+    _p_sum, holdings = compute_portfolio(db, ctx, scope)
+    held_acc_ids: set[str] = set()
+    for h in holdings:
+        if str(h.get("quote_source") or "").lower() == "account_balance":
+            continue
+        mv = int(h.get("market_value_minor") or 0)
+        if mv <= 0:
+            continue
+        aid = h.get("account_id")
+        if aid:
+            held_acc_ids.add(str(aid))
+        b_key = _normalize_10y_asset_bucket(h.get("asset_class") or h.get("asset_type"))
+        bucket_values[b_key] = bucket_values.get(b_key, 0) + mv
+
+    for a in accounts:
+        if a.id in held_acc_ids:
+            continue
+        split_bps = get_account_split_bps(db, a, ctx.user_id, scope)
+        val_minor = max(0, rt_value_by_acc.get(a.id, attribute_minor(a.current_balance_minor or 0, split_bps)))
+        if val_minor <= 0:
+            continue
+        cls = (a.account_class or "").lower()
+        if cls == "depository":
+            b_key = "cash"
+        elif cls == "real_asset":
+            b_key = "real_estate"
+        elif cls == "crypto":
+            b_key = "crypto"
+        elif cls in ("investment", "retirement", "529", "hsa"):
+            b_key = "us_equity"
+        else:
+            b_key = "other"
+        bucket_values[b_key] = bucket_values.get(b_key, 0) + val_minor
+
+    total_assets_minor = sum(bucket_values.values())
+    if total_assets_minor <= 0:
+        eq_meta = HISTORICAL_10Y_BENCHMARKS["us_equity"]
+        bd_meta = HISTORICAL_10Y_BENCHMARKS["fixed_income"]
+        eq_contrib = int((Decimal(6000) * Decimal(eq_meta["return_10y_bps"]) / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        bd_contrib = int((Decimal(4000) * Decimal(bd_meta["return_10y_bps"]) / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        return {
+            "basis": "default_60_40",
+            "period_label": HISTORICAL_10Y_PERIOD_LABEL,
+            "source_citation": HISTORICAL_10Y_SOURCE_CITATION,
+            "weighted_return_10y_bps": eq_contrib + bd_contrib,
+            "total_assets_minor": 0,
+            "buckets": [
+                {
+                    "asset_class": "us_equity",
+                    "label": eq_meta["label"],
+                    "proxy_ticker": eq_meta["proxy_ticker"],
+                    "value_minor": 0,
+                    "weight_bps": 6000,
+                    "return_10y_bps": eq_meta["return_10y_bps"],
+                    "contribution_bps": eq_contrib,
+                },
+                {
+                    "asset_class": "fixed_income",
+                    "label": bd_meta["label"],
+                    "proxy_ticker": bd_meta["proxy_ticker"],
+                    "value_minor": 0,
+                    "weight_bps": 4000,
+                    "return_10y_bps": bd_meta["return_10y_bps"],
+                    "contribution_bps": bd_contrib,
+                },
+            ],
+        }
+
+    ordered_items = sorted(bucket_values.items(), key=lambda kv: kv[1], reverse=True)
+    buckets: list[dict[str, Any]] = []
+    weight_sum = 0
+    for b_key, val_minor in ordered_items:
+        meta = HISTORICAL_10Y_BENCHMARKS.get(b_key, HISTORICAL_10Y_BENCHMARKS["other"])
+        w_bps = int(
+            (Decimal(val_minor) * Decimal(10000) / Decimal(total_assets_minor)).quantize(
+                Decimal("1"), rounding=ROUND_HALF_EVEN
+            )
+        )
+        weight_sum += w_bps
+        buckets.append(
+            {
+                "asset_class": b_key,
+                "label": meta["label"],
+                "proxy_ticker": meta["proxy_ticker"],
+                "value_minor": val_minor,
+                "weight_bps": w_bps,
+                "return_10y_bps": int(meta["return_10y_bps"]),
+                "contribution_bps": 0,
+            }
+        )
+
+    # Adjust largest bucket by exact rounding residual so weights sum strictly to 10000 bps
+    if buckets and weight_sum != 10000:
+        buckets[0]["weight_bps"] += 10000 - weight_sum
+
+    weighted_num = Decimal(0)
+    for b in buckets:
+        b["contribution_bps"] = int(
+            (Decimal(b["weight_bps"]) * Decimal(b["return_10y_bps"]) / Decimal(10000)).quantize(
+                Decimal("1"), rounding=ROUND_HALF_EVEN
+            )
+        )
+        weighted_num += Decimal(b["weight_bps"]) * Decimal(b["return_10y_bps"])
+
+    weighted_return_10y_bps = int((weighted_num / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+    return {
+        "basis": "10y_weighted_asset_mix",
+        "period_label": HISTORICAL_10Y_PERIOD_LABEL,
+        "source_citation": HISTORICAL_10Y_SOURCE_CITATION,
+        "weighted_return_10y_bps": weighted_return_10y_bps,
+        "total_assets_minor": total_assets_minor,
+        "buckets": buckets,
+    }
+
 # Federal Reserve Survey of Consumer Finances (SCF) US Household Net Worth Percentiles (in minor cents)
 _FED_SCF_BRACKETS: list[tuple[str, int, int, int, int, int, int, int, int, int, int]] = [
     # (label, min_age, max_age, p50, p75, p90, p95, p99, p99_5, p99_9, p99_99)
@@ -133,9 +297,19 @@ def compute_us_benchmark(members: list[User], current_nw_minor: int, projected_n
     }
 
 
-def get_or_create_projection_settings(db: Session, household_id: str) -> ProjectionSettings:
+def get_or_create_projection_settings(
+    db: Session,
+    household_id: str,
+    *,
+    default_unified_return_bps: int | None = None,
+) -> ProjectionSettings:
     ps = db.scalar(select(ProjectionSettings).where(ProjectionSettings.household_id == household_id))
     if ps is None:
+        seeded_ret = (
+            max(300, min(1400, int(default_unified_return_bps)))
+            if default_unified_return_bps is not None
+            else 700
+        )
         stmt = (
             sqlite_insert(ProjectionSettings)
             .values(
@@ -146,7 +320,7 @@ def get_or_create_projection_settings(db: Session, household_id: str) -> Project
                 use_cashflow_savings=True,
                 cashflow_scenario="typical",
                 use_unified_return=True,
-                unified_return_bps=700,
+                unified_return_bps=seeded_ret,
             )
             .on_conflict_do_nothing(index_elements=["household_id"])
         )
@@ -158,7 +332,12 @@ def get_or_create_projection_settings(db: Session, household_id: str) -> Project
 
 
 def get_assumptions_payload(db: Session, ctx: ViewerContext, scope: ScopeType = "household") -> dict[str, Any]:
-    ps = get_or_create_projection_settings(db, ctx.household_id)
+    hist_10y = compute_10y_weighted_return(db, ctx, scope)
+    ps = get_or_create_projection_settings(
+        db,
+        ctx.household_id,
+        default_unified_return_bps=hist_10y["weighted_return_10y_bps"],
+    )
     accounts = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
     rt = compute_realtime_net_worth(db, ctx, scope)
     rt_value_by_acc = {row["account_id"]: int(row["value_minor"]) for row in rt.get("accounts", [])}
@@ -195,6 +374,7 @@ def get_assumptions_payload(db: Session, ctx: ViewerContext, scope: ScopeType = 
         "inflation_bps": ps.inflation_bps,
         "horizon_years": ps.horizon_years,
         "account_assumptions": acct_assumptions,
+        "historical_10y_model": hist_10y,
     }
 
 
@@ -358,7 +538,12 @@ def simulate_forecast(
     if cached is not None and (now_ts - cached[0]) < _PROJECTION_CACHE_TTL_SECONDS:
         return copy.deepcopy(cached[1])
 
-    ps = get_or_create_projection_settings(db, ctx.household_id)
+    hist_10y = compute_10y_weighted_return(db, ctx, scope)
+    ps = get_or_create_projection_settings(
+        db,
+        ctx.household_id,
+        default_unified_return_bps=hist_10y["weighted_return_10y_bps"],
+    )
     inflation_bps = override_inflation_bps if override_inflation_bps is not None else ps.inflation_bps
     horizon_years = override_horizon_years if override_horizon_years is not None else ps.horizon_years
     use_cashflow_savings = (
@@ -622,6 +807,7 @@ def simulate_forecast(
             "horizon_years": horizon_years,
         },
         "us_benchmark": us_benchmark,
+        "historical_10y_model": hist_10y,
         "milestones_summary": milestones_summary,
         "points": points,
     }

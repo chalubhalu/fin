@@ -10,6 +10,40 @@ export const AccountAssumptionSchema = z.object({
   monthly_contribution_minor: z.number().int(),
 });
 
+export const Historical10yBucketSchema = z.object({
+  asset_class: z.string(),
+  label: z.string(),
+  proxy_ticker: z.string(),
+  value_minor: z.number().int(),
+  weight_bps: z.number().int(),
+  return_10y_bps: z.number().int(),
+  contribution_bps: z.number().int(),
+});
+export type Historical10yBucket = z.infer<typeof Historical10yBucketSchema>;
+
+export const Historical10yModelSchema = z.object({
+  basis: z.string(),
+  period_label: z.string(),
+  source_citation: z.string(),
+  weighted_return_10y_bps: z.number().int(),
+  total_assets_minor: z.number().int(),
+  buckets: z.array(Historical10yBucketSchema).default([]),
+});
+export type Historical10yModel = z.infer<typeof Historical10yModelSchema>;
+
+export const IncomeReconciliationSchema = z.object({
+  status: z.string(),
+  cashflow_stream_count: z.number().int(),
+  cashflow_annual_gross_minor: z.number().int(),
+  tax_source_count: z.number().int(),
+  tax_annual_gross_minor: z.number().int(),
+  gap_minor: z.number().int(),
+  summary: z.string(),
+  action_label: z.string().nullable().optional(),
+  action_route: z.string().nullable().optional(),
+});
+export type IncomeReconciliation = z.infer<typeof IncomeReconciliationSchema>;
+
 export const ProjectionAssumptionsResponseSchema = z.object({
   use_cashflow_savings: z.boolean().default(true),
   cashflow_scenario: z.enum(['low', 'typical', 'high']).default('typical'),
@@ -18,6 +52,7 @@ export const ProjectionAssumptionsResponseSchema = z.object({
   inflation_bps: z.number().int(),
   horizon_years: z.number().int(),
   account_assumptions: z.array(AccountAssumptionSchema),
+  historical_10y_model: Historical10yModelSchema.nullable().optional(),
 });
 export type ProjectionAssumptionsResponse = z.infer<typeof ProjectionAssumptionsResponseSchema>;
 
@@ -115,6 +150,7 @@ export const ForecastResponseSchema = z.object({
   assumptions_summary: ForecastAssumptionsSummarySchema.optional(),
   us_benchmark: UsBenchmarkSchema.optional(),
   milestones_summary: z.array(EnrichedMilestoneSummarySchema).optional(),
+  historical_10y_model: Historical10yModelSchema.nullable().optional(),
 });
 export type ForecastResponse = z.infer<typeof ForecastResponseSchema>;
 

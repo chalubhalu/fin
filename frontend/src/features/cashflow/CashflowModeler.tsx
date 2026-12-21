@@ -27,6 +27,7 @@ import { useUiStore } from '../../stores/ui-store';
 import { CashflowWaterfallStrip } from './CashflowWaterfallStrip';
 import { InvestmentAllocationsCard, type AllocationRow } from './InvestmentAllocationsCard';
 import { YtdModelSuggestionsPanel } from './YtdModelSuggestionsPanel';
+import { IncomeReconciliationBanner } from '../../components/ui/IncomeReconciliationBanner';
 
 interface IncomeRow {
   id: string;
@@ -416,6 +417,11 @@ export function CashflowModeler({
           {error}
         </div>
       )}
+
+      <IncomeReconciliationBanner
+        reconciliation={modelQuery.data?.income_reconciliation}
+        onNavigate={onNavigate}
+      />
 
       <CashflowWaterfallStrip
         cadenceTitle={cadenceTitle}

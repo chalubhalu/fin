@@ -485,20 +485,13 @@ export function PortfolioPage() {
       )}
 
       {/* Twin 180° Semi-Circle Arc Allocation Gauges (v1.0.0) */}
-      {(summaryQuery.data?.allocation_by_asset_type?.length ||
-        summaryQuery.data?.allocation_by_account_type?.length) ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {summaryQuery.data?.allocation_by_asset_type?.length ? (
+        <div className="grid grid-cols-1 gap-4">
           <SemiCircleGauge
             title="Allocation by Asset type"
             buckets={summaryQuery.data?.allocation_by_asset_type ?? []}
             totalMinor={summaryQuery.data?.total_value_minor ?? 0}
             testId="portfolio-gauge-asset-type"
-          />
-          <SemiCircleGauge
-            title="Allocation by Account type"
-            buckets={summaryQuery.data?.allocation_by_account_type ?? []}
-            totalMinor={summaryQuery.data?.total_value_minor ?? 0}
-            testId="portfolio-gauge-account-type"
           />
         </div>
       ) : null}

@@ -77,6 +77,7 @@ export function ForecastPage({
   }, [externalTab]);
   const [realMode, setRealMode] = useState(true);
   const [tableView, setTableView] = useState(false);
+  const [assumptionsOpen, setAssumptionsOpen] = useState(false);
 
   // Simplified Slider Assumptions state (v0.12.0)
   const [useCashflowSavings, setUseCashflowSavings] = useState(true);
@@ -358,318 +359,120 @@ export function ForecastPage({
           {subTab === 'goals' && <AnnualGoalsTab scope={scope} />}
           {subTab === 'estate' && <InsuranceEstateTab scope={scope} />}
 
-          {subTab === 'forecast' && (
+          {subTab === 'forecast' && (() => {
+            const historical10y = forecast?.historical_10y_model ?? assumptionsQuery.data?.historical_10y_model ?? null;
+            const heroEndingMinor = forecast
+              ? realMode
+                ? forecast.ending_real_net_worth_minor
+                : forecast.ending_nominal_net_worth_minor
+              : 0;
+            const weighted10yPct = historical10y
+              ? (historical10y.weighted_return_10y_bps / 100).toFixed(1)
+              : null;
+
+            return (
             <>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <TrendingUp className="h-5 w-5" style={{ color: 'var(--brand-primary)' }} />
-          <div>
-            <h2 className="text-base font-semibold">
-              Future Net Worth Forecast &amp; Life Milestones
-            </h2>
-            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Compound growth across your accounts with inflation adjustment and partner/dependent age tracking
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div
-            className="inline-flex rounded-lg p-0.5 border text-xs"
-            style={{
-              backgroundColor: 'var(--bg-surface-subtle)',
-              borderColor: 'var(--border-subtle)',
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => setRealMode(true)}
-              className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
-              style={
-                realMode
-                  ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
-                  : { color: 'var(--text-secondary)' }
-              }
-            >
-              Real (Today&apos;s $)
-            </button>
-            <button
-              type="button"
-              onClick={() => setRealMode(false)}
-              className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
-              style={
-                !realMode
-                  ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
-                  : { color: 'var(--text-secondary)' }
-              }
-            >
-              Nominal
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => setTableView((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg border cursor-pointer"
-            style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
-          >
-            <Table className="h-3.5 w-3.5" />
-            <span>{tableView ? 'Chart' : 'Table'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* KPIs */}
-      {forecast && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div
-            className="rounded-[14px] border p-4"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-          >
-            <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Starting Net Worth ({forecast.base_year})
-            </div>
-            <div className="text-2xl font-semibold mt-1">
-              <SensitiveValue
-                kind="money"
-                amountMinor={forecast.starting_net_worth_minor}
-                showCents={false}
-              />
-            </div>
-          </div>
-          <div
-            className="rounded-[14px] border p-4"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-          >
-            <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Projected Real ({forecast.base_year + forecast.horizon_years})
-            </div>
-            <div
-              className="text-2xl font-semibold mt-1"
-              data-testid="forecast-ending-real"
-              style={{ color: 'var(--fin-gain)' }}
-            >
-              <SensitiveValue
-                kind="money"
-                amountMinor={forecast.ending_real_net_worth_minor}
-                showCents={false}
-              />
-            </div>
-          </div>
-          <div
-            className="rounded-[14px] border p-4"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-          >
-            <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Projected Nominal ({forecast.base_year + forecast.horizon_years})
-            </div>
-            <div className="text-2xl font-semibold mt-1" data-testid="forecast-ending-nominal">
-              <SensitiveValue
-                kind="money"
-                amountMinor={forecast.ending_nominal_net_worth_minor}
-                showCents={false}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Simplified Interactive Sliders (v0.12.0) */}
+      {/* 1. Wealthfront-Style Top Hero + Controls + Chart (Above the Fold) */}
       <section
-        data-testid="forecast-sliders-card"
-        className="rounded-[14px] border p-5 space-y-4"
+        className="rounded-2xl border p-4 sm:p-5 space-y-4"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Sliders className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
-            <h3 className="text-sm font-semibold">Forecast Controls</h3>
-            {forecast?.assumptions_summary && (
-              <span
-                className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
-                style={{ backgroundColor: 'var(--brand-subtle)', color: 'var(--brand-primary)' }}
-              >
-                Cashflow Savings:{' '}
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+              Projected Net Worth ({forecast ? forecast.base_year + forecast.horizon_years : '—'})
+            </div>
+            <div
+              className="text-[32px] sm:text-[40px] leading-[1.08] font-bold tracking-[-0.03em] tabular-nums"
+              data-testid={realMode ? 'forecast-ending-real' : 'forecast-ending-nominal'}
+            >
+              {forecast ? (
                 <SensitiveValue
                   kind="money"
-                  amountMinor={forecast.assumptions_summary.effective_monthly_savings_minor}
+                  amountMinor={heroEndingMinor}
                   showCents={false}
                 />
-                /mo
-              </span>
+              ) : (
+                '—'
+              )}
+            </div>
+            {forecast && (
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                <span>
+                  Starting{' '}
+                  <strong style={{ color: 'var(--text-primary)' }}>
+                    <SensitiveValue kind="money" amountMinor={forecast.starting_net_worth_minor} showCents={false} />
+                  </strong>
+                </span>
+                <span>→</span>
+                <span data-testid={realMode ? undefined : 'forecast-ending-real'}>
+                  Real{' '}
+                  <strong style={{ color: 'var(--fin-gain)' }}>
+                    <SensitiveValue kind="money" amountMinor={forecast.ending_real_net_worth_minor} showCents={false} />
+                  </strong>
+                </span>
+                <span>·</span>
+                <span data-testid={!realMode ? undefined : 'forecast-ending-nominal'}>
+                  Nominal{' '}
+                  <strong style={{ color: 'var(--text-primary)' }}>
+                    <SensitiveValue kind="money" amountMinor={forecast.ending_nominal_net_worth_minor} showCents={false} />
+                  </strong>
+                </span>
+                {weighted10yPct && (
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    · Based on 10Y weighted asset mix ({weighted10yPct}%)
+                  </span>
+                )}
+              </div>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <SegmentedControl
-              ariaLabel="Cashflow savings scenario"
-              value={cashflowScenario}
-              onChange={(val) => {
-                setCashflowScenario(val);
-                setUseCashflowSavings(true);
-                triggerSimulate({ cashflowScenario: val, useCashflowSavings: true });
-              }}
-              options={[
-                { value: 'low', label: 'Low' },
-                { value: 'typical', label: 'Typical' },
-                { value: 'high', label: 'High' },
-              ]}
-            />
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              loading={saveAssumptions.isPending}
-              onClick={() =>
-                saveAssumptions.mutate({
-                  use_cashflow_savings: useCashflowSavings,
-                  cashflow_scenario: cashflowScenario,
-                  use_unified_return: useUnifiedReturn,
-                  unified_return_bps: Math.round(unifiedReturnPct * 100),
-                  inflation_bps: Math.round(Number(inflationPct || 2.5) * 100),
-                  horizon_years: Number(horizonYears || 30),
-                  account_assumptions: (assumptionsQuery.data?.account_assumptions ?? []).map((acc) => {
-                    const ed = accountEdits[acc.account_id];
-                    return {
-                      account_id: acc.account_id,
-                      expected_annual_return_bps: Math.round(
-                        Number(ed?.returnPct ?? acc.expected_annual_return_bps / 100) * 100,
-                      ),
-                      monthly_contribution_minor:
-                        parseAmountToMinor(ed?.monthlyContrib ?? '0', 'USD') ?? 0,
-                    };
-                  }),
-                })
-              }
-              data-testid="save-forecast-sliders-btn"
-            >
-              Save
-            </Button>
-          </div>
-        </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-          <label className="space-y-1.5">
-            <div className="flex justify-between font-medium">
-              <span>Annual Growth Rate</span>
-              <span className="tabular-nums font-semibold">{unifiedReturnPct.toFixed(2)}%</span>
-            </div>
-            <input
-              type="range"
-              min={3}
-              max={12}
-              step={0.25}
-              value={unifiedReturnPct}
-              aria-label="Annual Growth Rate"
-              data-testid="growth-rate-slider"
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                setUnifiedReturnPct(v);
-                setUseUnifiedReturn(true);
-                triggerSimulate({ unifiedReturnPct: v, useUnifiedReturn: true });
-              }}
-              className="w-full accent-[var(--brand-primary)] cursor-pointer"
-            />
-          </label>
-
-          <label className="space-y-1.5">
-            <div className="flex justify-between font-medium">
-              <span>Inflation</span>
-              <span className="tabular-nums font-semibold">{Number(inflationPct).toFixed(2)}%</span>
-            </div>
-            <input
-              type="range"
-              min={1}
-              max={5}
-              step={0.25}
-              value={Number(inflationPct) || 2.5}
-              aria-label="Inflation Rate"
-              onChange={(e) => {
-                const v = e.target.value;
-                setInflationPct(v);
-                triggerSimulate({ inflationPct: v });
-              }}
-              className="w-full accent-[var(--brand-primary)] cursor-pointer"
-            />
-          </label>
-
-          <label className="space-y-1.5">
-            <div className="flex justify-between font-medium">
-              <span>Horizon</span>
-              <span className="tabular-nums font-semibold">{horizonYears} yrs</span>
-            </div>
-            <input
-              type="range"
-              min={5}
-              max={40}
-              step={1}
-              value={Number(horizonYears) || 30}
-              aria-label="Forecast Horizon"
-              onChange={(e) => {
-                const v = e.target.value;
-                setHorizonYears(v);
-                triggerSimulate({ horizonYears: v });
-              }}
-              className="w-full accent-[var(--brand-primary)] cursor-pointer"
-            />
-          </label>
-        </div>
-      </section>
-
-      {/* US Population Benchmark Card (v0.12.0) */}
-      {forecast?.us_benchmark && (
-        <section
-          data-testid="us-benchmark-card"
-          className="rounded-[14px] border p-5 space-y-3"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Users className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
-              <h3 className="text-sm font-semibold">
-                US Household Net Worth Benchmark (Ages {forecast.us_benchmark.age_bracket})
-              </h3>
-            </div>
-            <span
-              className="rounded-full px-3 py-0.5 text-xs font-semibold"
-              style={{ backgroundColor: 'var(--status-fresh-bg)', color: 'var(--status-fresh)' }}
-            >
-              {forecast.us_benchmark.summary_label}
-            </span>
-          </div>
-
-          <div className="space-y-1.5">
+          <div className="flex items-center gap-2 shrink-0">
             <div
-              className="h-2.5 w-full rounded-full overflow-hidden relative"
-              style={{ backgroundColor: 'var(--bg-surface-subtle)' }}
+              className="inline-flex rounded-lg p-0.5 border text-xs"
+              style={{
+                backgroundColor: 'var(--bg-surface-subtle)',
+                borderColor: 'var(--border-subtle)',
+              }}
             >
-              <div
-                className="h-full rounded-full"
-                style={{
-                  width: `${Math.min(100, Math.max(2, forecast.us_benchmark.current_percentile))}%`,
-                  backgroundColor: 'var(--fin-gain)',
-                }}
-              />
+              <button
+                type="button"
+                onClick={() => setRealMode(true)}
+                className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
+                style={
+                  realMode
+                    ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
+                    : { color: 'var(--text-secondary)' }
+                }
+              >
+                Real
+              </button>
+              <button
+                type="button"
+                onClick={() => setRealMode(false)}
+                className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
+                style={
+                  !realMode
+                    ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
+                    : { color: 'var(--text-secondary)' }
+                }
+              >
+                Nominal
+              </button>
             </div>
-            <div className="flex flex-wrap justify-between gap-2 text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-              <span>Now: {forecast.us_benchmark.current_percentile}th %ile</span>
-              <span>
-                Projected ({forecast.base_year + forecast.horizon_years}):{' '}
-                <strong>{forecast.us_benchmark.projected_percentile}th %ile</strong>
-              </span>
-              <span>
-                P50: <SensitiveValue kind="money" amountMinor={forecast.us_benchmark.p50_minor} showCents={false} /> ·
-                P90: <SensitiveValue kind="money" amountMinor={forecast.us_benchmark.p90_minor} showCents={false} /> ·
-                Source: {forecast.us_benchmark.source}
-              </span>
-            </div>
+            <button
+              type="button"
+              onClick={() => setTableView((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg border cursor-pointer"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+            >
+              <Table className="h-3.5 w-3.5" />
+              <span>{tableView ? 'Chart' : 'Table'}</span>
+            </button>
           </div>
-        </section>
-      )}
+        </div>
 
-      {/* Forecast Chart / Table */}
-      <section
-        className="rounded-[14px] border p-5"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-      >
+        {/* Forecast Chart / Table */}
         {points.length === 0 ? (
           <div
             data-testid="forecast-empty-state"
@@ -717,7 +520,7 @@ export function ForecastPage({
           <div
             role="img"
             aria-label={privacyMode ? 'Net worth projection chart (hidden)' : 'Net worth projection chart'}
-            className="h-[280px] w-full"
+            className="h-[260px] w-full"
           >
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={points} margin={{ top: 16, right: 16, left: 0, bottom: 0 }}>
@@ -796,6 +599,273 @@ export function ForecastPage({
                 />
               </AreaChart>
             </ResponsiveContainer>
+          </div>
+        )}
+      </section>
+
+      {/* 2. Collapsed Assumptions & Modeling Drawer (default false on mobile & desktop) */}
+      <section
+        className="rounded-2xl border p-4 sm:p-5 space-y-4"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <button
+          type="button"
+          data-testid="forecast-assumptions-toggle"
+          aria-expanded={assumptionsOpen}
+          onClick={() => setAssumptionsOpen((v) => !v)}
+          className="w-full flex items-center justify-between text-sm font-semibold cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Sliders className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
+            <span>Assumptions &amp; Modeling</span>
+            {weighted10yPct && (
+              <span
+                className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
+              >
+                10Y Mix {weighted10yPct}%
+              </span>
+            )}
+          </span>
+          <ChevronDown
+            className={`h-4 w-4 transition-transform ${assumptionsOpen ? 'rotate-180' : ''}`}
+          />
+        </button>
+
+        {assumptionsOpen && (
+          <div className="space-y-5 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div data-testid="forecast-sliders-card" className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                    Forecast Controls
+                  </h3>
+                  {forecast?.assumptions_summary && (
+                    <span
+                      className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                      style={{ backgroundColor: 'var(--brand-subtle)', color: 'var(--brand-primary)' }}
+                    >
+                      Cashflow Savings:{' '}
+                      <SensitiveValue
+                        kind="money"
+                        amountMinor={forecast.assumptions_summary.effective_monthly_savings_minor}
+                        showCents={false}
+                      />
+                      /mo
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <SegmentedControl
+                    ariaLabel="Cashflow savings scenario"
+                    value={cashflowScenario}
+                    onChange={(val) => {
+                      setCashflowScenario(val);
+                      setUseCashflowSavings(true);
+                      triggerSimulate({ cashflowScenario: val, useCashflowSavings: true });
+                    }}
+                    options={[
+                      { value: 'low', label: 'Low' },
+                      { value: 'typical', label: 'Typical' },
+                      { value: 'high', label: 'High' },
+                    ]}
+                  />
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    loading={saveAssumptions.isPending}
+                    onClick={() =>
+                      saveAssumptions.mutate({
+                        use_cashflow_savings: useCashflowSavings,
+                        cashflow_scenario: cashflowScenario,
+                        use_unified_return: useUnifiedReturn,
+                        unified_return_bps: Math.round(unifiedReturnPct * 100),
+                        inflation_bps: Math.round(Number(inflationPct || 2.5) * 100),
+                        horizon_years: Number(horizonYears || 30),
+                        account_assumptions: (assumptionsQuery.data?.account_assumptions ?? []).map((acc) => {
+                          const ed = accountEdits[acc.account_id];
+                          return {
+                            account_id: acc.account_id,
+                            expected_annual_return_bps: Math.round(
+                              Number(ed?.returnPct ?? acc.expected_annual_return_bps / 100) * 100,
+                            ),
+                            monthly_contribution_minor:
+                              parseAmountToMinor(ed?.monthlyContrib ?? '0', 'USD') ?? 0,
+                          };
+                        }),
+                      })
+                    }
+                    data-testid="save-forecast-sliders-btn"
+                  >
+                    Save
+                  </Button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                <label className="space-y-1.5">
+                  <div className="flex justify-between font-medium">
+                    <span>Annual Growth Rate</span>
+                    <span className="tabular-nums font-semibold">{unifiedReturnPct.toFixed(2)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={3}
+                    max={14}
+                    step={0.25}
+                    value={unifiedReturnPct}
+                    aria-label="Annual Growth Rate"
+                    data-testid="growth-rate-slider"
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setUnifiedReturnPct(v);
+                      setUseUnifiedReturn(true);
+                      triggerSimulate({ unifiedReturnPct: v, useUnifiedReturn: true });
+                    }}
+                    className="w-full accent-[var(--brand-primary)] cursor-pointer"
+                  />
+                </label>
+
+                <label className="space-y-1.5">
+                  <div className="flex justify-between font-medium">
+                    <span>Inflation</span>
+                    <span className="tabular-nums font-semibold">{Number(inflationPct).toFixed(2)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={5}
+                    step={0.25}
+                    value={Number(inflationPct) || 2.5}
+                    aria-label="Inflation Rate"
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setInflationPct(v);
+                      triggerSimulate({ inflationPct: v });
+                    }}
+                    className="w-full accent-[var(--brand-primary)] cursor-pointer"
+                  />
+                </label>
+
+                <label className="space-y-1.5">
+                  <div className="flex justify-between font-medium">
+                    <span>Horizon</span>
+                    <span className="tabular-nums font-semibold">{horizonYears} yrs</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={40}
+                    step={1}
+                    value={Number(horizonYears) || 30}
+                    aria-label="Forecast Horizon"
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setHorizonYears(v);
+                      triggerSimulate({ horizonYears: v });
+                    }}
+                    className="w-full accent-[var(--brand-primary)] cursor-pointer"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* 10-Year Historical Return Breakdown */}
+            {historical10y && (
+              <div
+                data-testid="forecast-10y-breakdown"
+                className="rounded-xl border p-3.5 space-y-2.5"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold">
+                      10-Year Historical Return Breakdown ({historical10y.period_label})
+                    </div>
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {historical10y.source_citation}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="use-10y-mix-btn"
+                    onClick={() => {
+                      const pct = Number((historical10y.weighted_return_10y_bps / 100).toFixed(2));
+                      setUnifiedReturnPct(pct);
+                      setUseUnifiedReturn(true);
+                      triggerSimulate({ unifiedReturnPct: pct, useUnifiedReturn: true });
+                    }}
+                    className="rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer"
+                    style={{
+                      borderColor: 'var(--brand-primary)',
+                      backgroundColor: 'var(--brand-subtle)',
+                      color: 'var(--brand-primary)',
+                    }}
+                  >
+                    Use 10Y Mix ({weighted10yPct}%)
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs tabular-nums">
+                    <thead>
+                      <tr style={{ color: 'var(--text-muted)' }}>
+                        <th className="text-left py-1 font-medium">Asset Class</th>
+                        <th className="text-left py-1 font-medium">Proxy</th>
+                        <th className="text-right py-1 font-medium">Weight</th>
+                        <th className="text-right py-1 font-medium">10Y CAGR</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {historical10y.buckets.map((b) => (
+                        <tr key={b.asset_class} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                          <td className="py-1 font-medium">{b.label}</td>
+                          <td className="py-1" style={{ color: 'var(--text-secondary)' }}>{b.proxy_ticker}</td>
+                          <td className="py-1 text-right">{formatBpsPercent(b.weight_bps)}</td>
+                          <td className="py-1 text-right font-semibold">{formatBpsPercent(b.return_10y_bps)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* US Population Benchmark */}
+            {forecast?.us_benchmark && (
+              <div
+                data-testid="us-benchmark-card"
+                className="rounded-xl border p-3.5 space-y-2"
+                style={{ backgroundColor: 'var(--bg-surface-subtle)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Users className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
+                    <span className="text-xs font-semibold">
+                      US Household Net Worth Benchmark (Ages {forecast.us_benchmark.age_bracket})
+                    </span>
+                  </div>
+                  <span
+                    className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                    style={{ backgroundColor: 'var(--status-fresh-bg)', color: 'var(--status-fresh)' }}
+                  >
+                    {forecast.us_benchmark.summary_label}
+                  </span>
+                </div>
+                <div className="flex flex-wrap justify-between gap-2 text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                  <span>Now: {forecast.us_benchmark.current_percentile}th %ile</span>
+                  <span>
+                    Projected ({forecast.base_year + forecast.horizon_years}):{' '}
+                    <strong>{forecast.us_benchmark.projected_percentile}th %ile</strong>
+                  </span>
+                  <span>
+                    P50: <SensitiveValue kind="money" amountMinor={forecast.us_benchmark.p50_minor} showCents={false} /> ·
+                    P90: <SensitiveValue kind="money" amountMinor={forecast.us_benchmark.p90_minor} showCents={false} />
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -1321,7 +1391,8 @@ export function ForecastPage({
         </section>
       </div>
             </>
-          )}
+            );
+          })()}
         </>
       )}
     </div>

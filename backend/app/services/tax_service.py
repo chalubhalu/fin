@@ -88,6 +88,8 @@ def compute_tax_estimate(
     ctx: ViewerContext,
     tax_year: int = 2026,
     scope: ScopeType = "household",
+    *,
+    _include_reconciliation: bool = True,
 ) -> dict[str, Any]:
     prof = get_or_create_tax_profile(db, ctx.household_id, tax_year)
     fed_table = get_federal_tax_table(tax_year)
@@ -402,7 +404,7 @@ def compute_tax_estimate(
         elif state_taxable > 0:
             state_rate_bps = int((Decimal(state_liability) * Decimal("10000") / Decimal(state_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
 
-    return {
+    result = {
         "status": tax_status,
         "data_source": data_source,
         "missing": missing,
@@ -472,3 +474,32 @@ def compute_tax_estimate(
         },
         "filed_return": filed_return,
     }
+    if _include_reconciliation:
+        tax_src_count = len(latest_by_partner) if latest_by_partner else (1 if (filed_return or annualized_gross > 0) else 0)
+        return _attach_tax_reconciliation(result, db, ctx, tax_year, scope, tax_src_count)
+    return result
+
+
+def _attach_tax_reconciliation(
+    result: dict[str, Any],
+    db: Session,
+    ctx: ViewerContext,
+    tax_year: int,
+    scope: ScopeType,
+    tax_source_count: int,
+) -> dict[str, Any]:
+    try:
+        from app.services.income_reconciliation import reconcile_income_sources
+
+        result["income_reconciliation"] = reconcile_income_sources(
+            db,
+            ctx,
+            scope=scope,
+            tax_year=tax_year,
+            tax_annual_gross_minor=int(result.get("annualized_gross_minor") or 0),
+            tax_source_count=tax_source_count,
+            tax_data_source=str(result.get("data_source") or "estimate"),
+        )
+    except Exception:
+        pass
+    return result

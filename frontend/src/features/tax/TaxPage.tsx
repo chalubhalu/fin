@@ -23,6 +23,7 @@ import { SensitiveValue } from '../../components/ui/SensitiveValue';
 import { Button } from '../../components/ui/Button';
 import { CurrencyInput, formatCurrencyInputDisplay } from '../../components/ui/CurrencyInput';
 import { FileDropzone } from '../../components/ui/FileDropzone';
+import { IncomeReconciliationBanner } from '../../components/ui/IncomeReconciliationBanner';
 import { FederalStateTaxCard } from '../../components/widgets/FederalStateTaxCard';
 import {
   TaxPacketInsightsList,
@@ -362,6 +363,8 @@ export function TaxPage({
           {error}
         </div>
       )}
+
+      <IncomeReconciliationBanner reconciliation={est?.income_reconciliation} />
       {statusMsg && (
         <div
           className="rounded-lg px-3 py-2 text-xs font-medium"

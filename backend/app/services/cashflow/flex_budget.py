@@ -278,11 +278,30 @@ def _compute_response(
     }
 
 
-def get_cashflow_model(db: Session, ctx: ViewerContext, scope: str = "household") -> dict[str, Any]:
+def get_cashflow_model(
+    db: Session,
+    ctx: ViewerContext,
+    scope: str = "household",
+    *,
+    _include_reconciliation: bool = True,
+) -> dict[str, Any]:
     record = db.scalar(select(CashflowModelRecord).where(CashflowModelRecord.household_id == ctx.household_id))
     if record is None:
         record = _seed_default_model(db, ctx.household_id)
-    return _compute_response(record, ctx, scope, default_tax_bps=_default_effective_tax_bps(db, ctx, scope))
+    resp = _compute_response(record, ctx, scope, default_tax_bps=_default_effective_tax_bps(db, ctx, scope))
+    if _include_reconciliation:
+        try:
+            from app.services.income_reconciliation import reconcile_income_sources
+
+            resp["income_reconciliation"] = reconcile_income_sources(
+                db,
+                ctx,
+                scope=scope,  # type: ignore[arg-type]
+                cashflow_model=resp,
+            )
+        except Exception:
+            pass
+    return resp
 
 
 def update_cashflow_model(
