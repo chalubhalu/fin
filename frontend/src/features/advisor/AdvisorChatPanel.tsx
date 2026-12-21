@@ -119,6 +119,7 @@ export function AdvisorChatPanel({
   const [renameText, setRenameText] = useState('');
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
   const [showRail, setShowRail] = useState(true);
+  const [mobileTab, setMobileTab] = useState<'chat' | 'history' | 'tasks'>('chat');
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [addedActionIds, setAddedActionIds] = useState<Record<string, boolean>>({});
@@ -377,9 +378,44 @@ export function AdvisorChatPanel({
       data-testid="advisor-chat-panel"
       className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-[600px]"
     >
+      {/* Mobile-only Tab Switcher */}
+      <div
+        data-testid="advisor-mobile-tabs"
+        className="lg:hidden grid grid-cols-3 gap-1 rounded-xl border p-1"
+        style={{
+          borderColor: 'var(--border-subtle)',
+          backgroundColor: 'var(--bg-surface-subtle)',
+        }}
+      >
+        {(
+          [
+            { id: 'chat', label: 'Chat' },
+            { id: 'history', label: 'History' },
+            { id: 'tasks', label: 'Tasks' },
+          ] as const
+        ).map((tab) => {
+          const active = mobileTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setMobileTab(tab.id)}
+              className="min-h-[40px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+              style={{
+                backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                boxShadow: active ? 'var(--shadow-card)' : undefined,
+              }}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Left Sidebar: Conversation History & Context Controls */}
       <aside
-        className="lg:col-span-3 rounded-[14px] border p-3.5 flex flex-col gap-3"
+        className={`${mobileTab === 'history' ? 'flex' : 'hidden lg:flex'} lg:col-span-3 rounded-[14px] border p-3.5 flex-col gap-3`}
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
@@ -394,6 +430,7 @@ export function AdvisorChatPanel({
           onClick={() => {
             setActiveThreadId(null);
             setChatError(null);
+            setMobileTab('chat');
             createThread.mutate({ scope, context_preset: contextPreset });
           }}
           className="w-full justify-center"
@@ -550,6 +587,7 @@ export function AdvisorChatPanel({
                               onClick={() => {
                                 setActiveThreadId(t.id);
                                 setChatError(null);
+                                setMobileTab('chat');
                               }}
                               className="flex-1 min-w-0 text-left cursor-pointer"
                             >
@@ -635,7 +673,7 @@ export function AdvisorChatPanel({
 
       {/* Center Agentic Conversation Canvas */}
       <section
-        className={`${showRail ? 'lg:col-span-6' : 'lg:col-span-9'} rounded-[14px] border flex flex-col overflow-hidden`}
+        className={`${mobileTab === 'chat' ? 'flex' : 'hidden lg:flex'} ${showRail ? 'lg:col-span-6' : 'lg:col-span-9'} rounded-[14px] border flex-col overflow-hidden`}
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
@@ -1123,7 +1161,7 @@ export function AdvisorChatPanel({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={handleKeyDown}
-            className="flex-1 resize-none rounded-xl border px-3 py-2 text-xs"
+            className="flex-1 resize-none rounded-xl border px-3 py-2 text-base sm:text-xs"
             style={{
               borderColor: 'var(--border-strong)',
               backgroundColor: 'var(--bg-surface)',
@@ -1135,6 +1173,7 @@ export function AdvisorChatPanel({
             variant="primary"
             size="sm"
             data-testid="advisor-send-btn"
+            className="min-h-[44px] sm:min-h-0"
             disabled={!draft.trim() || isBusy}
           >
             <Send className="h-3.5 w-3.5" />
@@ -1144,11 +1183,14 @@ export function AdvisorChatPanel({
       </section>
 
       {/* Right Rail: Tasks, Health Score & Pending Actions */}
-      {showRail && (
-        <div className="lg:col-span-3">
+      {(showRail || mobileTab === 'tasks') && (
+        <div className={`${mobileTab === 'tasks' ? 'block' : 'hidden lg:block'} lg:col-span-3`}>
           <AdvisorActionsRail
             scope={scope}
-            onAskPrompt={(prompt) => sendMessage.mutate({ content: prompt })}
+            onAskPrompt={(prompt) => {
+              setMobileTab('chat');
+              sendMessage.mutate({ content: prompt });
+            }}
           />
         </div>
       )}

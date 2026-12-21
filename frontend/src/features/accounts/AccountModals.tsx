@@ -155,7 +155,7 @@ export function EditAccountModal({
             />
           )}
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Select label="Currency" value={currency} onChange={(e) => setCurrency(e.target.value)}>
               {CURRENCIES.map((c) => (
                 <option key={c} value={c}>
@@ -163,7 +163,7 @@ export function EditAccountModal({
                 </option>
               ))}
             </Select>
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <CurrencyInput
                 label={`Current Balance (${currency})`}
                 currency={currency}

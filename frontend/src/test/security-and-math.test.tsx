@@ -3012,7 +3012,7 @@ describe('v2.5.0 Monarch-Style Interactive CashflowSankey & Transaction Inspecto
       // Click Groceries node to open Transaction Inspector
       fireEvent.click(screen.getByTestId('sankey-node-c-groceries'));
       const inspector = await screen.findByTestId('sankey-tx-inspector');
-      expect(await screen.findByText('Whole Foods')).toBeInTheDocument();
+      expect((await screen.findAllByText('Whole Foods')).length).toBeGreaterThan(0);
       expect(inspector).toHaveTextContent('Chase Checking');
 
       // Inline Category change
@@ -3383,8 +3383,8 @@ describe('v2.7.0 Account Flow Mode on CashflowSankey', () => {
 
       fireEvent.click(screen.getByTestId('sankey-node-af-acc-rh'));
       const inspector = await screen.findByTestId('sankey-tx-inspector');
-      expect(await screen.findByText('Robinhood Transfer')).toBeInTheDocument();
-      expect(inspector).toHaveTextContent('40.0% of income');
+      expect((await screen.findAllByText('Robinhood Transfer')).length).toBeGreaterThan(0);
+      expect(inspector).toHaveTextContent('40.0% of total flow');
       expect(screen.getByTestId('inspector-transfer-tx-rh-1')).toHaveTextContent('Own Transfer');
     } finally {
       fetchSpy.mockRestore();

@@ -926,7 +926,7 @@ export function CashflowModeler({
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <CurrencyInput label="Low Month" placeholder="0" value={everydayLow} onValueChange={setEverydayLow} />
             <CurrencyInput label="Typical Month" placeholder="0" value={everydayTypical} onValueChange={setEverydayTypical} />
             <CurrencyInput label="High Month" placeholder="0" value={everydayHigh} onValueChange={setEverydayHigh} />

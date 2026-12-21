@@ -2,6 +2,30 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.9.4] - 2026-12-21
+
+### Improved
+- **Mobile Bottom Navigation Reorder (`frontend/src/components/layout/AppShell.tsx`):**
+  - Reordered the 5-slot mobile bottom bar to **Overview**, **Taxes**, **Advisor** (centered in slot 3 of 5 with a subtle brand pill accent), **Plan**, and **More**.
+  - Dynamically populated the **More** sheet with **Accounts**, **Portfolio**, **Cashflow**, **Vault**, **Checklist**, **Household**, and **Settings** so no workspace is duplicated or lost while desktop sidebar ordering remains unchanged.
+- **Mobile-First Cashflow Sankey & Dense Charts (`CashflowSankey.tsx`, `SankeyInspectors.tsx`, `LedgerNetworkView.tsx`, `NetWorthChart.tsx`):**
+  - Added a touch-friendly **Flow List** view (`sankey-mobile-flow`) as the default on `< 640px` screens with proportional flow bars, drill-down chevrons, `← Back` / breadcrumb `Reset`, tap-to-inspect details, and a `Flow List | Chart | Table` switcher with a horizontal swipe hint when viewing the SVG chart.
+  - Added stacked mobile transaction inspector cards (`sm:hidden`) inside `SankeyTransactionInspector`.
+  - Added a mobile card list (`ledger-network-mobile-list`) with tap-to-inspect reconciliation details in `LedgerNetworkView.tsx`.
+  - Tightened `NetWorthChart.tsx` for narrow screens (`minTickGap={40}`, compact `width={52}` `YAxis`, viewport-clamped Tooltip, `min-h-[36px] sm:min-h-0` Table toggle).
+- **Mobile Advisor Tabs & Responsive Controls (`AdvisorChatPanel.tsx`, `SegmentedControl.tsx`, `CashflowPage.tsx`, `CashflowModeler.tsx`, `AccountModals.tsx`, `PortfolioAccountView.tsx`):**
+  - Added a mobile-only `Chat | History | Tasks` tab switcher (`advisor-mobile-tabs`, defaulting to `Chat`) so starter prompts, messages, and the composer appear immediately above the fold on mobile, with `text-base sm:text-xs` input (preventing iOS auto-zoom) and `min-h-[44px]` Send button.
+  - Updated `SegmentedControl.tsx` to scroll cleanly in a single swipeable row on mobile (`flex-nowrap overflow-x-auto sm:flex-wrap`).
+  - Made narrow 3-column form/summary grids stack responsively (`grid-cols-1 sm:grid-cols-3` / `grid-cols-2 sm:grid-cols-3`).
+
+### Fixed
+- **Cashflow Sankey Label Clipping & Overflow Hardening (`CashflowSankey.tsx`, `SankeyInspectors.tsx`):**
+  - Rendered active/hovered node label pills in a final top-layer SVG overlay (`sankey-active-label-layer`) so they never sit underneath adjacent bars or ribbons.
+  - Formatted SVG node amounts with `formatMinorCompact` in narrow lanes (`< 116px`) to prevent text bleeding into adjacent columns.
+  - Wrapped the Sankey `Table` view in `overflow-x-auto` to prevent horizontal overflow on mobile.
+  - Made `sankey-hidden-labels-hint` clickable to jump straight to all items on touch devices without hover.
+  - Replaced misleading `"of income"` wording with `"of total flow"` when inflows include `"From Existing Savings"`.
+
 ## [3.9.3] - 2026-12-21
 
 ### Fixed

@@ -56,6 +56,7 @@ function LedgerNetworkViewImpl({ data }: LedgerNetworkViewProps) {
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
+  const [showMobileGraph, setShowMobileGraph] = useState(false);
 
   const rec = data.reconciliation;
 
@@ -257,7 +258,22 @@ function LedgerNetworkViewImpl({ data }: LedgerNetworkViewProps) {
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-sm font-semibold">Internal vs. External Account Network</div>
+          <div className="flex items-center gap-2">
+            <div className="text-sm font-semibold">Internal vs. External Account Network</div>
+            <button
+              type="button"
+              data-testid="ledger-network-mobile-toggle"
+              onClick={() => setShowMobileGraph((v) => !v)}
+              className="sm:hidden rounded-lg border px-2.5 py-1 min-h-[34px] text-[11px] font-medium cursor-pointer"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-surface-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              {showMobileGraph ? 'Account List' : 'Network Diagram'}
+            </button>
+          </div>
           <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-4 rounded-sm" style={{ backgroundColor: '#10B981' }} />
@@ -334,7 +350,84 @@ function LedgerNetworkViewImpl({ data }: LedgerNetworkViewProps) {
           )}
         </div>
 
-        <div className="w-full overflow-x-auto">
+        {/* Mobile Card List (default on < 640px) */}
+        {!showMobileGraph && (
+          <div className="sm:hidden space-y-3" data-testid="ledger-network-mobile-list">
+            {(
+              [
+                {
+                  title: 'Internal Accounts',
+                  nodes: data.nodes.filter((n) => n.party === 'internal'),
+                },
+                {
+                  title: 'External Counterparties',
+                  nodes: data.nodes.filter((n) => n.party !== 'internal'),
+                },
+              ] as const
+            ).map((group) =>
+              group.nodes.length === 0 ? null : (
+                <div key={group.title} className="space-y-1.5">
+                  <div
+                    className="text-[11px] font-semibold uppercase tracking-wider"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {group.title}
+                  </div>
+                  <div className="space-y-1.5">
+                    {group.nodes.map((n) => {
+                      const isSelected = selectedNodeId === n.id;
+                      const totalIn = n.external_in_minor + n.internal_in_minor;
+                      const totalOut = n.external_out_minor + n.internal_out_minor;
+                      const netMinor = n.ledger_net_flow_minor;
+                      return (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedNodeId(n.id);
+                            setSelectedEdgeId(null);
+                          }}
+                          className="w-full text-left rounded-lg border p-2.5 min-h-[48px] transition-colors cursor-pointer"
+                          style={{
+                            borderColor: isSelected ? 'var(--brand-primary)' : 'var(--border-subtle)',
+                            backgroundColor: isSelected ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold truncate">{n.label}</div>
+                              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                                {n.role.replace(/_/g, ' ')} · {n.tx_count} tx
+                              </div>
+                            </div>
+                            <div className="text-right tabular-nums shrink-0">
+                              <div
+                                className="text-xs font-semibold"
+                                style={{
+                                  color: netMinor >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)',
+                                }}
+                              >
+                                {netMinor >= 0 ? '+' : ''}
+                                <SensitiveValue kind="money" amountMinor={netMinor} showCents={false} />
+                              </div>
+                              <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                In{' '}
+                                <SensitiveValue kind="money" amountMinor={totalIn} showCents={false} /> · Out{' '}
+                                <SensitiveValue kind="money" amountMinor={totalOut} showCents={false} />
+                              </div>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ),
+            )}
+          </div>
+        )}
+
+        <div className={`${showMobileGraph ? 'block' : 'hidden sm:block'} w-full overflow-x-auto`}>
           <svg
             viewBox={`0 0 996 ${svgHeight}`}
             style={{ height: `${svgHeight}px` }}
@@ -470,7 +563,7 @@ function LedgerNetworkViewImpl({ data }: LedgerNetworkViewProps) {
                 key={f.id}
                 type="button"
                 onClick={() => setTableFilter(f.id)}
-                className="rounded-full px-2.5 py-1 text-xs font-medium border cursor-pointer"
+                className="rounded-full px-2.5 py-1 min-h-[36px] sm:min-h-0 text-xs font-medium border cursor-pointer"
                 style={{
                   borderColor:
                     tableFilter === f.id ? 'var(--brand-primary)' : 'var(--border-subtle)',
@@ -490,24 +583,24 @@ function LedgerNetworkViewImpl({ data }: LedgerNetworkViewProps) {
           <table className="w-full text-xs tabular-nums" data-testid="ledger-proof-table">
             <thead style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}>
               <tr>
-                <th className="text-left px-2.5 py-2 font-medium">Account</th>
-                <th className="text-left px-2.5 py-2 font-medium">Party</th>
-                <th className="text-left px-2.5 py-2 font-medium">Coverage</th>
-                <th className="text-right px-2.5 py-2 font-medium">Opening</th>
-                <th className="text-right px-2.5 py-2 font-medium">Ext In</th>
-                <th className="text-right px-2.5 py-2 font-medium">Int In</th>
-                <th className="text-right px-2.5 py-2 font-medium">Int Out</th>
-                <th className="text-right px-2.5 py-2 font-medium">Ext Out</th>
-                <th className="text-right px-2.5 py-2 font-medium">Ledger Net</th>
-                <th className="text-right px-2.5 py-2 font-medium">Closing</th>
-                <th className="text-right px-2.5 py-2 font-medium">Balance Δ</th>
-                <th className="text-right px-2.5 py-2 font-medium">Variance</th>
+                <th className="text-left px-2.5 py-2 font-medium whitespace-nowrap">Account</th>
+                <th className="text-left px-2.5 py-2 font-medium whitespace-nowrap">Party</th>
+                <th className="text-left px-2.5 py-2 font-medium whitespace-nowrap">Coverage</th>
+                <th className="text-right px-2.5 py-2 font-medium whitespace-nowrap">Opening</th>
+                <th className="text-right px-2.5 py-2 font-medium whitespace-nowrap">Ext In</th>
+                <th className="text-right px-2.5 py-2 font-medium whitespace-nowrap">Int In</th>
+                <th className="text-right px-2.5 py-2 font-medium whitespace-nowrap">Int Out</th>
+                <th className="text-right px-2.5 py-2 font-medium whitespace-nowrap">Ext Out</th>
+                <th className="text-right px-2.5 py-2 font-medium whitespace-nowrap">Ledger Net</th>
+                <th className="text-right px-2.5 py-2 font-medium whitespace-nowrap">Closing</th>
+                <th className="text-right px-2.5 py-2 font-medium whitespace-nowrap">Balance Δ</th>
+                <th className="text-right px-2.5 py-2 font-medium whitespace-nowrap">Variance</th>
               </tr>
             </thead>
             <tbody>
               {filteredTableNodes.map((n) => (
                 <tr key={n.id} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <td className="px-2.5 py-2 font-medium">
+                  <td className="px-2.5 py-2 font-medium whitespace-nowrap">
                     <div>{n.label}</div>
                     {n.variance_reason && (
                       <div className="text-[10px]" style={{ color: 'var(--status-stale)' }}>

@@ -170,5 +170,12 @@ describe('v2.10.0 LedgerNetworkView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Gaps / Balance-Only' }));
     expect(table).not.toHaveTextContent('SFCU Checking');
     expect(table).toHaveTextContent('Schwab Brokerage');
+
+    // Mobile card list renders grouped accounts and updates inspector on tap
+    const mobileList = screen.getByTestId('ledger-network-mobile-list');
+    expect(mobileList).toHaveTextContent('Internal Accounts');
+    expect(mobileList).toHaveTextContent('External Counterparties');
+    fireEvent.click(screen.getByRole('button', { name: /SFCU Checking/i }));
+    expect(inspector).toHaveTextContent('SFCU Checking');
   });
 });

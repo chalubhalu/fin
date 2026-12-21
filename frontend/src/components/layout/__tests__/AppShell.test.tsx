@@ -171,11 +171,26 @@ describe('v2.25.1 Fin - Personal Wealth Brand Lockup & AppShell', () => {
       expect(await screen.findByTestId('sidebar-checklist-badge')).toHaveTextContent('3');
       expect(screen.getByTestId('mobile-more-badge')).toHaveTextContent('3');
 
-      // Mobile More sheet opens and provides Taxes, Plan, Vault, Checklist, Household, Settings & theme toggle
+      // Mobile bottom tab bar: Overview, Taxes, Advisor (center slot 3 of 5), Plan, More
+      const mobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
+      const mobileButtons = Array.from(mobileNav.querySelectorAll('button'));
+      expect(mobileButtons.map((b) => b.textContent?.replace(/^\d+/, '').trim())).toEqual([
+        'Overview',
+        'Taxes',
+        'Advisor',
+        'Plan',
+        'More',
+      ]);
+      expect(mobileButtons[2]).toHaveAttribute('data-testid', 'mobile-nav-advisor');
+
+      // Mobile More sheet opens and provides Accounts, Portfolio, Cashflow, Vault, Checklist, Household, Settings & theme toggle
       fireEvent.click(screen.getByTestId('mobile-more-btn'));
       const moreSheet = await screen.findByTestId('mobile-more-sheet');
-      for (const id of ['tax', 'forecast', 'documents', 'checklist', 'household', 'settings']) {
+      for (const id of ['accounts', 'portfolio', 'cashflow', 'documents', 'checklist', 'household', 'settings']) {
         expect(screen.getByTestId(`mobile-more-nav-${id}`)).toBeInTheDocument();
+      }
+      for (const excluded of ['overview', 'tax', 'advisor', 'forecast']) {
+        expect(screen.queryByTestId(`mobile-more-nav-${excluded}`)).toBeNull();
       }
       expect(moreSheet).toHaveTextContent('Household (Alex Chen)');
 
@@ -183,8 +198,8 @@ describe('v2.25.1 Fin - Personal Wealth Brand Lockup & AppShell', () => {
       fireEvent.click(screen.getByTestId('mobile-more-theme-toggle'));
       expect(useUiStore.getState().theme).toBe(prevTheme === 'light' ? 'dark' : 'light');
 
-      fireEvent.click(screen.getByTestId('mobile-more-nav-tax'));
-      expect(onNavigate).toHaveBeenCalledWith('tax');
+      fireEvent.click(screen.getByTestId('mobile-more-nav-accounts'));
+      expect(onNavigate).toHaveBeenCalledWith('accounts');
       expect(screen.queryByTestId('mobile-more-sheet')).toBeNull();
 
       // Command palette trigger opens palette

@@ -203,7 +203,7 @@ function NetWorthChartImpl({
         <button
           type="button"
           onClick={() => setTableView((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 rounded-md cursor-pointer"
+          className="inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 min-h-[36px] sm:min-h-0 rounded-md cursor-pointer"
           style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-surface-subtle)' }}
         >
           <Table className="h-3.5 w-3.5" />
@@ -293,7 +293,7 @@ function NetWorthChartImpl({
                   tickFormatter={(v) => formatNetWorthAxisTick(String(v), range)}
                   axisLine={false}
                   tickLine={false}
-                  minTickGap={32}
+                  minTickGap={40}
                 />
                 <YAxis
                   orientation="right"
@@ -301,7 +301,7 @@ function NetWorthChartImpl({
                   tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
                   axisLine={false}
                   tickLine={false}
-                  width={56}
+                  width={52}
                   tickFormatter={(v: number) =>
                     privacyMode
                       ? displayMode === 'percent'
@@ -313,6 +313,7 @@ function NetWorthChartImpl({
                   }
                 />
                 <Tooltip
+                  wrapperStyle={{ maxWidth: 'calc(100vw - 2rem)', zIndex: 20 }}
                   cursor={{ stroke: 'var(--border-strong)', strokeWidth: 1 }}
                   content={({ active, payload }) => {
                     if (!active || !payload?.length) return null;
@@ -331,7 +332,7 @@ function NetWorthChartImpl({
 
                     return (
                       <div
-                        className="rounded-xl border px-3 py-2 text-xs tabular-nums space-y-1.5 min-w-[168px]"
+                        className="rounded-xl border px-3 py-2 text-xs tabular-nums space-y-1.5 min-w-[148px] sm:min-w-[168px]"
                         style={{
                           backgroundColor: 'var(--bg-surface-elevated)',
                           borderColor: 'var(--border-subtle)',

@@ -475,7 +475,7 @@ function PortfolioAccountViewImpl({
                 </button>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 text-xs tabular-nums">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs tabular-nums">
                 <div>
                   <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
                     Market Value

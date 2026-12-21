@@ -9,7 +9,7 @@ import {
 import type { NavRoute } from '../layout/AppShell';
 import { SensitiveValue } from '../ui/SensitiveValue';
 import { useUiStore } from '../../stores/ui-store';
-import { formatMinorMoney } from '../../lib/money';
+import { formatMinorCompact, formatMinorMoney } from '../../lib/money';
 import {
   FLOW_TYPE_LABELS,
   buildSankeyGraph,
@@ -52,8 +52,26 @@ function CashflowSankeyImpl({
   const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [dragStart, setDragStart] = useState<{ clientX: number; clientY: number; panX: number; panY: number } | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(860);
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 639px)').matches
+      : false,
+  );
+  const [mobileDisplay, setMobileDisplay] = useState<'list' | 'chart' | 'table'>('list');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const privacyMode = useUiStore((s) => s.privacyMode);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    setIsMobile(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    return undefined;
+  }, []);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -468,7 +486,7 @@ function CashflowSankeyImpl({
               </span>
               {hoveredLinkPct && (
                 <span className="shrink-0" style={{ color: 'var(--text-secondary)' }}>
-                  ({hoveredLinkPct} of income)
+                  ({hoveredLinkPct} of total flow)
                 </span>
               )}
               {hoveredLink.flowType && FLOW_TYPE_LABELS[hoveredLink.flowType] && (
@@ -507,7 +525,7 @@ function CashflowSankeyImpl({
               </span>
               {hoveredNodePct && (
                 <span className="shrink-0" style={{ color: 'var(--text-secondary)' }}>
-                  ({hoveredNodePct} of income)
+                  ({hoveredNodePct} of total flow)
                 </span>
               )}
               <ProvenanceBadge provenance={hoveredNode.raw?.provenance} />
@@ -602,10 +620,52 @@ function CashflowSankeyImpl({
           ) : null}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 flex-wrap">
-          {viewMode !== 'table' && (
+        <div className="flex items-center gap-2 shrink-0 flex-wrap max-w-full overflow-x-auto">
+          {isMobile && (
             <div
-              className="inline-flex items-center rounded-lg border p-0.5 text-xs"
+              data-testid="sankey-mobile-switcher"
+              className="inline-flex items-center rounded-lg border p-0.5 text-xs shrink-0"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-surface-subtle)',
+              }}
+            >
+              {(
+                [
+                  { id: 'list', label: 'Flow List' },
+                  { id: 'chart', label: 'Chart' },
+                  { id: 'table', label: 'Table' },
+                ] as const
+              ).map((opt) => {
+                const active = (viewMode === 'table' ? 'table' : mobileDisplay) === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`sankey-mobile-tab-${opt.id}`}
+                    onClick={() => {
+                      setMobileDisplay(opt.id);
+                      if (opt.id === 'table') {
+                        setViewMode('table');
+                      } else if (viewMode === 'table') {
+                        setViewMode('groups');
+                      }
+                    }}
+                    className="min-h-[38px] px-2.5 py-1 rounded-md font-medium cursor-pointer shrink-0 whitespace-nowrap"
+                    style={{
+                      backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                      color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {viewMode !== 'table' && (!isMobile || mobileDisplay === 'chart') && (
+            <div
+              className="inline-flex items-center rounded-lg border p-0.5 text-xs shrink-0"
               style={{
                 borderColor: 'var(--border-subtle)',
                 backgroundColor: 'var(--bg-surface-subtle)',
@@ -618,7 +678,7 @@ function CashflowSankeyImpl({
                 onClick={() =>
                   setZoomScale((z) => Math.max(0.75, Number((z - 0.25).toFixed(2))))
                 }
-                className="px-1.5 py-0.5 rounded-md font-medium cursor-pointer"
+                className="min-h-[36px] sm:min-h-0 px-1.5 py-0.5 rounded-md font-medium cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 −
@@ -630,7 +690,7 @@ function CashflowSankeyImpl({
                   setZoomScale(1);
                   setPanOffset({ x: 0, y: 0 });
                 }}
-                className="px-1.5 py-0.5 rounded-md font-medium tabular-nums cursor-pointer"
+                className="min-h-[36px] sm:min-h-0 px-1.5 py-0.5 rounded-md font-medium tabular-nums cursor-pointer"
                 style={{ color: 'var(--text-primary)' }}
               >
                 {Math.round(zoomScale * 100)}%
@@ -642,7 +702,7 @@ function CashflowSankeyImpl({
                 onClick={() =>
                   setZoomScale((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))
                 }
-                className="px-1.5 py-0.5 rounded-md font-medium cursor-pointer"
+                className="min-h-[36px] sm:min-h-0 px-1.5 py-0.5 rounded-md font-medium cursor-pointer"
                 style={{ color: 'var(--text-secondary)' }}
               >
                 +
@@ -651,7 +711,7 @@ function CashflowSankeyImpl({
           )}
 
           <div
-            className="inline-flex items-center rounded-lg border p-0.5 text-xs"
+            className="inline-flex items-center rounded-lg border p-0.5 text-xs shrink-0"
             style={{
               borderColor: 'var(--border-subtle)',
               backgroundColor: 'var(--bg-surface-subtle)',
@@ -664,7 +724,7 @@ function CashflowSankeyImpl({
               setViewMode('groups');
               setInspectedNodeId(null);
             }}
-            className="px-2 py-0.5 rounded-md font-medium cursor-pointer"
+            className="min-h-[36px] sm:min-h-0 shrink-0 whitespace-nowrap px-2 py-0.5 rounded-md font-medium cursor-pointer"
             style={{
               backgroundColor: viewMode === 'groups' ? 'var(--bg-surface)' : 'transparent',
               color: viewMode === 'groups' ? 'var(--text-primary)' : 'var(--text-secondary)',
@@ -679,7 +739,7 @@ function CashflowSankeyImpl({
               setViewMode('all');
               setInspectedNodeId(null);
             }}
-            className="px-2 py-0.5 rounded-md font-medium cursor-pointer"
+            className="min-h-[36px] sm:min-h-0 shrink-0 whitespace-nowrap px-2 py-0.5 rounded-md font-medium cursor-pointer"
             style={{
               backgroundColor: viewMode === 'all' ? 'var(--bg-surface)' : 'transparent',
               color: viewMode === 'all' ? 'var(--text-primary)' : 'var(--text-secondary)',
@@ -696,7 +756,7 @@ function CashflowSankeyImpl({
                 setSelectedNodeId(null);
                 setInspectedNodeId(null);
               }}
-              className="px-2 py-0.5 rounded-md font-medium cursor-pointer"
+              className="min-h-[36px] sm:min-h-0 shrink-0 whitespace-nowrap px-2 py-0.5 rounded-md font-medium cursor-pointer"
               style={{
                 backgroundColor: viewMode === 'accounts' ? 'var(--bg-surface)' : 'transparent',
                 color: viewMode === 'accounts' ? 'var(--text-primary)' : 'var(--text-secondary)',
@@ -708,8 +768,14 @@ function CashflowSankeyImpl({
           <button
             type="button"
             data-testid="sankey-mode-table"
-            onClick={() => setViewMode((m) => (m === 'table' ? 'groups' : 'table'))}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium cursor-pointer"
+            onClick={() => {
+              setViewMode((m) => {
+                const next = m === 'table' ? 'groups' : 'table';
+                setMobileDisplay(next === 'table' ? 'table' : 'list');
+                return next;
+              });
+            }}
+            className="inline-flex items-center gap-1 min-h-[36px] sm:min-h-0 shrink-0 whitespace-nowrap px-2 py-0.5 rounded-md font-medium cursor-pointer"
             style={{
               backgroundColor: viewMode === 'table' ? 'var(--bg-surface)' : 'transparent',
               color: viewMode === 'table' ? 'var(--text-primary)' : 'var(--text-secondary)',
@@ -750,14 +816,18 @@ function CashflowSankeyImpl({
         </div>
       )}
 
-      {viewMode === 'table' ? (
+      {viewMode === 'table' || (isMobile && mobileDisplay === 'table') ? (
+        <div
+          className="overflow-x-auto rounded-lg border"
+          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+        >
         <table className="w-full text-xs tabular-nums">
           <thead style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}>
             <tr>
-              <th className="text-left px-3 py-2 font-medium">From</th>
-              <th className="text-left px-3 py-2 font-medium">To</th>
-              <th className="text-left px-3 py-2 font-medium">Source</th>
-              <th className="text-right px-3 py-2 font-medium">Amount</th>
+              <th className="text-left px-3 py-2 font-medium whitespace-nowrap">From</th>
+              <th className="text-left px-3 py-2 font-medium whitespace-nowrap">To</th>
+              <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Source</th>
+              <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Amount</th>
             </tr>
           </thead>
           <tbody>
@@ -776,16 +846,16 @@ function CashflowSankeyImpl({
                 (summary.data_source === 'plan' ? 'model' : null);
               return (
                 <tr key={idx} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <td className="px-3 py-1.5">{sourceName}</td>
-                  <td className="px-3 py-1.5">{targetName}</td>
-                  <td className="px-3 py-1.5">
+                  <td className="px-3 py-1.5 whitespace-nowrap">{sourceName}</td>
+                  <td className="px-3 py-1.5 whitespace-nowrap">{targetName}</td>
+                  <td className="px-3 py-1.5 whitespace-nowrap">
                     {linkProvenance ? (
                       <ProvenanceBadge provenance={linkProvenance} />
                     ) : (
                       <span style={{ color: 'var(--text-muted)' }}>—</span>
                     )}
                   </td>
-                  <td className="px-3 py-1.5 text-right">
+                  <td className="px-3 py-1.5 text-right whitespace-nowrap">
                     {privacyMode ? '$•••,•••' : formatMinorMoney(l.value)}
                   </td>
                 </tr>
@@ -793,6 +863,133 @@ function CashflowSankeyImpl({
             })}
           </tbody>
         </table>
+        </div>
+      ) : isMobile && mobileDisplay === 'list' ? (
+        <div data-testid="sankey-mobile-flow" className="space-y-3">
+          {(() => {
+            const maxNodeValue = Math.max(
+              1,
+              ...layout.nodes.map((n) => n.value ?? 0),
+            );
+            const levelGroups = new Map<number, SankeyNodeDatum[]>();
+            for (const n of layout.nodes) {
+              const lvl = n.level ?? 0;
+              const list = levelGroups.get(lvl) ?? [];
+              list.push(n);
+              levelGroups.set(lvl, list);
+            }
+            const sortedLevels = Array.from(levelGroups.keys()).sort((a, b) => a - b);
+            return sortedLevels.map((lvl) => {
+              const nodesInLevel = [...(levelGroups.get(lvl) ?? [])].sort(
+                (a, b) => (b.value ?? 0) - (a.value ?? 0),
+              );
+              const stageLabel =
+                lvl === 0
+                  ? 'Sources'
+                  : lvl === 1
+                    ? 'Total Flow'
+                    : lvl === 2
+                      ? 'Allocations & Groups'
+                      : 'Breakdown';
+              return (
+                <div key={lvl} className="space-y-1.5">
+                  <div
+                    className="text-[11px] font-semibold uppercase tracking-wider px-0.5"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {stageLabel}
+                  </div>
+                  <div className="space-y-1.5">
+                    {nodesInLevel.map((node) => {
+                      const isSelected =
+                        selectedNodeId === node.id ||
+                        inspectedNodeId === node.id ||
+                        zoomedNodeId === node.id;
+                      const pctStr = formatPct(node.pctOfIncomeBps);
+                      const barPct = Math.max(
+                        4,
+                        Math.min(100, Math.round(((node.value ?? 0) / maxNodeValue) * 100)),
+                      );
+                      const canInspect = Boolean(node.raw);
+                      return (
+                        <button
+                          key={node.id}
+                          type="button"
+                          data-testid={`sankey-mobile-node-${node.id}`}
+                          onClick={() => {
+                            if (viewMode === 'groups' && node.isDrillable && !zoomedNodeId) {
+                              if (selectedNodeId === node.id && inspectedNodeId === node.id) {
+                                setSelectedNodeId(null);
+                                setInspectedNodeId(null);
+                              } else {
+                                setSelectedNodeId(node.id);
+                                setInspectedNodeId(node.id);
+                              }
+                            } else if (canInspect) {
+                              setInspectedNodeId((prev) => (prev === node.id ? null : node.id));
+                            }
+                          }}
+                          className="w-full text-left rounded-xl border p-2.5 min-h-[48px] transition-colors cursor-pointer"
+                          style={{
+                            borderColor: isSelected ? 'var(--brand-primary)' : 'var(--border-subtle)',
+                            backgroundColor: isSelected ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+                          }}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <span
+                              className="h-7 w-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: node.color }}
+                            />
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold truncate">{node.name}</span>
+                                <span className="text-xs font-semibold tabular-nums shrink-0">
+                                  {privacyMode
+                                    ? '$•••'
+                                    : formatMinorMoney(node.value ?? 0, 'USD', { showCents: false })}
+                                </span>
+                              </div>
+                              <div className="mt-1 flex items-center justify-between gap-2">
+                                <div
+                                  className="h-1.5 flex-1 rounded-full overflow-hidden"
+                                  style={{ backgroundColor: 'var(--bg-surface-subtle)' }}
+                                >
+                                  <div
+                                    className="h-full rounded-full"
+                                    style={{
+                                      width: `${barPct}%`,
+                                      backgroundColor: node.color,
+                                    }}
+                                  />
+                                </div>
+                                {pctStr && (
+                                  <span
+                                    className="text-[10px] tabular-nums shrink-0"
+                                    style={{ color: 'var(--text-secondary)' }}
+                                  >
+                                    {pctStr} of total flow
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {(node.isDrillable || canInspect) && (
+                              <span
+                                className="text-xs shrink-0"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                {isSelected ? '▾' : '▸'}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            });
+          })()}
+        </div>
       ) : (
         <div
           ref={containerRef}
@@ -804,6 +1001,15 @@ function CashflowSankeyImpl({
           }
           className="w-full overflow-x-auto select-none"
         >
+          {isMobile && mobileDisplay === 'chart' && (
+            <div
+              data-testid="sankey-mobile-chart-hint"
+              className="mb-1.5 text-[11px] text-center"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              Swipe sideways to explore chart
+            </div>
+          )}
           {(() => {
             const baseW = layout.chartWidth ?? 860;
             const baseH = layout.svgHeight;
@@ -836,8 +1042,16 @@ function CashflowSankeyImpl({
                   data-testid="sankey-hidden-labels-hint"
                   className="mb-1 flex items-center justify-end"
                 >
-                  <span
-                    className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isMobile) {
+                        setMobileDisplay('list');
+                      } else {
+                        setViewMode('table');
+                      }
+                    }}
+                    className="rounded-full border px-2 py-0.5 text-[10px] font-medium cursor-pointer"
                     style={{
                       borderColor: 'var(--border-subtle)',
                       backgroundColor: 'var(--bg-surface-subtle)',
@@ -845,7 +1059,7 @@ function CashflowSankeyImpl({
                     }}
                   >
                     {hiddenCount} small {hiddenCount === 1 ? 'item' : 'items'} — hover or click to inspect
-                  </span>
+                  </button>
                 </div>
               )}
               <svg
@@ -954,13 +1168,16 @@ function CashflowSankeyImpl({
                     const textAnchor = labelLayout?.textAnchor ?? 'start';
                     const showText = !labelLayout?.hidden || isHoveredNode || isSelected;
                     const pctStr = formatPct(node.pctOfIncomeBps);
-                    const amtStr = privacyMode
-                      ? pctStr
-                        ? `$••• (${pctStr})`
-                        : '$•••'
-                      : pctStr
-                        ? `${formatMinorMoney(node.value ?? 0, 'USD', { showCents: false })} (${pctStr})`
+                    const isNarrowLane =
+                      Boolean(labelLayout && labelLayout.maxWidth < 116) &&
+                      !isHoveredNode &&
+                      !isSelected;
+                    const formattedAmt = privacyMode
+                      ? '$•••'
+                      : isNarrowLane
+                        ? formatMinorCompact(node.value ?? 0)
                         : formatMinorMoney(node.value ?? 0, 'USD', { showCents: false });
+                    const amtStr = pctStr ? `${formattedAmt} (${pctStr})` : formattedAmt;
                     const indicator =
                       viewMode === 'groups' && node.isDrillable && !zoomedNodeId
                         ? selectedNodeId === node.id
@@ -1046,7 +1263,7 @@ function CashflowSankeyImpl({
                             pointerEvents="none"
                           />
                         )}
-                        {showText && (
+                        {showText && !isHoveredNode && !isSelected && (
                           <rect
                             x={haloX}
                             y={labelY - haloH / 2}
@@ -1056,26 +1273,15 @@ function CashflowSankeyImpl({
                             fill="transparent"
                           />
                         )}
-                        {showText && (isHoveredNode || isSelected) && (
-                          <rect
-                            x={haloX}
-                            y={labelY - haloH / 2}
-                            width={haloW}
-                            height={haloH}
-                            rx={5}
-                            fill="var(--bg-surface)"
-                            fillOpacity={0.94}
-                            stroke="var(--border-subtle)"
-                            strokeWidth={0.75}
-                          />
-                        )}
                         {showText &&
+                          !isHoveredNode &&
+                          !isSelected &&
                           (compactMode ? (
                             <text
                               x={labelX}
                               y={labelY}
                               dy="0.35em"
-                              fontSize={10.5}
+                              fontSize={isNarrowLane ? 10 : 10.5}
                               fontWeight={500}
                               textAnchor={textAnchor}
                               fill="var(--text-primary)"
@@ -1095,13 +1301,9 @@ function CashflowSankeyImpl({
                               <tspan
                                 x={labelX}
                                 dy="-0.2em"
-                                fontSize={11}
-                                fontWeight={isSelected || isHoveredNode ? 600 : 500}
-                                fill={
-                                  isSelected || isHoveredNode
-                                    ? 'var(--text-primary)'
-                                    : 'var(--text-secondary)'
-                                }
+                                fontSize={isNarrowLane ? 10 : 11}
+                                fontWeight={500}
+                                fill="var(--text-secondary)"
                               >
                                 {shownName}
                                 {indicator}
@@ -1109,7 +1311,7 @@ function CashflowSankeyImpl({
                               <tspan
                                 x={labelX}
                                 dy="1.15em"
-                                fontSize={11}
+                                fontSize={isNarrowLane ? 10 : 11}
                                 fontWeight={600}
                                 className="tabular-nums"
                                 fill="var(--text-primary)"
@@ -1118,6 +1320,85 @@ function CashflowSankeyImpl({
                               </tspan>
                             </text>
                           ))}
+                      </g>
+                    );
+                  })}
+                </g>
+                {/* Top-layer active/hovered node label pill so it never sits behind adjacent bars */}
+                <g data-testid="sankey-active-label-layer" pointerEvents="none">
+                  {layout.nodes.map((node, idx) => {
+                    const isHoveredNode = hoveredNodeIdx === idx;
+                    const isSelected =
+                      selectedNodeId === node.id ||
+                      inspectedNodeId === node.id ||
+                      zoomedNodeId === node.id;
+                    if (!isHoveredNode && !isSelected) return null;
+                    const x1 = node.x1 ?? 0;
+                    const y0 = node.y0 ?? 0;
+                    const y1 = node.y1 ?? 0;
+                    const labelLayout = labelLayouts.get(node.id);
+                    const barMidY = labelLayout?.barMidY ?? (y0 + y1) / 2;
+                    const labelX = labelLayout?.x ?? x1 + 8;
+                    const labelY = labelLayout?.y ?? barMidY;
+                    const textAnchor = labelLayout?.textAnchor ?? 'start';
+                    const pctStr = formatPct(node.pctOfIncomeBps);
+                    const baseAmt = privacyMode
+                      ? '$•••'
+                      : formatMinorMoney(node.value ?? 0, 'USD', { showCents: false });
+                    const amtStr = pctStr ? `${baseAmt} (${pctStr})` : baseAmt;
+                    const indicator =
+                      viewMode === 'groups' && node.isDrillable && !zoomedNodeId
+                        ? selectedNodeId === node.id
+                          ? ' ▾'
+                          : ' ▸'
+                        : '';
+                    const shownName = isHoveredNode
+                      ? node.name
+                      : (labelLayout?.displayName ?? node.name);
+                    const haloText = `${shownName}${indicator}`;
+                    const rawHaloW = Math.max(haloText.length, amtStr.length) * 6.5 + 14;
+                    const maxLaneHaloW = labelLayout?.maxWidth ?? 160;
+                    const haloW = isHoveredNode
+                      ? Math.min(260, rawHaloW)
+                      : Math.min(maxLaneHaloW, rawHaloW);
+                    const haloH = 34;
+                    const haloX = textAnchor === 'end' ? labelX - haloW + 5 : labelX - 5;
+
+                    return (
+                      <g key={`active-${node.id || idx}`}>
+                        <rect
+                          x={haloX}
+                          y={labelY - haloH / 2}
+                          width={haloW}
+                          height={haloH}
+                          rx={5}
+                          fill="var(--bg-surface)"
+                          fillOpacity={0.96}
+                          stroke="var(--border-subtle)"
+                          strokeWidth={0.75}
+                        />
+                        <text x={labelX} y={labelY} textAnchor={textAnchor}>
+                          <tspan
+                            x={labelX}
+                            dy="-0.2em"
+                            fontSize={11}
+                            fontWeight={600}
+                            fill="var(--text-primary)"
+                          >
+                            {shownName}
+                            {indicator}
+                          </tspan>
+                          <tspan
+                            x={labelX}
+                            dy="1.15em"
+                            fontSize={11}
+                            fontWeight={600}
+                            className="tabular-nums"
+                            fill="var(--text-primary)"
+                          >
+                            {amtStr}
+                          </tspan>
+                        </text>
                       </g>
                     );
                   })}

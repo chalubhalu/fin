@@ -176,12 +176,13 @@ export function AppShell({
 
   const mobileTabs = [
     PRIMARY_WORKSPACES[0]!, // Overview
-    PRIMARY_WORKSPACES[1]!, // Accounts
-    PRIMARY_WORKSPACES[2]!, // Portfolio
-    PRIMARY_WORKSPACES[3]!, // Cashflow
+    PRIMARY_WORKSPACES[4]!, // Taxes
+    PRIMARY_WORKSPACES[6]!, // Advisor (center slot)
+    PRIMARY_WORKSPACES[5]!, // Plan
   ];
+  const mobileTabIds = new Set(mobileTabs.map((t) => t.id));
   const mobileMoreItems: { id: NavRoute; label: string; sublabel?: string; icon: typeof Users }[] = [
-    ...PRIMARY_WORKSPACES.slice(4),
+    ...PRIMARY_WORKSPACES.filter((item) => !mobileTabIds.has(item.id)),
     { id: 'household', label: 'Household', sublabel: activeUser.display_name, icon: Users },
     FOOTER_NAV[1]!, // Settings
   ];
@@ -505,10 +506,12 @@ export function AppShell({
         {mobileTabs.map((item) => {
           const Icon = item.icon;
           const active = activeWorkspace === item.id;
+          const isCenterAdvisor = item.id === 'advisor';
           return (
             <button
               key={item.id}
               type="button"
+              data-testid={`mobile-nav-${item.id}`}
               onClick={() => {
                 setMoreOpen(false);
                 onNavigate(item.id);
@@ -516,7 +519,19 @@ export function AppShell({
               className="min-h-[44px] flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer"
               style={{ color: active ? 'var(--brand-primary)' : 'var(--text-muted)' }}
             >
-              <Icon className="h-5 w-5" />
+              {isCenterAdvisor ? (
+                <span
+                  className="inline-flex items-center justify-center rounded-full px-2.5 py-0.5"
+                  style={{
+                    backgroundColor: active ? 'var(--brand-primary)' : 'var(--brand-subtle)',
+                    color: active ? '#fff' : 'var(--brand-primary)',
+                  }}
+                >
+                  <Icon className="h-4 w-4" />
+                </span>
+              ) : (
+                <Icon className="h-5 w-5" />
+              )}
               <span>{item.label}</span>
             </button>
           );

@@ -65,7 +65,7 @@ export function SankeyInspectorHeader({
               color: 'var(--text-secondary)',
             }}
           >
-            {formatPct(node.pct_of_income_bps)} of income
+            {formatPct(node.pct_of_income_bps)} of total flow
           </span>
         )}
         <ProvenanceBadge provenance={node.provenance} />
@@ -336,7 +336,94 @@ export function SankeyTransactionInspector({
           No matching transactions for this node.
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-lg border" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}>
+        <>
+          <div className="sm:hidden space-y-2" data-testid="sankey-inspector-mobile-cards">
+            {items.map((tx) => {
+              const merchantLabel = tx.merchant_normalized || tx.description_raw;
+              return (
+                <div
+                  key={tx.id}
+                  className="rounded-lg border p-2.5 text-xs space-y-2"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">{merchantLabel}</div>
+                      <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                        {tx.posted_date} · {tx.account_name ?? 'Account'}
+                      </div>
+                    </div>
+                    <div className="font-semibold tabular-nums whitespace-nowrap">
+                      {privacyMode ? '$•••' : formatMinorMoney(tx.amount_minor)}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label={`Mobile category for ${merchantLabel}`}
+                      value={tx.category_id ?? ''}
+                      disabled={patchTx.isPending}
+                      onChange={(e) =>
+                        patchTx.mutate({
+                          id: tx.id,
+                          body: { category_id: e.target.value || null },
+                        })
+                      }
+                      className="flex-1 min-w-[120px] min-h-[40px] rounded border px-2 py-1 text-xs bg-transparent"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    >
+                      <option value="">Uncategorized</option>
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    <label className="inline-flex items-center gap-1.5 min-h-[40px] px-2 rounded border cursor-pointer" style={{ borderColor: 'var(--border-subtle)' }}>
+                      <input
+                        type="checkbox"
+                        checked={tx.is_excluded_from_cashflow}
+                        disabled={patchTx.isPending}
+                        onChange={() =>
+                          patchTx.mutate({
+                            id: tx.id,
+                            body: { is_excluded_from_cashflow: !tx.is_excluded_from_cashflow },
+                          })
+                        }
+                        className="cursor-pointer"
+                      />
+                      <span style={{ color: 'var(--text-secondary)' }}>Exclude</span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={patchTx.isPending}
+                      onClick={() =>
+                        patchTx.mutate({
+                          id: tx.id,
+                          body: { is_internal_transfer: !tx.is_internal_transfer },
+                        })
+                      }
+                      className="min-h-[40px] rounded-full px-2.5 py-1 text-[11px] font-medium border cursor-pointer whitespace-nowrap"
+                      style={{
+                        borderColor: tx.is_internal_transfer
+                          ? 'var(--brand-primary)'
+                          : 'var(--border-subtle)',
+                        backgroundColor: tx.is_internal_transfer
+                          ? 'var(--brand-subtle)'
+                          : 'transparent',
+                        color: tx.is_internal_transfer
+                          ? 'var(--brand-primary)'
+                          : 'var(--text-secondary)',
+                      }}
+                    >
+                      {tx.is_internal_transfer ? 'Own Transfer' : 'External'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="hidden sm:block overflow-x-auto rounded-lg border" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}>
           <table className="w-full text-xs tabular-nums">
             <thead style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}>
               <tr>
@@ -436,6 +523,7 @@ export function SankeyTransactionInspector({
             </tbody>
           </table>
         </div>
+        </>
       )}
     </div>
   );

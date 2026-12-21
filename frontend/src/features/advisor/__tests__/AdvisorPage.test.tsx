@@ -621,4 +621,87 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
       qc.clear();
     }
   });
+
+  it('renders mobile Chat/History/Tasks tabs and switches back to Chat on New Chat', async () => {
+    const onNavigate = vi.fn();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/api/v1/advisor/threads') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            thread: {
+              id: 't-new-mobile',
+              title: 'New Chat',
+              scope: 'household',
+              context_preset: 'all',
+              message_count: 0,
+              last_message_preview: null,
+              created_at: '2026-12-20T10:00:00Z',
+              updated_at: '2026-12-20T10:00:00Z',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/advisor/threads')) {
+        return new Response(JSON.stringify({ threads: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/advisor/prompts')) {
+        return new Response(JSON.stringify({ prompts: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/system/llm')) {
+        return new Response(
+          JSON.stringify({ provider: 'ollama', model: 'gemma4:e4b', base_url: 'http://localhost:11434', status: 'ready' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/checklist')) {
+        return new Response(JSON.stringify({ year: 2026, pending_count: 0, items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/actions/pending')) {
+        return new Response(JSON.stringify({ scope: 'household', actions: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <AdvisorPage onNavigate={onNavigate} />
+        </QueryClientProvider>,
+      );
+
+      const mobileTabs = await screen.findByTestId('advisor-mobile-tabs');
+      expect(mobileTabs).toHaveTextContent('Chat');
+      expect(mobileTabs).toHaveTextContent('History');
+      expect(mobileTabs).toHaveTextContent('Tasks');
+
+      const aside = screen.getByTestId('advisor-new-chat-btn').closest('aside');
+      expect(aside?.className).toContain('hidden lg:flex');
+
+      fireEvent.click(screen.getByRole('button', { name: 'History' }));
+      expect(aside?.className).toContain('flex');
+
+      fireEvent.click(screen.getByTestId('advisor-new-chat-btn'));
+      await waitFor(() => {
+        expect(aside?.className).toContain('hidden lg:flex');
+      });
+    } finally {
+      fetchSpy.mockRestore();
+      qc.clear();
+    }
+  });
 });
