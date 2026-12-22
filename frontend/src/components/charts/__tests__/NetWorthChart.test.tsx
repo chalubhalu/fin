@@ -312,10 +312,11 @@ describe('v2.26.0 NetWorthChart Dynamic Y-Axis, Intraday Ticks & Overview 1D Bad
       );
 
       expect(await screen.findByTestId('period-change-badge')).toHaveTextContent('1Y');
+      // v3.17.1: Only active range (1Y) is fetched on mount; other ranges prefetch on hover/pointerDown
+      expect(requestedRanges).toEqual(['1Y']);
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Today' }));
       await waitFor(() => {
-        for (const r of ['1D', '1W', '1M', '3M', '5Y', 'ALL']) {
-          expect(requestedRanges).toContain(r);
-        }
+        expect(requestedRanges).toContain('1D');
       });
 
       const expected1YDomain = computeNetWorthYDomain([276_000_000, 351_000_000], '1Y');

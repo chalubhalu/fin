@@ -2,6 +2,19 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.17.1] - 2026-12-21
+
+### Fixed
+- **Post-Unlock Load Latency — Eliminated 28-Request Thundering Herd (`frontend/src/features/overview/OverviewPage.tsx`, `frontend/src/App.tsx`):**
+  - Removed the eager `useEffect` loop in `OverviewPage.tsx` that fired all 6 non-active `/api/v1/net-worth/history` ranges on mount; range prefetching now runs strictly on `onPointerDown` / `onMouseEnter`.
+  - Implemented two-wave prioritized hero loading: **Wave 1** (`T=0ms`, 4 hero queries: `nwSummary`, `nwRealtime`, active `nwSeries`, `accounts`) fires immediately; **Wave 2** (secondary cards: `portfolio`, `cashflow`, `tax`, `advisor`, `events`, `recentTx`) waits until Wave 1 resolves (with a `250ms` fallback so Wave 2 never stalls).
+  - Preloaded the `OverviewPage` lazy JS chunk while on `VaultGate` (`!session`) so the bundle is already parsed on unlock.
+  - Removed the post-unlock `2s` `prefetchRouteData` storm (`overview`, `tax`, `advisor`, `forecast`) and delayed secondary chunk preloads to `4000ms` idle.
+
+### Added
+- **Real E2E Post-Unlock Performance Benchmark (`backend/tests/test_v3171_post_unlock_e2e_perf.py`):**
+  - Synthetic SQLCipher lock → unlock → Wave-1 hero benchmark verifying `<500ms` cold / `<100ms` warm SLOs and `Server-Timing` / `X-Response-Time-Ms` headers across all 4 Wave-1 endpoints.
+
 ## [3.17.0] - 2026-12-21
 
 ### Added

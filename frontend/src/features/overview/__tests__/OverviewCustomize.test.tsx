@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { OverviewPage } from '../OverviewPage';
 import { DEFAULT_DASHBOARD_ORDER, useUiStore } from '../../../stores/ui-store';
 
-function mockOverviewApi() {
+function mockOverviewApi(historyRequests?: string[]) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     if (url.includes('/api/v1/net-worth/summary')) {
@@ -40,6 +40,7 @@ function mockOverviewApi() {
       );
     }
     if (url.includes('/api/v1/net-worth/history')) {
+      historyRequests?.push(url);
       return new Response(
         JSON.stringify({ scope: 'household', range: '1Y', points: [], projected_points: [] }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -135,7 +136,8 @@ describe('v3.1.0 Overview Dashboard Customize Mode', () => {
   });
 
   it('reorders, hides, restores widgets and resets layout with SEC-08 widget IDs only', async () => {
-    mockOverviewApi();
+    const historyRequests: string[] = [];
+    mockOverviewApi(historyRequests);
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     try {
       const { container } = render(
@@ -238,8 +240,10 @@ describe('v3.1.0 Overview Dashboard Customize Mode', () => {
       expect(screen.getByTestId('overview-cf-month-picker')).toBeInTheDocument();
       const cfSelect = screen.getByLabelText('Cash flow timeframe');
       expect(cfSelect).toBeInTheDocument();
+      await waitFor(() => {
+        expect((cfSelect.querySelector('option[value="6m"]') as HTMLOptionElement).disabled).toBe(true);
+      });
       expect((cfSelect.querySelector('option[value="3m"]') as HTMLOptionElement).disabled).toBe(false);
-      expect((cfSelect.querySelector('option[value="6m"]') as HTMLOptionElement).disabled).toBe(true);
       expect((cfSelect.querySelector('option[value="1y"]') as HTMLOptionElement).disabled).toBe(true);
       expect(screen.queryByTestId('overview-cf-options-drawer')).toBeNull();
 
@@ -248,6 +252,8 @@ describe('v3.1.0 Overview Dashboard Customize Mode', () => {
       expect(cfDrawer).toHaveTextContent('Include transfers');
       expect(cfDrawer).toHaveTextContent('Expense history starts September 2026');
       expect(screen.getByTestId('overview-cf-modeler-link')).toHaveTextContent('Open Modeler');
+      // v3.17.1: Strictly 1 net-worth/history request fires on mount (no 6-range burst)
+      expect(historyRequests).toHaveLength(1);
     } finally {
       qc.clear();
     }

@@ -419,22 +419,24 @@ function FinRoot() {
     return cleanup;
   }, [session]);
 
-  // Idle chunk & query warmup for primary routes once unlocked
+  // Preload Overview chunk while on VaultGate so unlock renders immediately
+  useEffect(() => {
+    if (session) return;
+    void loadOverviewPage();
+  }, [session]);
+
+  // Idle JS chunk warmup for secondary routes 4s after unlock (no eager data storm)
   useEffect(() => {
     if (!session) return;
     const warmTopRoutes = () => {
-      void loadOverviewPage();
-      void loadTaxPage();
-      void loadAdvisorPage();
-      void loadForecastPage();
       void loadAccountsPage();
       void loadPortfolioPage();
       void loadTransactionsPage();
       void loadCashflowPage();
       void loadChecklistPage();
-      for (const target of ['overview', 'tax', 'advisor', 'forecast'] as const) {
-        prefetchRouteData(queryClient, target, scope);
-      }
+      void loadTaxPage();
+      void loadAdvisorPage();
+      void loadForecastPage();
     };
     const timer = setTimeout(() => {
       const win = window as Window & {
@@ -445,7 +447,7 @@ function FinRoot() {
       } else {
         warmTopRoutes();
       }
-    }, 2000);
+    }, 4000);
     return () => clearTimeout(timer);
   }, [session]);
 

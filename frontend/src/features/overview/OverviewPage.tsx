@@ -251,16 +251,18 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
     staleTime: 60_000,
   });
 
+  const [secondaryReady, setSecondaryReady] = useState(false);
+
   useEffect(() => {
-    for (const r of RANGES) {
-      if (r === range) continue;
-      void queryClient.prefetchQuery({
-        queryKey: ['net-worth', 'history', scope, r, includeProjection],
-        queryFn: () => fetchNetWorthHistory(scope, r, includeProjection),
-        staleTime: 60_000,
-      });
+    if (nwSeries.data || nwSummary.data || nwSeries.isError || nwSummary.isError) {
+      setSecondaryReady(true);
     }
-  }, [queryClient, fetchNetWorthHistory, scope, includeProjection, range]);
+  }, [nwSeries.data, nwSummary.data, nwSeries.isError, nwSummary.isError]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setSecondaryReady(true), 250);
+    return () => clearTimeout(timer);
+  }, []);
 
   const handleSelectNetWorthPoint = useCallback((pt: NetWorthPoint) => {
     setInspectedDate(pt.date);
@@ -317,6 +319,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
 
   const portfolioQuery = useQuery({
     queryKey: ['portfolio', 'summary', scope],
+    enabled: secondaryReady,
     queryFn: () =>
       apiRequest(`/api/v1/portfolio/summary?scope=${scope}`, { schema: PortfolioSummarySchema }),
   });
@@ -327,6 +330,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
 
   const cashflowQuery = useQuery({
     queryKey: ['cashflow', scope, cfMonth, cfTimeframe, includeTransfers],
+    enabled: secondaryReady,
     queryFn: () =>
       apiRequest(
         `/api/v1/cashflow/summary?scope=${scope}&month=${cfMonth}&months=${cfMonths}&source=${cfSource}&include_transfers=${includeTransfers}`,
@@ -352,6 +356,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
 
   const taxEstimateQuery = useQuery({
     queryKey: ['tax', 'estimate', taxYear, scope],
+    enabled: secondaryReady,
     queryFn: () =>
       apiRequest(`/api/v1/tax/estimate?tax_year=${taxYear}&scope=${scope}`, {
         schema: TaxEstimateResponseSchema,
@@ -360,6 +365,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
 
   const advisorQuery = useQuery({
     queryKey: ['advisor', 'recommendations', scope],
+    enabled: secondaryReady,
     queryFn: () =>
       apiRequest(`/api/v1/advisor/recommendations?scope=${scope}`, {
         schema: AdvisorRecommendationsResponseSchema,
@@ -368,6 +374,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
 
   const eventsQuery = useQuery({
     queryKey: ['events', 'upcoming', scope],
+    enabled: secondaryReady,
     queryFn: () =>
       apiRequest(`/api/v1/events/upcoming?scope=${scope}`, {
         schema: UpcomingEventsResponseSchema,
@@ -376,6 +383,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
 
   const recentTxQuery = useQuery({
     queryKey: ['transactions', scope, 'recent'],
+    enabled: secondaryReady,
     queryFn: () =>
       apiRequest(`/api/v1/transactions?scope=${scope}&limit=5&offset=0`, {
         schema: TransactionsListSchema,
@@ -752,10 +760,20 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
               >
                 {RANGES.map((r) => {
                   const active = range === r;
+                  const prefetchRange = () => {
+                    if (r === range) return;
+                    void queryClient.prefetchQuery({
+                      queryKey: ['net-worth', 'history', scope, r, includeProjection],
+                      queryFn: () => fetchNetWorthHistory(scope, r, includeProjection),
+                      staleTime: 60_000,
+                    });
+                  };
                   return (
                     <button
                       key={r}
                       type="button"
+                      onPointerDown={prefetchRange}
+                      onMouseEnter={prefetchRange}
                       onClick={() => {
                         setRange(r);
                         setHoveredPoint(null);
