@@ -10,7 +10,6 @@ import {
   MessageSquare,
   Pencil,
   Plus,
-  RefreshCw,
   Search,
   Square,
   Trash2,
@@ -930,6 +929,7 @@ export function AdvisorChatPanel({
                 <AdvisorMarkdown
                   content={m.content}
                   citations={citations}
+                  showCitations={expandedSourcesMsgId === m.id}
                   onCiteClick={(idx) =>
                     setOpenCitation((prev) =>
                       prev && prev.msgId === m.id && prev.index === idx
@@ -939,7 +939,7 @@ export function AdvisorChatPanel({
                   }
                 />
 
-                {/* 1 Hairline Action Row */}
+                {/* 1 Minimal Hairline Action Row (Copy + Sources only) */}
                 <div
                   className="flex flex-wrap items-center gap-2 pt-1 text-[11px]"
                   style={{ color: 'var(--text-muted)' }}
@@ -962,21 +962,6 @@ export function AdvisorChatPanel({
                     <span>{copiedMsgId === m.id ? 'Copied' : 'Copy'}</span>
                   </button>
 
-                  {isLastAssistant && activeThreadId && (
-                    <button
-                      type="button"
-                      data-testid="advisor-regenerate-btn"
-                      disabled={isBusy}
-                      onClick={() => regenerateMessage.mutate(activeThreadId)}
-                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 cursor-pointer hover:underline disabled:opacity-50"
-                    >
-                      <RefreshCw
-                        className={`h-3 w-3 ${regenerateMessage.isPending ? 'animate-spin' : ''}`}
-                      />
-                      <span>Regenerate</span>
-                    </button>
-                  )}
-
                   {citations.length > 0 && (
                     <button
                       type="button"
@@ -992,61 +977,27 @@ export function AdvisorChatPanel({
                       </span>
                     </button>
                   )}
-
-                  {m.suggested_actions.slice(0, 2).map((act) => {
-                    const isAdded = Boolean(addedActionIds[act.id]);
-                    return (
-                      <button
-                        key={act.id}
-                        type="button"
-                        data-testid={`suggested-action-${act.id}`}
-                        disabled={act.kind === 'create_task' && isAdded}
-                        onClick={() => {
-                          if (act.kind === 'navigate' && act.route) {
-                            onNavigate(resolveNavRoute(act.route));
-                          } else if (act.kind === 'create_task') {
-                            addChecklistTask.mutate({
-                              actionId: act.id,
-                              title: act.task_title || act.label,
-                              category: act.task_category,
-                            });
-                          } else if (act.kind === 'prompt' && act.prompt) {
-                            void sendMessage({ content: act.prompt });
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium cursor-pointer"
-                        style={{
-                          borderColor: 'var(--border-subtle)',
-                          color: isAdded ? 'var(--fin-gain)' : 'var(--text-secondary)',
-                        }}
-                      >
-                        <span>
-                          {act.kind === 'create_task' && isAdded ? 'Added' : act.label}
-                        </span>
-                        {act.kind === 'navigate' && <ArrowUpRight className="h-3 w-3" />}
-                      </button>
-                    );
-                  })}
-
-                  {m.model_used && (
-                    <span className="ml-auto text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      {m.model_used}
-                    </span>
-                  )}
                 </div>
 
                 {citations.length > 0 && expandedSourcesMsgId === m.id && (
-                  <AdvisorSourceStrip
-                    citations={citations}
-                    activeIdx={openCitation?.msgId === m.id ? openCitation.index : null}
-                    onSelect={(idx) =>
-                      setOpenCitation((prev) =>
-                        prev && prev.msgId === m.id && prev.index === idx
-                          ? null
-                          : { msgId: m.id, index: idx },
-                      )
-                    }
-                  />
+                  <div className="space-y-1">
+                    <AdvisorSourceStrip
+                      citations={citations}
+                      activeIdx={openCitation?.msgId === m.id ? openCitation.index : null}
+                      onSelect={(idx) =>
+                        setOpenCitation((prev) =>
+                          prev && prev.msgId === m.id && prev.index === idx
+                            ? null
+                            : { msgId: m.id, index: idx },
+                        )
+                      }
+                    />
+                    {m.model_used && (
+                      <div className="text-[10px] px-1 pt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        Model: {m.model_used}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {activeCitation && (
@@ -1058,28 +1009,82 @@ export function AdvisorChatPanel({
                   />
                 )}
 
-                {/* Contextual Follow-Up Chips */}
-                {isLastAssistant && !streaming && m.follow_ups.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {m.follow_ups.slice(0, 3).map((fu, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        data-testid={`advisor-followup-${idx}`}
-                        disabled={isBusy}
-                        onClick={() => void sendMessage({ content: fu })}
-                        className="rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors hover:opacity-90"
-                        style={{
-                          borderColor: 'var(--border-subtle)',
-                          backgroundColor: 'var(--bg-surface)',
-                          color: 'var(--text-secondary)',
-                        }}
+                {/* Clearly Separated, Bounded Next Steps (<= 3 items total) */}
+                {isLastAssistant &&
+                  !streaming &&
+                  (m.suggested_actions.length > 0 || m.follow_ups.length > 0) &&
+                  (() => {
+                    const topActions = m.suggested_actions.slice(0, 1);
+                    const topFollowUps = m.follow_ups.slice(0, 3 - topActions.length);
+                    return (
+                      <div
+                        data-testid="advisor-next-steps"
+                        className="pt-3 mt-2 border-t space-y-2"
+                        style={{ borderColor: 'var(--border-subtle)' }}
                       >
-                        {fu}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                        <div
+                          className="text-[11px] font-medium uppercase tracking-wider"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          Next steps
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {topActions.map((act) => {
+                            const isAdded = Boolean(addedActionIds[act.id]);
+                            return (
+                              <button
+                                key={act.id}
+                                type="button"
+                                data-testid={`suggested-action-${act.id}`}
+                                disabled={act.kind === 'create_task' && isAdded}
+                                onClick={() => {
+                                  if (act.kind === 'navigate' && act.route) {
+                                    onNavigate(resolveNavRoute(act.route));
+                                  } else if (act.kind === 'create_task') {
+                                    addChecklistTask.mutate({
+                                      actionId: act.id,
+                                      title: act.task_title || act.label,
+                                      category: act.task_category,
+                                    });
+                                  } else if (act.kind === 'prompt' && act.prompt) {
+                                    void sendMessage({ content: act.prompt });
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors hover:opacity-90"
+                                style={{
+                                  borderColor: 'var(--border-subtle)',
+                                  backgroundColor: 'var(--bg-surface)',
+                                  color: isAdded ? 'var(--fin-gain)' : 'var(--text-primary)',
+                                }}
+                              >
+                                <span>
+                                  {act.kind === 'create_task' && isAdded ? 'Added' : act.label}
+                                </span>
+                                {act.kind === 'navigate' && <ArrowUpRight className="h-3 w-3" />}
+                              </button>
+                            );
+                          })}
+                          {topFollowUps.map((fu, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              data-testid={`advisor-followup-${idx}`}
+                              disabled={isBusy}
+                              onClick={() => void sendMessage({ content: fu })}
+                              className="rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors hover:opacity-90"
+                              style={{
+                                borderColor: 'var(--border-subtle)',
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              {fu}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
               </article>
             );
           })
@@ -1097,6 +1102,7 @@ export function AdvisorChatPanel({
               <AdvisorMarkdown
                 content={streaming.content}
                 citations={streaming.citations}
+                showCitations={false}
                 isStreaming
               />
             )}
@@ -1202,7 +1208,7 @@ export function AdvisorChatPanel({
         )}
 
         <div
-          className="rounded-2xl border px-3 py-2 flex items-end gap-2 shadow-sm"
+          className="rounded-2xl border px-3 py-2 flex items-end gap-2 shadow-sm focus-within:ring-2 focus-within:ring-[var(--brand-primary)]/40 focus-within:border-[var(--brand-primary)] transition-shadow"
           style={{
             borderColor: 'var(--border-strong)',
             backgroundColor: 'var(--bg-surface)',
@@ -1216,7 +1222,7 @@ export function AdvisorChatPanel({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={handleKeyDown}
-            className="flex-1 resize-none bg-transparent text-base sm:text-sm outline-none leading-relaxed py-1.5"
+            className="flex-1 resize-none bg-transparent text-base sm:text-sm outline-none focus:outline-none focus-visible:!outline-none leading-relaxed py-1.5"
             style={{ color: 'var(--text-primary)' }}
           />
 

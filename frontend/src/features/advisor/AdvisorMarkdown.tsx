@@ -50,11 +50,40 @@ function CodeBlock({ children, className }: { children: ReactNode; className?: s
 
 const CITATION_GROUP_RE = /(\[\d+(?:\s*,\s*\d+)*\])/g;
 
+function stripCitationTags(text: string): string {
+  return text
+    .replace(CITATION_GROUP_RE, '')
+    .replace(/\s+([.,;:)])/g, '$1')
+    .replace(/ {2,}/g, ' ');
+}
+
 function renderTextWithCitations(
   node: ReactNode,
   validIndices: Set<number>,
+  showCitations: boolean,
   onCiteClick?: (index: number) => void,
 ): ReactNode {
+  if (!showCitations) {
+    return Children.map(node, (child) => {
+      if (typeof child === 'string') {
+        return stripCitationTags(child);
+      }
+      if (isValidElement<{ children?: ReactNode }>(child) && child.props.children !== undefined) {
+        if (child.type === 'code' || child.type === CodeBlock) {
+          return child;
+        }
+        return {
+          ...child,
+          props: {
+            ...child.props,
+            children: renderTextWithCitations(child.props.children, validIndices, false, onCiteClick),
+          },
+        };
+      }
+      return child;
+    });
+  }
+
   if (validIndices.size === 0 || !onCiteClick) return node;
 
   return Children.map(node, (child, childIdx) => {
@@ -107,7 +136,7 @@ function renderTextWithCitations(
         ...child,
         props: {
           ...child.props,
-          children: renderTextWithCitations(child.props.children, validIndices, onCiteClick),
+          children: renderTextWithCitations(child.props.children, validIndices, showCitations, onCiteClick),
         },
       };
     }
@@ -123,11 +152,13 @@ function renderTextWithCitations(
 export function AdvisorMarkdown({
   content,
   citations = [],
+  showCitations = false,
   onCiteClick,
   isStreaming = false,
 }: {
   content: string;
   citations?: AdvisorCitation[];
+  showCitations?: boolean;
   onCiteClick?: (index: number) => void;
   isStreaming?: boolean;
 }) {
@@ -145,19 +176,19 @@ export function AdvisorMarkdown({
           h3: ({ children }) => <h3 className="text-sm font-semibold pt-0.5">{children}</h3>,
           p: ({ children }) => (
             <p className="leading-relaxed">
-              {renderTextWithCitations(children, validIndices, onCiteClick)}
+              {renderTextWithCitations(children, validIndices, showCitations, onCiteClick)}
             </p>
           ),
           strong: ({ children }) => (
             <strong className="font-semibold tabular-nums">
-              {renderTextWithCitations(children, validIndices, onCiteClick)}
+              {renderTextWithCitations(children, validIndices, showCitations, onCiteClick)}
             </strong>
           ),
           ul: ({ children }) => <ul className="list-disc pl-5 space-y-1">{children}</ul>,
           ol: ({ children }) => <ol className="list-decimal pl-5 space-y-1">{children}</ol>,
           li: ({ children }) => (
             <li className="leading-relaxed">
-              {renderTextWithCitations(children, validIndices, onCiteClick)}
+              {renderTextWithCitations(children, validIndices, showCitations, onCiteClick)}
             </li>
           ),
           blockquote: ({ children }) => (
@@ -169,7 +200,7 @@ export function AdvisorMarkdown({
                 color: 'var(--text-secondary)',
               }}
             >
-              {renderTextWithCitations(children, validIndices, onCiteClick)}
+              {renderTextWithCitations(children, validIndices, showCitations, onCiteClick)}
             </blockquote>
           ),
           table: ({ children }) => (
@@ -188,7 +219,7 @@ export function AdvisorMarkdown({
               className="px-3 py-2 text-left font-semibold border-b whitespace-nowrap"
               style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
             >
-              {renderTextWithCitations(children, validIndices, onCiteClick)}
+              {renderTextWithCitations(children, validIndices, showCitations, onCiteClick)}
             </th>
           ),
           td: ({ children }) => (
@@ -196,7 +227,7 @@ export function AdvisorMarkdown({
               className="px-3 py-1.5 border-b whitespace-nowrap"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
-              {renderTextWithCitations(children, validIndices, onCiteClick)}
+              {renderTextWithCitations(children, validIndices, showCitations, onCiteClick)}
             </td>
           ),
           code: ({ className, children }) => {

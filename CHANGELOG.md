@@ -2,6 +2,15 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.15.2] - 2026-12-21
+
+### Improved
+- **Advisor UI Polish (`frontend/src/features/advisor/AdvisorMarkdown.tsx`, `AdvisorChatPanel.tsx`):**
+  - Hidden model name (`model_used`) and inline citation badges (`[1]`) by default so responses read cleanly; both reveal only when expanding `Sources (N)`.
+  - Removed the `Regenerate` button from assistant message actions for a calmer hairline action row (`Copy` + `Sources (N)`).
+  - Separated a clearly labeled **`Next steps`** section below a hairline divider, capping combined actions and follow-ups to at most 3 items (up to 1 top action + up to 2 follow-ups, or up to 3 follow-ups).
+  - Suppressed the sharp global `*:focus-visible` rectangle on the composer `<textarea>` and highlighted the outer `rounded-2xl` composer pill smoothly via `focus-within:ring-2`.
+
 ## [3.15.1] - 2026-12-21
 
 ### Fixed

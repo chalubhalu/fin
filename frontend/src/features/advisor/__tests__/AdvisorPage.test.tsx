@@ -436,10 +436,9 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
         await screen.findByText('Local Gemma 4 answer for: What if I adjust my W-4?'),
       ).toBeInTheDocument();
 
-      // Regenerate latest assistant response
-      fireEvent.click(screen.getByTestId('advisor-regenerate-btn'));
-      expect(await screen.findByText('Regenerated Summary')).toBeInTheDocument();
-      expect(regenerateCalls).toBe(1);
+      // v3.15.2: Regenerate button is removed
+      expect(screen.queryByTestId('advisor-regenerate-btn')).toBeNull();
+      expect(regenerateCalls).toBe(0);
 
       // Open Tasks drawer and verify checklist task & Ask Gemma button
       fireEvent.click(screen.getByTestId('advisor-rail-toggle'));
@@ -681,8 +680,25 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
               context_tags: [],
               citations: [],
               key_metrics: [],
-              suggested_actions: [],
-              follow_ups: [],
+              suggested_actions: [
+                {
+                  id: 'act-nav-1',
+                  label: 'Open Tax Center',
+                  kind: 'navigate',
+                  route: '/tax',
+                },
+                {
+                  id: 'act-nav-2',
+                  label: 'Open Portfolio',
+                  kind: 'navigate',
+                  route: '/portfolio',
+                },
+              ],
+              follow_ups: [
+                'Compare VTI vs VXUS weight',
+                'Check 2026 safe harbor gap',
+                'Review Q4 withholding',
+              ],
               grounding_steps: [],
               created_at: '2026-12-20T10:00:00Z',
             },
@@ -751,8 +767,25 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
                 },
               ],
               key_metrics: [],
-              suggested_actions: [],
-              follow_ups: [],
+              suggested_actions: [
+                {
+                  id: 'act-nav-1',
+                  label: 'Open Tax Center',
+                  kind: 'navigate',
+                  route: '/tax',
+                },
+                {
+                  id: 'act-nav-2',
+                  label: 'Open Portfolio',
+                  kind: 'navigate',
+                  route: '/portfolio',
+                },
+              ],
+              follow_ups: [
+                'Compare VTI vs VXUS weight',
+                'Check 2026 safe harbor gap',
+                'Review Q4 withholding',
+              ],
               grounding_steps: [],
               created_at: '2026-12-20T10:01:00Z',
             },
@@ -821,18 +854,32 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
 
       const input = screen.getByTestId('advisor-chat-input');
       expect(screen.queryByTestId('advisor-focus-select')).toBeNull();
+      expect(input.className).toContain('focus-visible:!outline-none');
       const composerForm = input.closest('form');
       expect(composerForm?.className).toContain('shrink-0 pt-2 pb-0');
       fireEvent.change(input, { target: { value: 'Check my VTI and W-2' } });
       fireEvent.click(screen.getByTestId('advisor-send-btn'));
 
-      // Sources footer is collapsed by default and expands on tap
+      // v3.15.2: Sources, model name, and inline citations are hidden by default
       const sourcesToggle = await screen.findByTestId('advisor-sources-toggle');
       expect(sourcesToggle).toHaveAttribute('aria-expanded', 'false');
       expect(screen.queryByTestId('advisor-source-strip')).toBeNull();
+      expect(screen.queryByTestId('inline-citation-1')).toBeNull();
+      expect(screen.queryByText(/gemma4:e4b/)).toBeNull();
+      expect(screen.queryByTestId('advisor-regenerate-btn')).toBeNull();
+
+      // Next steps section is clearly separated and capped at <= 3 items
+      const nextSteps = screen.getByTestId('advisor-next-steps');
+      expect(nextSteps).toHaveTextContent('Next steps');
+      const nextStepButtons = nextSteps.querySelectorAll('button');
+      expect(nextStepButtons.length).toBeGreaterThan(0);
+      expect(nextStepButtons.length).toBeLessThanOrEqual(3);
+
+      // Expanding Sources reveals source strip, model name, and inline citations [1] & [2]
       fireEvent.click(sourcesToggle);
       expect(sourcesToggle).toHaveAttribute('aria-expanded', 'true');
       expect(screen.getByTestId('advisor-source-strip')).toHaveTextContent('Portfolio Holdings');
+      expect(screen.getByText('Model: gemma4:e4b')).toBeInTheDocument();
 
       // Inline citation [1] opens Live Ledger popover and navigates
       const cite1 = await screen.findByTestId('inline-citation-1');
