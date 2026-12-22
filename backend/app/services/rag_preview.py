@@ -1,9 +1,16 @@
 """Encrypted Document Vault preview, raw content, tax-packet sub-docs & re-analysis (v3.7.0)."""
 from __future__ import annotations
 
+import atexit
 from collections import OrderedDict
+from collections.abc import Callable
+import concurrent.futures
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 import io
 import json
+import multiprocessing
+import threading
 from typing import Any
 
 from sqlalchemy import and_, func, select
@@ -182,32 +189,77 @@ _THUMBNAIL_CACHE: OrderedDict[tuple[Any, ...], bytes] = OrderedDict()
 _THUMBNAIL_CACHE_MAX = 64
 _PDF_PAGE_CACHE: OrderedDict[tuple[Any, ...], bytes] = OrderedDict()
 _PDF_PAGE_CACHE_MAX = 48
+_CACHE_LOCK = threading.Lock()
 _RASTER_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff", ".heic"}
+
+_PDFIUM_LOCK = threading.Lock()
+_PDFIUM_EXECUTOR: ProcessPoolExecutor | None = None
+
+
+def _discard_pdfium_executor_unlocked() -> None:
+    global _PDFIUM_EXECUTOR
+    ex = _PDFIUM_EXECUTOR
+    _PDFIUM_EXECUTOR = None
+    if ex is not None:
+        try:
+            ex.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+
+
+def _shutdown_pdfium_executor() -> None:
+    with _PDFIUM_LOCK:
+        _discard_pdfium_executor_unlocked()
+
+
+atexit.register(_shutdown_pdfium_executor)
+
+
+def _run_pdfium_isolated[T](fn: Callable[..., T], *args: Any, timeout: float = 15.0) -> T:
+    """Execute a PDFium worker function in a serialized, spawn-isolated single-worker process."""
+    global _PDFIUM_EXECUTOR
+    with _PDFIUM_LOCK:
+        if _PDFIUM_EXECUTOR is None:
+            _PDFIUM_EXECUTOR = ProcessPoolExecutor(
+                max_workers=1,
+                mp_context=multiprocessing.get_context("spawn"),
+            )
+        try:
+            fut = _PDFIUM_EXECUTOR.submit(fn, *args)
+            return fut.result(timeout=timeout)
+        except (BrokenProcessPool, concurrent.futures.TimeoutError, TimeoutError):
+            _discard_pdfium_executor_unlocked()
+            raise
+        except Exception:
+            if _PDFIUM_EXECUTOR is not None and getattr(_PDFIUM_EXECUTOR, "_broken", False):
+                _discard_pdfium_executor_unlocked()
+            raise
 
 
 def _lru_get(cache: OrderedDict[tuple[Any, ...], bytes], key: tuple[Any, ...]) -> bytes | None:
-    val = cache.get(key)
-    if val is not None:
-        cache.move_to_end(key)
-    return val
+    with _CACHE_LOCK:
+        val = cache.get(key)
+        if val is not None:
+            cache.move_to_end(key)
+        return val
 
 
 def _lru_put(cache: OrderedDict[tuple[Any, ...], bytes], key: tuple[Any, ...], val: bytes, max_size: int) -> None:
-    cache[key] = val
-    cache.move_to_end(key)
-    while len(cache) > max_size:
-        cache.popitem(last=False)
+    with _CACHE_LOCK:
+        cache[key] = val
+        cache.move_to_end(key)
+        while len(cache) > max_size:
+            cache.popitem(last=False)
 
 
 def get_pdf_page_count(raw_bytes: bytes) -> int:
-    """Return 1-based page count for a PDF using pypdfium2."""
-    import pypdfium2 as pdfium
+    """Return 1-based page count for a PDF using the process-isolated PDFium worker (returns 0 on failure)."""
+    from app.services.pdf_render_worker import pdfium_page_count
 
-    pdf = pdfium.PdfDocument(raw_bytes)
     try:
-        return len(pdf)
-    finally:
-        pdf.close()
+        return int(_run_pdfium_isolated(pdfium_page_count, raw_bytes))
+    except Exception:
+        return 0
 
 
 def render_document_thumbnail(
@@ -232,39 +284,31 @@ def render_document_thumbnail(
     raw_bytes = bytes(doc.raw_content)
 
     try:
-        from PIL import Image
-
         if ext == ".pdf":
-            import pypdfium2 as pdfium
+            from app.services.pdf_render_worker import pdfium_render_thumbnail
 
-            pdf = pdfium.PdfDocument(raw_bytes)
-            try:
-                if len(pdf) < 1:
-                    raise ApiError("NOT_FOUND", "PDF has no pages.", status_code=404)
-                page = pdf[0]
-                page_w = max(1.0, float(page.get_width()))
-                scale = max(0.5, min(2.0, clamped_w / page_w))
-                pil_img = page.render(scale=scale).to_pil().convert("RGB")
-            finally:
-                pdf.close()
+            png_bytes = _run_pdfium_isolated(pdfium_render_thumbnail, raw_bytes, clamped_w)
         elif ext in _RASTER_IMAGE_EXTS:
+            from PIL import Image
+
             pil_img = Image.open(io.BytesIO(raw_bytes))
             if pil_img.mode not in ("RGB", "RGBA"):
                 pil_img = pil_img.convert("RGB")
+            if pil_img.width > clamped_w:
+                ratio = clamped_w / float(pil_img.width)
+                pil_img = pil_img.resize(
+                    (clamped_w, max(1, int(round(pil_img.height * ratio)))),
+                    Image.Resampling.LANCZOS,
+                )
+            out_buf = io.BytesIO()
+            pil_img.save(out_buf, format="PNG", optimize=True)
+            png_bytes = out_buf.getvalue()
         else:
             raise ApiError("NOT_FOUND", f"Thumbnail preview unsupported for {ext or 'unknown'}.", status_code=404)
-
-        if pil_img.width > clamped_w:
-            ratio = clamped_w / float(pil_img.width)
-            pil_img = pil_img.resize((clamped_w, max(1, int(round(pil_img.height * ratio)))), Image.Resampling.LANCZOS)
-
-        out_buf = io.BytesIO()
-        pil_img.save(out_buf, format="PNG", optimize=True)
-        png_bytes = out_buf.getvalue()
     except ApiError:
         raise
     except Exception as exc:
-        raise ApiError("NOT_FOUND", f"Unable to render document thumbnail: {type(exc).__name__}", status_code=404) from exc
+        raise ApiError("NOT_FOUND", "Unable to render PDF preview.", status_code=404) from exc
 
     _lru_put(_THUMBNAIL_CACHE, cache_key, png_bytes, _THUMBNAIL_CACHE_MAX)
     return png_bytes, "image/png"
@@ -293,30 +337,15 @@ def render_pdf_page(
 
     raw_bytes = bytes(doc.raw_content)
     try:
-        import pypdfium2 as pdfium
-        from PIL import Image
+        from app.services.pdf_render_worker import pdfium_render_page
 
-        pdf = pdfium.PdfDocument(raw_bytes)
-        try:
-            total_pages = len(pdf)
-            if page_num > total_pages:
-                raise ApiError("NOT_FOUND", f"Page {page_num} out of range (1..{total_pages}).", status_code=404)
-            page = pdf[page_num - 1]
-            pil_img = page.render(scale=clamped_scale).to_pil().convert("RGB")
-        finally:
-            pdf.close()
-
-        if pil_img.width > 1800:
-            ratio = 1800.0 / float(pil_img.width)
-            pil_img = pil_img.resize((1800, max(1, int(round(pil_img.height * ratio)))), Image.Resampling.LANCZOS)
-
-        out_buf = io.BytesIO()
-        pil_img.save(out_buf, format="PNG", optimize=True)
-        png_bytes = out_buf.getvalue()
+        png_bytes = _run_pdfium_isolated(pdfium_render_page, raw_bytes, int(page_num), clamped_scale)
+        if png_bytes is None:
+            raise ApiError("NOT_FOUND", f"Page {page_num} out of range.", status_code=404)
     except ApiError:
         raise
     except Exception as exc:
-        raise ApiError("NOT_FOUND", f"Unable to render PDF page: {type(exc).__name__}", status_code=404) from exc
+        raise ApiError("NOT_FOUND", "Unable to render PDF preview.", status_code=404) from exc
 
     _lru_put(_PDF_PAGE_CACHE, cache_key, png_bytes, _PDF_PAGE_CACHE_MAX)
     return png_bytes, "image/png"
