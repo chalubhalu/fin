@@ -16,8 +16,9 @@ from app.errors import ApiError
 MAX_PDF_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_PDF_PAGES = 25
 
-_MONEY_RE = re.compile(r"\(?\$?\s*-?[\d,]+\.\d{2}\)?")
-_HOURS_RE = re.compile(r"^[\d,]+\.\d{2,4}$")
+_MONEY_RE = re.compile(r"\(?\$?\s*-?[\d,]+\.\d{2}(?!\d)\)?")
+_LONG_DECIMAL_HOURS_RE = re.compile(r"(?<!\$)\b[\d,]+\.\d{4,6}\b")
+_HOURS_RE = re.compile(r"^[\d,]+\.\d{2,6}$")
 
 
 def _money_to_minor(raw: str) -> int:
@@ -128,7 +129,8 @@ _PAYSTUB_ROW_RULES: list[tuple[str, str, tuple[str, ...]]] = [
 
 def _extract_ytd_from_row(raw_row: str) -> int | None:
     """In a Workday/ADP/Gusto row like 'Gross Pay   10,208.33   245,000.00', pick the rightmost YTD amount."""
-    matches = _MONEY_RE.findall(raw_row)
+    cleaned = _LONG_DECIMAL_HOURS_RE.sub(" ", raw_row)
+    matches = _MONEY_RE.findall(cleaned)
     if not matches or len(matches) > 2:
         return None
     try:
@@ -139,6 +141,8 @@ def _extract_ytd_from_row(raw_row: str) -> int | None:
 
 def _detect_table_section(tbl: list[list[str]]) -> str | None:
     header_text = " ".join(" ".join(r) for r in tbl[:2]).lower()
+    if "pay summary" in header_text or ("gross" in header_text and "net pay" in header_text):
+        return None
     if "earnings" in header_text:
         return "earnings"
     if "deductions" in header_text:
@@ -176,9 +180,9 @@ def _detect_table_section(tbl: list[list[str]]) -> str | None:
 
 def _categorize_earning(label: str) -> str:
     low = label.lower()
-    if any(k in low for k in ("regular pay", "leave with pay", "base pay", "salary")):
+    if any(k in low for k in ("regular", "leave with pay", "base pay", "salary", "holiday", "personal time", "pto")):
         return "regular"
-    if "bonus" in low:
+    if any(k in low for k in ("bonus", "tip")):
         return "bonus"
     if any(k in low for k in ("goog stock unit", "stock unit", "gsu", "rsu")):
         return "rsu"
@@ -191,10 +195,14 @@ def _categorize_earning(label: str) -> str:
 
 def _categorize_deduction(label: str) -> str:
     low = label.lower()
+    if any(k in low for k in ("401k er match", "er match", "employer match")):
+        return "401k_er_match"
     if "401k" in low or "401(k)" in low:
         if "after" in low:
             return "401k_aftertax"
         return "401k_pretax"
+    if "after tax" in low or "after-tax" in low:
+        return "401k_aftertax"
     if "hsa" in low:
         if "er" in low:
             return "hsa_er"
@@ -216,9 +224,50 @@ def _categorize_tax(label: str) -> str:
         return "medicare"
     if "social security" in low:
         return "social_security"
-    if "voluntary plan" in low or "vpdi" in low or "sdi" in low:
+    if any(k in low for k in ("voluntary plan", "vpdi", "sdi", "ca disability", "disability employee")):
         return "ca_vpdi"
     return "other"
+
+
+def _extract_pay_summary_ytd_gross(tables: list[list[list[str]]], lines: list[str]) -> int | None:
+    """Extract authoritative YTD Gross from a Workday/UltiPro 'Pay Summary' table or text block."""
+    for tbl in tables:
+        header_text = " ".join(" ".join(r) for r in tbl[:2]).lower()
+        if "pay summary" in header_text or ("gross" in header_text and ("net pay" in header_text or "fit taxable" in header_text)):
+            for row in tbl:
+                joined = " ".join(c for c in row if c).strip()
+                if not joined:
+                    continue
+                low_j = joined.lower()
+                if low_j.startswith("ytd") or low_j.startswith("year to date"):
+                    cleaned = _LONG_DECIMAL_HOURS_RE.sub(" ", joined)
+                    money_matches = _MONEY_RE.findall(cleaned)
+                    if money_matches:
+                        val = _money_to_minor(money_matches[0])
+                        if val > 0:
+                            return val
+
+    in_summary = False
+    remaining = 0
+    for raw_line in lines:
+        ln = _normalize_cell_label(raw_line)
+        low = ln.lower()
+        if "pay summary" in low or ("gross" in low and ("net pay" in low or "fit taxable" in low)):
+            in_summary = True
+            remaining = 6
+            continue
+        if in_summary:
+            remaining -= 1
+            if low.startswith("ytd") or low.startswith("year to date"):
+                cleaned = _LONG_DECIMAL_HOURS_RE.sub(" ", ln)
+                money_matches = _MONEY_RE.findall(cleaned)
+                if money_matches:
+                    val = _money_to_minor(money_matches[0])
+                    if val > 0:
+                        return val
+            if remaining <= 0:
+                in_summary = False
+    return None
 
 
 def _parse_ukg_tables(tables: list[list[list[str]]]) -> dict[str, Any] | None:
@@ -254,6 +303,13 @@ def _parse_ukg_tables(tables: list[list[list[str]]]) -> dict[str, Any] | None:
         if not section:
             continue
         found_sections += 1
+        tbl_header_text = " ".join(" ".join(r) for r in tbl[:2]).lower()
+        is_4col_deductions = (
+            section == "deductions"
+            and "current" in tbl_header_text
+            and "ytd" in tbl_header_text
+            and "employer" in tbl_header_text
+        )
 
         for row in tbl:
             cells = [c.strip() for c in row if c and c.strip()]
@@ -262,13 +318,9 @@ def _parse_ukg_tables(tables: list[list[list[str]]]) -> dict[str, Any] | None:
             hours_str: str | None = None
             if len(cells) == 1:
                 raw_cell = cells[0]
-                hours_m = re.search(r"(?<!\$)\b([\d,]+\.\d{4})\b", raw_cell)
-                hours_str = hours_m.group(1).replace(",", "") if hours_m else None
-                cell_no_hours = (
-                    re.sub(r"(?<!\$)\b" + re.escape(hours_m.group(1)) + r"\b", " ", raw_cell, count=1)
-                    if hours_m
-                    else raw_cell
-                )
+                hours_m = _LONG_DECIMAL_HOURS_RE.search(raw_cell)
+                hours_str = hours_m.group(0).replace(",", "") if hours_m else None
+                cell_no_hours = _LONG_DECIMAL_HOURS_RE.sub(" ", raw_cell)
                 money_cells = _MONEY_RE.findall(cell_no_hours)
                 if not money_cells:
                     continue
@@ -277,8 +329,14 @@ def _parse_ukg_tables(tables: list[list[list[str]]]) -> dict[str, Any] | None:
                 label = _normalize_cell_label(stripped)
             else:
                 label = _normalize_cell_label(cells[0])
-                money_cells = [c for c in cells[1:] if _MONEY_RE.fullmatch(c)]
-                hours_str = cells[1].replace(",", "") if len(cells) >= 3 and _HOURS_RE.match(cells[1].replace(",", "")) else None
+                money_cells = [
+                    c for c in cells[1:] if _MONEY_RE.fullmatch(c) and not _LONG_DECIMAL_HOURS_RE.fullmatch(c)
+                ]
+                hours_str = (
+                    cells[1].replace(",", "")
+                    if len(cells) >= 3 and _HOURS_RE.match(cells[1].replace(",", ""))
+                    else None
+                )
 
             low_label = label.lower()
             if not low_label or low_label in ("earnings", "deductions", "taxes", "description", "earncode", "code", "type"):
@@ -288,6 +346,10 @@ def _parse_ukg_tables(tables: list[list[list[str]]]) -> dict[str, Any] | None:
                 continue
 
             if section == "earnings":
+                if "hour" in low_label:
+                    if hours_str:
+                        totals["total_hours_decimal"] = hours_str
+                    continue
                 amt = _money_to_minor(money_cells[-1])
                 if low_label.startswith("total"):
                     totals["ytd_gross_minor"] = amt
@@ -312,13 +374,31 @@ def _parse_ukg_tables(tables: list[list[list[str]]]) -> dict[str, Any] | None:
             elif section == "deductions":
                 if low_label.startswith("total"):
                     continue
-                ee_minor = _money_to_minor(money_cells[0])
-                er_minor = _money_to_minor(money_cells[1]) if len(money_cells) >= 2 else 0
                 cat = _categorize_deduction(label)
+                if is_4col_deductions and len(row) >= 5:
+                    ee_ytd_raw = (row[2] or "").strip()
+                    er_ytd_raw = (row[4] or "").strip()
+                    ee_minor = _money_to_minor(ee_ytd_raw) if _MONEY_RE.fullmatch(ee_ytd_raw) else 0
+                    er_minor = _money_to_minor(er_ytd_raw) if _MONEY_RE.fullmatch(er_ytd_raw) else 0
+                elif len(money_cells) >= 4:
+                    ee_minor = _money_to_minor(money_cells[1])
+                    er_minor = _money_to_minor(money_cells[3])
+                elif is_4col_deductions and len(money_cells) == 2:
+                    if cat == "401k_er_match":
+                        ee_minor = 0
+                        er_minor = _money_to_minor(money_cells[1])
+                    else:
+                        ee_minor = _money_to_minor(money_cells[1])
+                        er_minor = 0
+                else:
+                    ee_minor = _money_to_minor(money_cells[0])
+                    er_minor = _money_to_minor(money_cells[1]) if len(money_cells) >= 2 else 0
                 deduction_items.append(
                     {"label": label, "employee_minor": ee_minor, "employer_minor": er_minor, "category": cat}
                 )
-                if cat == "401k_pretax":
+                if cat == "401k_er_match":
+                    totals["ytd_employer_401k_match_minor"] += er_minor if er_minor > 0 else ee_minor
+                elif cat == "401k_pretax":
                     totals["ytd_pretax_401k_minor"] += ee_minor
                     totals["ytd_employer_401k_match_minor"] += er_minor
                 elif cat == "401k_aftertax":
@@ -390,14 +470,15 @@ def _parse_ukg_text_fallback(lines: list[str]) -> dict[str, Any] | None:
             _flush()
             current_section = low
             continue
-        if low.startswith("premium ot") or low.startswith("qualified tips"):
+        if low.startswith("pay summary") or low.startswith("premium ot") or low.startswith("qualified tips"):
             _flush()
             continue
-        money_matches = _MONEY_RE.findall(ln)
+        ln_no_hours = _LONG_DECIMAL_HOURS_RE.sub(" ", ln)
+        money_matches = _MONEY_RE.findall(ln_no_hours)
         if not money_matches:
             continue
-        first_money_idx = ln.find(money_matches[0])
-        label_part = ln[:first_money_idx].strip()
+        first_money_idx = ln_no_hours.find(money_matches[0])
+        label_part = ln_no_hours[:first_money_idx].strip()
         # Strip trailing 4-dec / 2-dec hours token from label_part if present in earnings
         label_tokens = label_part.split()
         hours_tok = None
@@ -494,13 +575,18 @@ def parse_paystub_pdf(content: bytes) -> dict[str, Any]:
             if extracted["tax_year"] is None:
                 extracted["tax_year"] = int(parsed_dt[:4])
 
-    # 2. Try Google UKG spatial multi-column tables first (with text fallback for borderless Print Preview)
+    # 2. Try Google UKG / Workday / UltiPro spatial multi-column tables first (with text fallback for borderless Print Preview)
+    pay_summary_ytd_gross = _extract_pay_summary_ytd_gross(tables, lines)
     ukg = _parse_ukg_tables(tables)
     if ukg is None:
         low_full = full_text.lower()
-        if "pay summary" in low_full and ("goog stock unit" in low_full or "401k pretax" in low_full):
+        if "pay summary" in low_full and any(
+            k in low_full for k in ("earnings", "deductions", "401k pretax", "goog stock unit")
+        ):
             ukg = _parse_ukg_text_fallback(lines)
     if ukg is not None:
+        if pay_summary_ytd_gross is not None and pay_summary_ytd_gross > 0:
+            ukg["ytd_gross_minor"] = pay_summary_ytd_gross
         for k, v in ukg.items():
             extracted[k] = v
             if isinstance(v, int) and v > 0:

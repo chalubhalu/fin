@@ -2,6 +2,15 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.14.1] - 2026-12-21
+
+### Fixed
+- **Paystub PDF Parser — Hours-as-Gross & Workday/UltiPro 4-Column Support (`backend/app/services/pdf_parser.py`):**
+  - Tightened `_MONEY_RE` with negative lookahead `(?!\d)`, stripped 4–6 decimal hour floats prior to money extraction, and skipped `"hour"` rows in Earnings so `Total Hours` (`64.000000` / `80.000000`) can never overwrite `ytd_gross_minor` with `$80`.
+  - Added authoritative `Pay Summary` → `YTD` → `Gross` extraction and guarded `_detect_table_section` from misclassifying `Pay Summary` tables.
+  - Added 4-column Deductions (`Employee Current | Employee YTD | Employer Current | Employer YTD`) support preserving 2-column UKG layouts, recognized `401k er match` / `er match` / `employer match`, expanded Earnings/Tax categorization (`holiday`, `personal time`, `pto`, `tip`, `ca disability` / `disability employee`), and widened `_parse_ukg_text_fallback`.
+  - Added 100% synthetic regression test suite (`backend/tests/test_v3141_paystub_parser.py`).
+
 ## [3.14.0] - 2026-12-21
 
 ### Added
