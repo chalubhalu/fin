@@ -36,7 +36,7 @@ def test_fresh_encrypted_vault_stamps_and_upgrades_alembic(tmp_path: Path) -> No
 
         with app.state.vault_runtime.engine.connect() as conn:
             ver = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert ver == "0005_v3140_account_proxy_symbol"
+            assert ver == "0006_v3190_projection_reinvest_dividends"
             legacy = {
                 r[0]
                 for r in conn.execute(text("SELECT version FROM schema_migrations")).fetchall()
@@ -73,7 +73,7 @@ def test_legacy_encrypted_vault_auto_stamps_alembic(tmp_path: Path) -> None:
 
         with engine.connect() as conn:
             ver = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert ver == "0005_v3140_account_proxy_symbol"
+            assert ver == "0006_v3190_projection_reinvest_dividends"
 
         # Second unlock is idempotent
         changes_again = ensure_schema(engine)
@@ -87,7 +87,7 @@ def test_alembic_head_matches_single_baseline_revision() -> None:
     cfg = AlembicConfig(str(backend_dir / "alembic.ini"))
     cfg.set_main_option("script_location", str(backend_dir / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0005_v3140_account_proxy_symbol"]
+    assert script.get_heads() == ["0006_v3190_projection_reinvest_dividends"]
 
 
 def test_service_split_facades_preserve_symbol_identity() -> None:

@@ -233,7 +233,7 @@ export function LocalLlmCard() {
         body: { strict_offline_mode: false },
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['privacy-egress'] });
+      void queryClient.invalidateQueries({ queryKey: ['system', 'privacy-egress'] });
       testLlmMutation.mutate(undefined);
     },
     onError: (err) => {

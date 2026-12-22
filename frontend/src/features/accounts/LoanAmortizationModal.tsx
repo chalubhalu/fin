@@ -14,6 +14,7 @@ export function LoanAmortizationModal({
   account: AccountDTO;
   onClose: () => void;
 }) {
+  const isDefaultApr = account.liability_detail?.apr_bps == null;
   const defaultAprPct = ((account.liability_detail?.apr_bps ?? 625) / 100).toFixed(2);
   const defaultTerm = account.account_subtype === 'auto' ? '60' : account.account_subtype === 'credit_card' ? '36' : '360';
 
@@ -106,7 +107,7 @@ export function LoanAmortizationModal({
               className="block text-[11px] font-medium mb-1"
               style={{ color: 'var(--text-secondary)' }}
             >
-              APR (%)
+              APR (%){isDefaultApr ? ' (assumed default)' : ''}
             </label>
             <input
               id="amort-apr-input"
@@ -130,7 +131,7 @@ export function LoanAmortizationModal({
               className="block text-[11px] font-medium mb-1"
               style={{ color: 'var(--text-secondary)' }}
             >
-              Term (months)
+              Term (months) (assumed default)
             </label>
             <input
               id="amort-term-input"

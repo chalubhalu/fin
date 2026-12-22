@@ -519,17 +519,35 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
   }
 
   if (pathname === '/api/v1/projections/monte-carlo') {
-    const years = Math.min(40, Math.max(5, Number(params.get('years') ?? '20') || 20));
+    const years = Math.min(40, Math.max(5, Number(params.get('years') ?? '25') || 25));
+    const returnBps = Number(params.get('return_bps') ?? '700') || 700;
+    const inflationBps = Number(params.get('inflation_bps') ?? '280') || 0;
+    const reinvestDividends = params.get('reinvest_dividends') !== 'false';
+    const scenario = params.get('cashflow_scenario') ?? 'typical';
+    const overrideMonthly = Number(params.get('monthly_savings_override_minor') ?? '');
+    const annualSavings =
+      Number.isFinite(overrideMonthly) && overrideMonthly > 0
+        ? overrideMonthly * 12
+        : scenario === 'low'
+          ? 8_640_000
+          : scenario === 'high'
+            ? 14_160_000
+            : 11_520_000;
+    const effectiveReturnBps = reinvestDividends ? returnBps : Math.max(0, returnBps - 150);
+    const effectiveRate = effectiveReturnBps / 10000;
+    const inflationRate = inflationBps / 10000;
     const { nw } = getScopeTotals(scope);
     const baseYear = new Date().getFullYear();
     const bands = [];
+    let nominal = nw;
     for (let i = 0; i <= years; i += 1) {
-      const p50 = Math.round(nw * Math.pow(1.072, i) + i * 11_520_000 * Math.pow(1.03, i * 0.5));
-      const spread = i === 0 ? 0 : Math.sqrt(i) * 0.14;
-      const p10 = i === 0 ? nw : Math.round(p50 * Math.max(0.45, 1 - spread * 1.6));
-      const p25 = i === 0 ? nw : Math.round(p50 * Math.max(0.65, 1 - spread * 0.85));
-      const p75 = i === 0 ? nw : Math.round(p50 * (1 + spread * 0.95));
-      const p90 = i === 0 ? nw : Math.round(p50 * (1 + spread * 1.9));
+      const p50 =
+        inflationRate > 0 ? Math.round(nominal / Math.pow(1 + inflationRate, i)) : Math.round(nominal);
+      const spread = i === 0 ? 0 : Math.sqrt(i) * 0.105;
+      const p10 = i === 0 ? nw : Math.round(p50 * Math.max(0.42, 1 - spread * 1.45));
+      const p25 = i === 0 ? nw : Math.round(p50 * Math.max(0.65, 1 - spread * 0.78));
+      const p75 = i === 0 ? nw : Math.round(p50 * (1 + spread * 0.88));
+      const p90 = i === 0 ? nw : Math.round(p50 * (1 + spread * 1.75));
       bands.push({
         year: baseYear + i,
         p10_minor: p10,
@@ -538,15 +556,39 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
         p75_minor: Math.max(p50, p75),
         p90_minor: Math.max(p75, p90),
       });
+      nominal = nominal * (1 + effectiveRate) + annualSavings;
     }
     const last = bands[bands.length - 1]!;
+    const targetNw = 480_000_000;
+    let probSuccessBps = 9140;
+    if (targetNw <= last.p10_minor) {
+      probSuccessBps = Math.min(9900, 9000 + Math.round(((last.p10_minor - targetNw) / Math.max(1, last.p10_minor)) * 900));
+    } else if (targetNw <= last.p25_minor) {
+      probSuccessBps = 7500 + Math.round(((last.p25_minor - targetNw) / Math.max(1, last.p25_minor - last.p10_minor)) * 1400);
+    } else if (targetNw <= last.p50_minor) {
+      probSuccessBps = 5000 + Math.round(((last.p50_minor - targetNw) / Math.max(1, last.p50_minor - last.p25_minor)) * 2500);
+    } else if (targetNw <= last.p75_minor) {
+      probSuccessBps = 2500 + Math.round(((last.p75_minor - targetNw) / Math.max(1, last.p75_minor - last.p50_minor)) * 2500);
+    } else if (targetNw <= last.p90_minor) {
+      probSuccessBps = 1000 + Math.round(((last.p90_minor - targetNw) / Math.max(1, last.p90_minor - last.p75_minor)) * 1500);
+    } else {
+      probSuccessBps = 500;
+    }
     const res: MonteCarloResponse = {
       scope,
       years,
       simulations: 500,
       starting_net_worth_minor: nw,
-      target_net_worth_minor: 480_000_000,
-      probability_of_success_bps: 9140,
+      target_net_worth_minor: targetNw,
+      target_label: 'Financial Independence Target',
+      target_year: baseYear + years,
+      success_criterion: 'Reach $4,800,000 target net worth without depleting to $0',
+      basis: inflationBps > 0 ? 'real' : 'nominal',
+      effective_return_bps: effectiveReturnBps,
+      inflation_bps: inflationBps,
+      volatility_bps: 1450,
+      reinvest_dividends: reinvestDividends,
+      probability_of_success_bps: probSuccessBps,
       final_p10_minor: last.p10_minor,
       final_p50_minor: last.p50_minor,
       final_p90_minor: last.p90_minor,
@@ -563,7 +605,13 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
       unified_return_bps: 700,
       inflation_bps: 280,
       horizon_years: 25,
-      account_assumptions: [],
+      reinvest_dividends: true,
+      account_assumptions: [
+        { account_id: 'demo-acc-taxable', account_name: 'Schwab Joint Brokerage', account_class: 'investment', expected_annual_return_bps: 720, monthly_contribution_minor: 420_000 },
+        { account_id: 'demo-acc-401k-alex', account_name: 'Northstar 401(k) — Alex', account_class: 'retirement', expected_annual_return_bps: 740, monthly_contribution_minor: 195_833 },
+        { account_id: 'demo-acc-401k-jordan', account_name: 'Vanguard 401(k) — Jordan', account_class: 'retirement', expected_annual_return_bps: 740, monthly_contribution_minor: 195_833 },
+        { account_id: 'demo-acc-529', account_name: 'my529 College Savings', account_class: 'investment', expected_annual_return_bps: 650, monthly_contribution_minor: 200_000 },
+      ],
     };
   }
 
@@ -614,10 +662,12 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
         month_name: new Date(year, idx, 1).toLocaleString('en-US', { month: 'long' }),
         events:
           idx === 0
-            ? [{ id: 'demo-cal-1', title: 'Q4 Estimated Tax Deadline', event_date: `${year}-01-15`, category: 'tax', source: 'tax', amount_minor: 285_000, action_route: '/tax' }]
+            ? [{ id: 'demo-cal-1', title: `Q4 ${year - 1} Estimated Tax Deadline`, event_date: `${year}-01-15`, category: 'tax', source: 'tax', amount_minor: 285_000, action_route: '/tax' }]
             : idx === 3
               ? [{ id: 'demo-cal-2', title: 'Federal & CA Tax Filing Deadline', event_date: `${year}-04-15`, category: 'tax', source: 'tax', amount_minor: null, action_route: '/tax' }]
-              : [],
+              : idx === 11
+                ? [{ id: 'demo-cal-3', title: 'Stanford FCU Mortgage Payment', event_date: `${year}-12-08`, category: 'milestone', source: 'accounts', amount_minor: 365_000, action_route: '/accounts' }]
+                : [],
       })),
     };
     return res;

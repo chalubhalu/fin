@@ -11,6 +11,7 @@ import {
 } from '../../types/api';
 import { useUiStore } from '../../stores/ui-store';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
+import { InfoTooltip } from '../../components/ui/InfoTooltip';
 import { Button } from '../../components/ui/Button';
 import { CurrencyInput } from '../../components/ui/CurrencyInput';
 import { DatePicker } from '../../components/ui/DatePicker';
@@ -24,7 +25,20 @@ const BUREAUS: { id: CreditBureau; label: string }[] = [
   { id: 'transunion', label: 'TransUnion' },
 ];
 
-function getScoreTier(score: number): { label: string; color: string; bg: string } {
+function getScoreTier(score: number, model?: string): { label: string; color: string; bg: string } {
+  const isVantage = Boolean(model?.toLowerCase().includes('vantage'));
+  if (isVantage) {
+    if (score >= 781) {
+      return { label: 'Excellent', color: 'var(--fin-gain)', bg: 'var(--fin-gain-bg)' };
+    }
+    if (score >= 661) {
+      return { label: 'Good', color: 'var(--brand-primary)', bg: 'var(--brand-subtle)' };
+    }
+    if (score >= 601) {
+      return { label: 'Fair', color: 'var(--status-stale)', bg: 'var(--status-stale-bg)' };
+    }
+    return { label: 'Poor', color: 'var(--status-error)', bg: 'var(--status-error-bg)' };
+  }
   if (score >= 800) {
     return { label: 'Exceptional', color: 'var(--fin-gain)', bg: 'var(--fin-gain-bg)' };
   }
@@ -62,13 +76,13 @@ export function CreditPage() {
 
   // Log Bureau Score state
   const [bureau, setBureau] = useState<CreditBureau>('experian');
-  const [scoreStr, setScoreStr] = useState('785');
+  const [scoreStr, setScoreStr] = useState('');
   const [scoreModel, setScoreModel] = useState('FICO Score 8');
   const [asOfDate, setAsOfDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [utilPctStr, setUtilPctStr] = useState('4.0');
+  const [utilPctStr, setUtilPctStr] = useState('');
   const [onTimePctStr, setOnTimePctStr] = useState('100.0');
   const [derogStr, setDerogStr] = useState('0');
-  const [inquiriesStr, setInquiriesStr] = useState('1');
+  const [inquiriesStr, setInquiriesStr] = useState('');
 
   // Add Tradeline state
   const [tlBureau, setTlBureau] = useState<CreditBureau>('experian');
@@ -225,15 +239,24 @@ export function CreditPage() {
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-base font-semibold">Multi-Bureau Credit Rating</h2>
               {compositeScore != null && (
-                <span
-                  data-testid="credit-composite-score"
-                  className="rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums"
-                  style={{
-                    backgroundColor: getScoreTier(compositeScore).bg,
-                    color: getScoreTier(compositeScore).color,
-                  }}
-                >
-                  Composite {compositeScore} · {getScoreTier(compositeScore).label}
+                <span className="inline-flex items-center gap-1">
+                  <span
+                    data-testid="credit-composite-score"
+                    className="rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums"
+                    style={{
+                      backgroundColor: getScoreTier(compositeScore, data?.scores?.[0]?.score_model).bg,
+                      color: getScoreTier(compositeScore, data?.scores?.[0]?.score_model).color,
+                    }}
+                  >
+                    Composite {compositeScore} ·{' '}
+                    {getScoreTier(compositeScore, data?.scores?.[0]?.score_model).label}
+                  </span>
+                  <InfoTooltip
+                    label="Composite credit score formula"
+                    content="Equal-weighted average across your latest Experian, Equifax, and TransUnion scores."
+                    align="left"
+                    testId="credit-composite-info"
+                  />
                 </span>
               )}
             </div>
@@ -308,6 +331,7 @@ export function CreditPage() {
               type="number"
               min={300}
               max={850}
+              placeholder="785"
               value={scoreStr}
               onChange={(e) => setScoreStr(e.target.value)}
             />
@@ -324,6 +348,7 @@ export function CreditPage() {
             </div>
             <TextInput
               label="Utilization %"
+              placeholder="4.0"
               value={utilPctStr}
               onChange={(e) => setUtilPctStr(e.target.value)}
             />
@@ -343,6 +368,7 @@ export function CreditPage() {
               label="Hard Inquiries"
               type="number"
               min={0}
+              placeholder="1"
               value={inquiriesStr}
               onChange={(e) => setInquiriesStr(e.target.value)}
             />

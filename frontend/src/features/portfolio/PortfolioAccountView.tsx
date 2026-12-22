@@ -151,7 +151,7 @@ function PortfolioAccountViewImpl({
               }}
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              <span>← All Accounts</span>
+              <span>All Accounts</span>
             </button>
             <div>
               <h2 className="text-base font-semibold">{selectedAccount.account_name}</h2>

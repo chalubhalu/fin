@@ -29,10 +29,14 @@ export function FederalStateTaxCard({
   const taxableMinor = active?.taxable_income_minor ?? (tab === 'state' ? estimate.ca_taxable_income_minor : estimate.fed_taxable_income_minor);
   const estTaxMinor = active?.estimated_tax_minor ?? (tab === 'state' ? estimate.ca_liability_minor : estimate.fed_liability_minor);
   const paidMinor = active?.taxes_paid_minor ?? (tab === 'state' ? estimate.projected_ca_withheld_minor : estimate.projected_fed_withheld_minor);
+  const grossOrAgiMinor =
+    estimate.agi_minor > 0 ? estimate.agi_minor : estimate.annualized_gross_minor;
   const effRateBps =
     active?.effective_rate_bps ??
-    (taxableMinor > 0 ? Math.round((estTaxMinor / taxableMinor) * 10000) : 0);
+    (grossOrAgiMinor > 0 ? Math.round((estTaxMinor / grossOrAgiMinor) * 10000) : 0);
   const balanceDueMinor = active?.balance_due_minor ?? estTaxMinor - paidMinor;
+  const isRefund = balanceDueMinor < 0;
+  const isFiled = Boolean(estimate.filed_return) || Boolean(active?.period_label?.toLowerCase().includes('filed'));
   const nextDue = active?.next_due_date ?? `${estimate.tax_year + 1}-01-15`;
   const tile = formatCalendarTile(nextDue);
 
@@ -96,13 +100,13 @@ export function FederalStateTaxCard({
             node: <SensitiveValue kind="money" amountMinor={estTaxMinor} showCents={false} />,
           },
           {
-            label: 'Taxes paid',
+            label: isFiled ? 'YTD taxes paid' : 'Projected taxes paid',
             tip: 'YTD withholding + estimated quarterly payments',
             node: <SensitiveValue kind="money" amountMinor={paidMinor} showCents={false} />,
           },
           {
             label: 'Estimated tax rate',
-            tip: 'Effective tax rate (Estimated tax / Taxable income)',
+            tip: 'Effective tax rate (Estimated tax / AGI)',
             node: <span className="tabular-nums">{formatBpsPercent(effRateBps)}</span>,
           },
         ].map((item, idx) => (
@@ -132,13 +136,17 @@ export function FederalStateTaxCard({
       >
         <div>
           <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            Balance due
+            {isRefund ? 'Estimated refund' : 'Balance due'}
           </div>
           <div
             className="text-lg font-bold mt-0.5"
             style={{ color: balanceDueMinor > 0 ? 'var(--fin-loss)' : 'var(--fin-gain)' }}
           >
-            <SensitiveValue kind="money" amountMinor={balanceDueMinor} showCents={false} />
+            <SensitiveValue
+              kind="money"
+              amountMinor={isRefund ? Math.abs(balanceDueMinor) : balanceDueMinor}
+              showCents={false}
+            />
           </div>
         </div>
 

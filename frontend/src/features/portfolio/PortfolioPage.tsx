@@ -585,19 +585,23 @@ export function PortfolioPage() {
               Top Losers
             </div>
             <div className="space-y-1.5 text-xs">
-              {(performanceQuery.data?.top_losers ?? []).slice(0, 3).map((m) => (
-                <div key={m.symbol} className="flex items-center justify-between">
-                  <span className="font-mono-ticker font-semibold">{m.symbol}</span>
-                  <span style={{ color: (m.unrealized_gain_minor ?? 0) < 0 ? 'var(--fin-loss)' : 'var(--text-secondary)' }}>
-                    {m.unrealized_gain_minor !== null ? (
-                      <SensitiveValue kind="money" amountMinor={m.unrealized_gain_minor} signed showCents={false} />
-                    ) : (
-                      '—'
-                    )}
-                    {m.unrealized_gain_bps != null && ` (${formatBpsPercent(m.unrealized_gain_bps, true)})`}
-                  </span>
-                </div>
-              ))}
+              {(performanceQuery.data?.top_losers ?? []).length === 0 ? (
+                <div style={{ color: 'var(--text-muted)' }}>No positions with unrealized losses.</div>
+              ) : (
+                (performanceQuery.data?.top_losers ?? []).slice(0, 3).map((m) => (
+                  <div key={m.symbol} className="flex items-center justify-between">
+                    <span className="font-mono-ticker font-semibold">{m.symbol}</span>
+                    <span style={{ color: (m.unrealized_gain_minor ?? 0) < 0 ? 'var(--fin-loss)' : 'var(--text-secondary)' }}>
+                      {m.unrealized_gain_minor !== null ? (
+                        <SensitiveValue kind="money" amountMinor={m.unrealized_gain_minor} signed showCents={false} />
+                      ) : (
+                        '—'
+                      )}
+                      {m.unrealized_gain_bps != null && ` (${formatBpsPercent(m.unrealized_gain_bps, true)})`}
+                    </span>
+                  </div>
+                ))
+              )}
             </div>
           </section>
         </div>
@@ -933,6 +937,20 @@ export function PortfolioPage() {
           </button>
         </div>
 
+        {!growthQuery.data ||
+        (growthQuery.data.total_beginning_value_minor === 0 &&
+          growthQuery.data.total_ending_value_minor === 0) ? (
+          <div
+            className="rounded-xl border px-3 py-3 text-xs"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              backgroundColor: 'var(--bg-surface-subtle)',
+              color: 'var(--text-muted)',
+            }}
+          >
+            Upload 2+ monthly brokerage statements to separate net contributions from organic market growth.
+          </div>
+        ) : (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div>
             <div style={{ color: 'var(--text-muted)' }}>Beginning Value</div>
@@ -990,6 +1008,7 @@ export function PortfolioPage() {
             </div>
           </div>
         </div>
+        )}
       </section>
 
       {/* Secondary Drill-Down: Dual-Lens Asset Allocation */}

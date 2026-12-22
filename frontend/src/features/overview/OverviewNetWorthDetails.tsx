@@ -4,7 +4,6 @@ import { SensitiveValue } from '../../components/ui/SensitiveValue';
 import type {
   NetWorthBreakdownResponse,
   NetWorthCustomSnapshot,
-  RealtimeAccountValuation,
   ViewScope,
 } from '../../types/api';
 
@@ -12,8 +11,7 @@ interface OverviewNetWorthDetailsProps {
   scope: ViewScope;
   accountCount: number;
   staleCount: number;
-  untrackedExpanded: boolean;
-  untrackedAccounts: RealtimeAccountValuation[];
+  hasDashedSegment: boolean;
   inspectedDate: string | null;
   onCloseInspectedDate: () => void;
   breakdownData: NetWorthBreakdownResponse | undefined;
@@ -24,12 +22,6 @@ interface OverviewNetWorthDetailsProps {
   onDeleteAccountSnapshot: (accountId: string, snapshotId: string) => void;
   onDeletePortfolioStatement: (statementId: string) => void;
   removingBreakdownItem: boolean;
-  yoyGrowth: Array<{
-    year: number;
-    ending_net_worth_minor: number;
-    yoy_change_minor: number;
-    yoy_change_bps?: number | null | undefined;
-  }>;
   customSnapshots: NetWorthCustomSnapshot[];
   onDeleteHistSnapshot: (id: string) => void;
 }
@@ -38,8 +30,7 @@ export function OverviewNetWorthDetails({
   scope,
   accountCount,
   staleCount,
-  untrackedExpanded,
-  untrackedAccounts,
+  hasDashedSegment,
   inspectedDate,
   onCloseInspectedDate,
   breakdownData,
@@ -296,7 +287,9 @@ export function OverviewNetWorthDetails({
         <span>
           {accountCount} active accounts in {scope} view
         </span>
-        {staleCount > 0 && <span>Dashed segment includes {staleCount} stale account(s)</span>}
+        {hasDashedSegment && staleCount > 0 && (
+          <span>Dashed segment includes {staleCount} stale account(s)</span>
+        )}
       </div>
 
       {customSnapshots.length > 0 && (

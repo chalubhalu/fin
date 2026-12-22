@@ -34,6 +34,7 @@ class AssumptionsPutRequest(BaseModel):
     cashflow_scenario: Literal["low", "typical", "high"] = "typical"
     use_unified_return: bool = True
     unified_return_bps: int = Field(default=700, ge=-5000, le=5000)
+    reinvest_dividends: bool | None = None
     inflation_bps: int = Field(default=250, ge=0, le=2000)
     horizon_years: int = Field(default=30, ge=1, le=60)
     account_assumptions: list[AccountAssumptionInput] = Field(default_factory=list)
@@ -95,10 +96,25 @@ def get_projections_assumptions(
 def get_projections_monte_carlo(
     scope: str = Query(default="household"),
     years: int = Query(default=20, ge=1, le=60),
+    return_bps: int | None = Query(default=None, ge=-5000, le=5000),
+    inflation_bps: int | None = Query(default=None, ge=0, le=2000),
+    reinvest_dividends: bool | None = Query(default=None),
+    cashflow_scenario: Literal["low", "typical", "high"] | None = Query(default=None),
+    monthly_savings_override_minor: int | None = Query(default=None, ge=-100_000_000, le=100_000_000),
     ctx: ViewerContext = Depends(get_viewer_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return compute_monte_carlo_forecast(db, ctx, validate_scope(scope), years=years)
+    return compute_monte_carlo_forecast(
+        db,
+        ctx,
+        validate_scope(scope),
+        years=years,
+        return_bps=return_bps,
+        inflation_bps=inflation_bps,
+        reinvest_dividends=reinvest_dividends,
+        cashflow_scenario=cashflow_scenario,
+        monthly_savings_override_minor=monthly_savings_override_minor,
+    )
 
 
 @router.put("/projections/assumptions")
@@ -118,6 +134,7 @@ def put_projections_assumptions(
         cashflow_scenario=payload.cashflow_scenario,
         use_unified_return=payload.use_unified_return,
         unified_return_bps=payload.unified_return_bps,
+        reinvest_dividends=payload.reinvest_dividends,
     )
 
 
@@ -233,7 +250,7 @@ def delete_projections_milestone(
 @router.get("/projections/forecast")
 def get_projections_forecast(
     scope: str = Query(default="household"),
-    reinvest_dividends: bool = Query(default=True),
+    reinvest_dividends: bool | None = Query(default=None),
     ctx: ViewerContext = Depends(get_viewer_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:

@@ -93,9 +93,13 @@ export function AnnualGoalsTab({ scope }: { scope: ViewScope }) {
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <Select compact aria-label="Goal year" value={String(year)} onChange={(e) => setYear(Number(e.target.value))}>
-            <option value="2025">2025</option>
-            <option value="2026">2026</option>
-            <option value="2027">2027</option>
+            {[new Date().getFullYear() - 1, new Date().getFullYear(), new Date().getFullYear() + 1].map(
+              (yr) => (
+                <option key={yr} value={String(yr)}>
+                  {yr}
+                </option>
+              ),
+            )}
           </Select>
           <Button
             type="button"

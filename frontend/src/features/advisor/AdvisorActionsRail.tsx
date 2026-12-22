@@ -267,7 +267,7 @@ export function AdvisorActionsRail({
                   }}
                 >
                   <Sparkles className="h-3 w-3" />
-                  <span>Ask Gemma</span>
+                  <span>Ask Advisor</span>
                 </button>
               </div>
             ))}

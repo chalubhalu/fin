@@ -98,6 +98,7 @@ class ProjectionSettings(Base):
     cashflow_scenario: Mapped[str] = mapped_column(String(16), nullable=False, default="typical")
     use_unified_return: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     unified_return_bps: Mapped[int] = mapped_column(Integer, nullable=False, default=700)
+    reinvest_dividends: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     wealth_start_date: Mapped[str | None] = mapped_column(String(10), nullable=True)
     starting_net_worth_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
 

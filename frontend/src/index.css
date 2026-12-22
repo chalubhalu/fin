@@ -120,6 +120,12 @@ body {
   overflow-x: clip;
 }
 
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: none;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums lining-nums;
 }

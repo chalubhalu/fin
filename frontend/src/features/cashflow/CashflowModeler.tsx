@@ -21,7 +21,7 @@ import { CurrencyInput, formatCurrencyInputDisplay } from '../../components/ui/C
 import { TextInput } from '../../components/ui/TextInput';
 import { Select } from '../../components/ui/Select';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
-import { formatMinorMoney, formatMinorToInputString, parseAmountToMinor } from '../../lib/money';
+import { formatMinorToInputString, parseAmountToMinor } from '../../lib/money';
 import { generateClientId } from '../../lib/id';
 import { useUiStore } from '../../stores/ui-store';
 import { CashflowWaterfallStrip } from './CashflowWaterfallStrip';
@@ -433,7 +433,8 @@ export function CashflowModeler({
         monthlyTaxMinor={monthlyTaxMinor}
         monthlyNetMinor={monthlyNetMinor}
         totalExpensesMinor={totalExpensesMinor}
-        allocatedInvestmentsMinor={allocatedInvestmentsMinor}
+        employeeInvestedMinor={employeeFundedAllocatedMinor}
+        employerMatchMinor={Math.max(0, allocatedInvestmentsMinor - employeeFundedAllocatedMinor)}
         unallocatedCashMinor={unallocatedCashMinor}
       />
 
@@ -828,11 +829,11 @@ export function CashflowModeler({
                 </span>
                 <span className="tabular-nums font-medium" style={{ color: 'var(--text-secondary)' }}>
                   Total:{' '}
-                  {formatMinorMoney(
-                    recurringQuery.data!.monthly_recurring_outflow_minor,
-                    'USD',
-                    { showCents: false },
-                  )}
+                  <SensitiveValue
+                    kind="money"
+                    amountMinor={recurringQuery.data!.monthly_recurring_outflow_minor}
+                    showCents={false}
+                  />
                   /mo
                 </span>
               </div>
@@ -859,7 +860,11 @@ export function CashflowModeler({
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="tabular-nums font-semibold">
-                          {formatMinorMoney(stream.average_amount_minor, 'USD', { showCents: false })}
+                          <SensitiveValue
+                            kind="money"
+                            amountMinor={stream.average_amount_minor}
+                            showCents={false}
+                          />
                         </span>
                         <Button
                           type="button"
@@ -954,9 +959,24 @@ export function CashflowModeler({
                   </span>{' '}
                   · Actuals ({actualsQuery.data.months_analyzed} mo · {actualsQuery.data.transaction_count} txns):{' '}
                   <span className="tabular-nums font-medium">
-                    Low {formatMinorMoney(actualsQuery.data.monthly_low_minor, 'USD', { showCents: false })} · Typical{' '}
-                    {formatMinorMoney(actualsQuery.data.monthly_typical_minor, 'USD', { showCents: false })} · High{' '}
-                    {formatMinorMoney(actualsQuery.data.monthly_high_minor, 'USD', { showCents: false })}
+                    Low{' '}
+                    <SensitiveValue
+                      kind="money"
+                      amountMinor={actualsQuery.data.monthly_low_minor}
+                      showCents={false}
+                    />{' '}
+                    · Typical{' '}
+                    <SensitiveValue
+                      kind="money"
+                      amountMinor={actualsQuery.data.monthly_typical_minor}
+                      showCents={false}
+                    />{' '}
+                    · High{' '}
+                    <SensitiveValue
+                      kind="money"
+                      amountMinor={actualsQuery.data.monthly_high_minor}
+                      showCents={false}
+                    />
                   </span>
                 </div>
                 <Button
@@ -987,7 +1007,9 @@ export function CashflowModeler({
                         color: 'var(--text-secondary)',
                       }}
                     >
-                      {cat.name}: {formatMinorMoney(cat.typical_minor, 'USD', { showCents: false })}/mo
+                      {cat.name}:{' '}
+                      <SensitiveValue kind="money" amountMinor={cat.typical_minor} showCents={false} />
+                      /mo
                     </span>
                   ))}
                 </div>

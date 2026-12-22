@@ -20,7 +20,7 @@ import { CurrencyInput, formatCurrencyInputDisplay } from '../../components/ui/C
 import { NumberInput } from '../../components/ui/NumberInput';
 import { TextInput } from '../../components/ui/TextInput';
 import { Select } from '../../components/ui/Select';
-import { formatMinorMoney, formatMinorToInputString, parseAmountToMinor } from '../../lib/money';
+import { formatMinorToInputString, parseAmountToMinor } from '../../lib/money';
 
 const AVATAR_COLORS = ['#4f46e5', '#0ea5e9', '#8b5cf6', '#059669', '#d97706', '#e11d48'] as const;
 
@@ -314,8 +314,16 @@ export function HouseholdPage({ session }: { session: AuthMeResponse }) {
                     )}
                     {(m.annual_compensation_minor != null || m.target_retirement_age != null) && (
                       <div style={{ color: 'var(--text-muted)' }}>
-                        {m.annual_compensation_minor != null &&
-                          `Comp: ${formatMinorMoney(m.annual_compensation_minor, 'USD', { showCents: false })}`}
+                        {m.annual_compensation_minor != null && (
+                          <>
+                            Comp:{' '}
+                            <SensitiveValue
+                              kind="money"
+                              amountMinor={m.annual_compensation_minor}
+                              showCents={false}
+                            />
+                          </>
+                        )}
                         {m.annual_compensation_minor != null && m.target_retirement_age != null && ' · '}
                         {m.target_retirement_age != null && `Retire @ ${m.target_retirement_age}`}
                       </div>
@@ -589,6 +597,7 @@ export function HouseholdPage({ session }: { session: AuthMeResponse }) {
               />
               <input
                 type="number"
+                max={new Date().getFullYear()}
                 placeholder="Birth Year"
                 value={dep.birth_year}
                 onChange={(e) =>
@@ -654,8 +663,18 @@ export function HouseholdPage({ session }: { session: AuthMeResponse }) {
                     : `Individual · ${acct.visibility}`}
                 </div>
               </div>
-              <div className="font-semibold">
-                <SensitiveValue kind="money" amountMinor={acct.current_balance_minor} />
+              <div
+                className="font-semibold tabular-nums"
+                style={{ color: acct.is_liability ? 'var(--fin-loss)' : undefined }}
+              >
+                <SensitiveValue
+                  kind="money"
+                  amountMinor={
+                    acct.is_liability
+                      ? -Math.abs(acct.current_balance_minor)
+                      : acct.current_balance_minor
+                  }
+                />
               </div>
             </div>
           ))}

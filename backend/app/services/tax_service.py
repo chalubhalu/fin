@@ -460,14 +460,16 @@ def _compute_tax_estimate_uncached(
     fed_taxes_paid = proj_fed_withheld + prof.quarterly_payments_made_minor
     fed_balance_due = fed_liability - fed_taxes_paid
     state_balance_due = state_liability - proj_state_withheld
+    fed_eff_denom = fed_agi if fed_agi > 0 else annualized_gross
+    state_eff_denom = state_agi if state_agi > 0 else fed_eff_denom
     fed_rate_bps = (
-        int((Decimal(fed_liability) * Decimal("10000") / Decimal(fed_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-        if fed_taxable > 0
+        int((Decimal(fed_liability) * Decimal("10000") / Decimal(fed_eff_denom)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        if fed_eff_denom > 0
         else 0
     )
     state_rate_bps = (
-        int((Decimal(state_liability) * Decimal("10000") / Decimal(state_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-        if state_taxable > 0
+        int((Decimal(state_liability) * Decimal("10000") / Decimal(state_eff_denom)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        if state_eff_denom > 0
         else 0
     )
 
@@ -499,14 +501,15 @@ def _compute_tax_estimate_uncached(
             state_balance_due = state_liability - proj_state_withheld
             net_balance_due = total_liability - (fed_taxes_paid + proj_state_withheld)
 
+        fr_denom = fed_agi if fed_agi > 0 else annualized_gross
         if int(actuals.get("fed_effective_rate_bps") or 0) > 0:
             fed_rate_bps = int(actuals["fed_effective_rate_bps"])
-        elif fed_taxable > 0:
-            fed_rate_bps = int((Decimal(fed_liability) * Decimal("10000") / Decimal(fed_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        elif fr_denom > 0:
+            fed_rate_bps = int((Decimal(fed_liability) * Decimal("10000") / Decimal(fr_denom)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
         if int(actuals.get("ca_effective_rate_bps") or 0) > 0:
             state_rate_bps = int(actuals["ca_effective_rate_bps"])
-        elif state_taxable > 0:
-            state_rate_bps = int((Decimal(state_liability) * Decimal("10000") / Decimal(state_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        elif fr_denom > 0:
+            state_rate_bps = int((Decimal(state_liability) * Decimal("10000") / Decimal(fr_denom)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
 
     if filed_return is not None and not latest_by_partner:
         income_breakdown = {

@@ -21,10 +21,25 @@ interface VaultGateProps {
   onStartDemo?: () => void;
 }
 
-function scorePassphrase(pw: string): { label: string; pct: number; color: string } {
+export function scorePassphrase(pw: string): { label: string; pct: number; color: string } {
   if (pw.length === 0) return { label: 'Enter a strong passphrase', pct: 0, color: 'var(--border-strong)' };
   if (pw.length < 8) return { label: 'Too short (min 8 chars)', pct: 25, color: 'var(--status-error)' };
-  if (pw.length < 12) return { label: 'Fair — recommend 12+ chars', pct: 55, color: 'var(--status-stale)' };
+  const classes =
+    Number(/[a-z]/.test(pw)) +
+    Number(/[A-Z]/.test(pw)) +
+    Number(/[0-9]/.test(pw)) +
+    Number(/[^a-zA-Z0-9]/.test(pw));
+  const uniqueChars = new Set(pw).size;
+  if (uniqueChars < 5 || classes < 2) {
+    return {
+      label: 'Weak — add variety (uppercase, numbers, symbols)',
+      pct: 35,
+      color: 'var(--status-error)',
+    };
+  }
+  if (pw.length < 12 || classes < 3) {
+    return { label: 'Fair — recommend 12+ chars & mixed types', pct: 60, color: 'var(--status-stale)' };
+  }
   return { label: 'Strong local encryption key', pct: 100, color: 'var(--status-fresh)' };
 }
 
@@ -487,7 +502,15 @@ export function VaultGate({ vaultInitialized, onUnlocked, onStartDemo }: VaultGa
 
         <div className="flex items-center justify-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
           <ShieldCheck className="h-3.5 w-3.5" />
-          <span>Bound to 127.0.0.1 · Zero-token browser storage</span>
+          <span>
+            {(() => {
+              const host = typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1';
+              const isLocal = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+              return isLocal
+                ? `Bound to ${host} · Zero-token browser storage`
+                : `Origin: ${host} · Zero-token browser storage`;
+            })()}
+          </span>
         </div>
       </div>
     </div>

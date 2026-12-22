@@ -12,7 +12,7 @@ import { Select } from '../../components/ui/Select';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
 import { TextInput } from '../../components/ui/TextInput';
 import { generateClientId } from '../../lib/id';
-import { formatMinorMoney, formatMinorToInputString } from '../../lib/money';
+import { formatMinorToInputString } from '../../lib/money';
 
 export interface AllocationRow {
   id: string;
@@ -112,14 +112,14 @@ export function InvestmentAllocationsCard({
             <strong>
               <SensitiveValue
                 kind="money"
-                amountMinor={employeeFundedAllocatedMinor}
+                amountMinor={employeeFundedAllocatedMinor * mult}
                 showCents={false}
               />
             </strong>{' '}
             /{' '}
             <SensitiveValue
               kind="money"
-              amountMinor={Math.max(0, projectedSavingsMinor)}
+              amountMinor={Math.max(0, projectedSavingsMinor) * mult}
               showCents={false}
             />
           </span>
@@ -204,7 +204,7 @@ export function InvestmentAllocationsCard({
                   className="tabular-nums font-semibold"
                   style={{ color: 'var(--brand-primary)' }}
                 >
-                  {formatMinorMoney(flow.monthly_amount_minor, 'USD', { showCents: false })}/mo
+                  <SensitiveValue kind="money" amountMinor={flow.monthly_amount_minor} showCents={false} />/mo
                 </span>
                 <span style={{ color: 'var(--text-muted)' }}>· {flow.basis_label}</span>
               </div>

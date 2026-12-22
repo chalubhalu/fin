@@ -169,11 +169,13 @@ export function TransactionsPage() {
     },
   });
 
+const BAYES_MIN_CONFIDENCE_BPS = 7500;
+
   const bayesQuery = useQuery({
     queryKey: ['transactions', 'suggest-categories', scope],
     queryFn: () =>
       apiRequest(
-        `/api/v1/transactions/suggest-categories?scope=${scope}&min_confidence_bps=6500`,
+        `/api/v1/transactions/suggest-categories?scope=${scope}&min_confidence_bps=${BAYES_MIN_CONFIDENCE_BPS}`,
         { schema: BayesSuggestionsResponseSchema },
       ),
     enabled: bayesOpen,
@@ -183,7 +185,7 @@ export function TransactionsPage() {
     mutationFn: () =>
       apiRequest('/api/v1/transactions/auto-categorize', {
         method: 'POST',
-        body: { scope, min_confidence_bps: 7500, dry_run: false },
+        body: { scope, min_confidence_bps: BAYES_MIN_CONFIDENCE_BPS, dry_run: false },
         schema: BayesAutoCategorizeResponseSchema,
       }),
     onSuccess: (res) => {
@@ -245,7 +247,9 @@ export function TransactionsPage() {
 
   const items = txQuery.data?.items ?? [];
   const filtered = useMemo(() => {
-    const visible = items.filter((t) => t.status !== 'split_parent');
+    const visible = items
+      .filter((t) => t.status !== 'split_parent')
+      .sort((a, b) => b.posted_date.localeCompare(a.posted_date));
     if (tab === 'review') return visible.filter((t) => !t.is_reviewed);
     if (tab === 'pending') return visible.filter((t) => t.status === 'pending');
     if (tab === 'transfers') return visible.filter((t) => t.is_internal_transfer);
@@ -463,7 +467,7 @@ export function TransactionsPage() {
       </div>
 
       {/* Filter Tabs */}
-      <div className="flex items-center gap-1.5 text-xs">
+      <div className="flex flex-wrap items-center gap-1.5 text-xs">
         {(
           [
             { id: 'all', label: `All (${items.length})` },
@@ -486,6 +490,11 @@ export function TransactionsPage() {
             {t.label}
           </button>
         ))}
+        {items.length >= 200 && (
+          <span className="ml-auto text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            Showing latest 200
+          </span>
+        )}
       </div>
 
       {rulePrompt && (
@@ -699,12 +708,12 @@ export function TransactionsPage() {
                   className="cursor-pointer"
                 />
               </th>
-              <th className="text-left px-4 py-2.5 font-medium">Date</th>
-              <th className="text-left px-4 py-2.5 font-medium">Account</th>
-              <th className="text-left px-4 py-2.5 font-medium">Merchant</th>
-              <th className="text-left px-4 py-2.5 font-medium">Category</th>
-              <th className="text-right px-4 py-2.5 font-medium">Amount</th>
-              <th className="text-center px-4 py-2.5 font-medium">Review</th>
+              <th className="text-left px-2.5 py-2.5 font-medium">Date</th>
+              <th className="text-left px-2.5 py-2.5 font-medium">Account</th>
+              <th className="text-left px-2.5 py-2.5 font-medium">Merchant</th>
+              <th className="text-left px-2.5 py-2.5 font-medium">Category</th>
+              <th className="text-right px-2.5 py-2.5 font-medium">Amount</th>
+              <th className="text-center px-2.5 py-2.5 font-medium">Review</th>
             </tr>
           </thead>
           <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -713,7 +722,7 @@ export function TransactionsPage() {
               const isSplitChild = Boolean(tx.parent_transaction_id);
               return (
                 <tr key={tx.id}>
-                  <td className="px-3 py-3 text-center">
+                  <td className="px-2.5 py-2.5 text-center">
                     <input
                       type="checkbox"
                       data-testid={`tx-select-${tx.id}`}
@@ -723,13 +732,13 @@ export function TransactionsPage() {
                       className="cursor-pointer"
                     />
                   </td>
-                  <td className="px-4 py-3 text-xs tabular-nums whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
+                  <td className="px-2.5 py-2.5 text-xs tabular-nums whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
                     {tx.posted_date}
                   </td>
-                  <td className="px-4 py-3 whitespace-nowrap">
+                  <td className="px-2.5 py-2.5 whitespace-nowrap">
                     {tx.account_name ? (
                       <span
-                        className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                        className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium max-w-[165px]"
                         style={{
                           borderColor: 'var(--border-subtle)',
                           backgroundColor: 'var(--bg-surface-subtle)',
@@ -742,7 +751,7 @@ export function TransactionsPage() {
                           logoDataUrl={tx.account_logo_data_url}
                           size="xs"
                         />
-                        <span>
+                        <span className="truncate">
                           {tx.account_name}
                           {tx.account_mask_last4 ? ` ••${tx.account_mask_last4}` : ''}
                         </span>
@@ -751,7 +760,7 @@ export function TransactionsPage() {
                       <span className="text-xs" style={{ color: 'var(--text-muted)' }}>—</span>
                     )}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-2.5 py-2.5">
                     <div className="flex items-center gap-2">
                       <MerchantBadge merchant={merchantLabel} size="sm" />
                       <div className="min-w-0">
@@ -843,7 +852,7 @@ export function TransactionsPage() {
                       </div>
                     </div>
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-2.5 py-2.5">
                     <select
                       aria-label="Category"
                       value={tx.category_id ?? ''}
@@ -858,7 +867,7 @@ export function TransactionsPage() {
                           ...(nextId ? { meta: { tx, categoryName: catName } } : {}),
                         });
                       }}
-                      className="rounded-md border px-2 py-1 text-xs"
+                      className="rounded-md border px-2 py-1 text-xs max-w-[145px]"
                       style={{
                         borderColor: 'var(--border-subtle)',
                         backgroundColor: 'var(--bg-surface)',
@@ -873,15 +882,15 @@ export function TransactionsPage() {
                     </select>
                   </td>
                   <td
-                    className="px-4 py-3 text-right font-semibold whitespace-nowrap"
+                    className="px-2.5 py-2.5 text-right font-semibold whitespace-nowrap"
                     style={{
                       color: tx.amount_minor > 0 ? 'var(--fin-gain)' : 'var(--text-primary)',
                     }}
                   >
                     <SensitiveValue kind="money" amountMinor={tx.amount_minor} signed />
                   </td>
-                  <td className="px-4 py-3 text-center">
-                    <div className="inline-flex items-center gap-1">
+                  <td className="px-2.5 py-2.5 text-center whitespace-nowrap">
+                    <div className="inline-flex items-center gap-0.5">
                       <label
                         data-testid={`tx-attach-receipt-${tx.id}`}
                         title="Attach encrypted receipt (PDF or image)"

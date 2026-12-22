@@ -468,6 +468,7 @@ def get_assumptions_payload(db: Session, ctx: ViewerContext, scope: ScopeType = 
         "unified_return_bps": ps.unified_return_bps,
         "effective_unified_return_bps": effective_unified_return_bps,
         "using_10y_mix_default": using_10y_mix_default,
+        "reinvest_dividends": bool(ps.reinvest_dividends),
         "inflation_bps": ps.inflation_bps,
         "horizon_years": ps.horizon_years,
         "account_assumptions": acct_assumptions,
@@ -486,6 +487,7 @@ def upsert_assumptions(
     cashflow_scenario: str = "typical",
     use_unified_return: bool = True,
     unified_return_bps: int = 700,
+    reinvest_dividends: bool | None = None,
 ) -> dict[str, Any]:
     ps = get_or_create_projection_settings(db, ctx.household_id)
     ps.inflation_bps = inflation_bps
@@ -494,6 +496,8 @@ def upsert_assumptions(
     ps.cashflow_scenario = cashflow_scenario
     ps.use_unified_return = use_unified_return
     ps.unified_return_bps = unified_return_bps
+    if reinvest_dividends is not None:
+        ps.reinvest_dividends = bool(reinvest_dividends)
 
     visible_ids = {a.id for a in db.scalars(scoped_accounts_stmt(ctx, "household"))}
     for item in account_assumptions:
@@ -545,6 +549,7 @@ def _projection_state_stamp(
             ProjectionSettings.cashflow_scenario,
             ProjectionSettings.use_unified_return,
             ProjectionSettings.unified_return_bps,
+            ProjectionSettings.reinvest_dividends,
             ProjectionSettings.wealth_start_date,
             ProjectionSettings.starting_net_worth_minor,
         ).where(ProjectionSettings.household_id == household_id)
@@ -679,7 +684,7 @@ def simulate_forecast(
     override_use_unified_return: bool | None = None,
     override_unified_return_bps: int | None = None,
     override_monthly_savings_minor: int | None = None,
-    reinvest_dividends: bool = True,
+    reinvest_dividends: bool | None = None,
 ) -> dict[str, Any]:
     has_overrides = any(
         x is not None
@@ -692,6 +697,7 @@ def simulate_forecast(
             override_use_unified_return,
             override_unified_return_bps,
             override_monthly_savings_minor,
+            reinvest_dividends,
         )
     )
     if not has_overrides:
@@ -733,7 +739,7 @@ def _simulate_forecast_uncached(
     override_use_unified_return: bool | None = None,
     override_unified_return_bps: int | None = None,
     override_monthly_savings_minor: int | None = None,
-    reinvest_dividends: bool = True,
+    reinvest_dividends: bool | None = None,
 ) -> dict[str, Any]:
     override_acc_key = json.dumps(override_accounts, sort_keys=True) if override_accounts is not None else None
     key_prefix = (
@@ -766,6 +772,7 @@ def _simulate_forecast_uncached(
     )
     inflation_bps = override_inflation_bps if override_inflation_bps is not None else ps.inflation_bps
     horizon_years = override_horizon_years if override_horizon_years is not None else ps.horizon_years
+    reinvest_dividends = bool(ps.reinvest_dividends) if reinvest_dividends is None else bool(reinvest_dividends)
     use_cashflow_savings = (
         override_use_cashflow_savings
         if override_use_cashflow_savings is not None
@@ -1160,19 +1167,56 @@ def compute_monte_carlo_forecast(
     years: int = 20,
     simulations: int = 500,
     seed: int = 42,
+    return_bps: int | None = None,
+    inflation_bps: int | None = None,
+    reinvest_dividends: bool | None = None,
+    cashflow_scenario: str | None = None,
+    monthly_savings_override_minor: int | None = None,
 ) -> dict[str, Any]:
     """Deterministic log-normal Monte Carlo Net Worth simulation calibrated from household portfolio & savings."""
     from app.services.read_cache import cached_call
 
     horizon = max(1, min(60, int(years)))
     n_sims = max(50, min(2000, int(simulations)))
+    cache_extra = (
+        id(db.get_bind()),
+        horizon,
+        n_sims,
+        seed,
+        return_bps,
+        inflation_bps,
+        reinvest_dividends,
+        cashflow_scenario,
+        monthly_savings_override_minor,
+    )
     return cached_call(
         "monte_carlo",
         ctx,
         scope,
-        (id(db.get_bind()), horizon, n_sims, seed),
-        lambda: _compute_monte_carlo_forecast_uncached(db, ctx, scope, years=horizon, simulations=n_sims, seed=seed),
+        cache_extra,
+        lambda: _compute_monte_carlo_forecast_uncached(
+            db,
+            ctx,
+            scope,
+            years=horizon,
+            simulations=n_sims,
+            seed=seed,
+            return_bps=return_bps,
+            inflation_bps=inflation_bps,
+            reinvest_dividends=reinvest_dividends,
+            cashflow_scenario=cashflow_scenario,
+            monthly_savings_override_minor=monthly_savings_override_minor,
+        ),
     )
+
+
+def _fmt_mc_usd(minor: int) -> str:
+    dollars = abs(int(round(minor / 100)))
+    if dollars >= 1_000_000:
+        return f"${dollars / 1_000_000:.2f}M"
+    if dollars >= 1_000:
+        return f"${dollars:,}"
+    return f"${dollars}"
 
 
 def _compute_monte_carlo_forecast_uncached(
@@ -1183,26 +1227,61 @@ def _compute_monte_carlo_forecast_uncached(
     years: int = 20,
     simulations: int = 500,
     seed: int = 42,
+    return_bps: int | None = None,
+    inflation_bps: int | None = None,
+    reinvest_dividends: bool | None = None,
+    cashflow_scenario: str | None = None,
+    monthly_savings_override_minor: int | None = None,
 ) -> dict[str, Any]:
-    """Deterministic log-normal Monte Carlo Net Worth simulation calibrated from household portfolio & savings."""
+    """Milestone-aware, real-dollar, DRIP-aware log-normal Monte Carlo Net Worth simulation."""
     import math
     import random
 
     horizon = max(1, min(60, int(years)))
     n_sims = max(50, min(2000, int(simulations)))
     stamp = _projection_state_stamp(db, ctx.household_id, include_holdings=True)
-    mc_key = (id(db.get_bind()), ctx.household_id, ctx.user_id, scope, horizon, n_sims, seed, *stamp)
+    mc_prefix = (
+        id(db.get_bind()),
+        ctx.household_id,
+        ctx.user_id,
+        scope,
+        horizon,
+        n_sims,
+        seed,
+        return_bps,
+        inflation_bps,
+        reinvest_dividends,
+        cashflow_scenario,
+        monthly_savings_override_minor,
+    )
+    mc_key = (*mc_prefix, *stamp)
     now_ts = time.monotonic()
     cached_mc = _MONTE_CARLO_CACHE.get(mc_key)
     if cached_mc is not None and (now_ts - cached_mc[0]) < _PROJECTION_CACHE_TTL_SECONDS:
         return copy.deepcopy(cached_mc[1])
 
-    sim = simulate_forecast(db, ctx, scope, override_horizon_years=horizon)
+    sim = simulate_forecast(
+        db,
+        ctx,
+        scope,
+        override_horizon_years=horizon,
+        override_unified_return_bps=return_bps,
+        override_inflation_bps=inflation_bps,
+        override_cashflow_scenario=cashflow_scenario,
+        override_monthly_savings_minor=monthly_savings_override_minor,
+        reinvest_dividends=reinvest_dividends,
+    )
     starting_nw = max(0, int(sim["starting_net_worth_minor"]))
-    monthly_savings = int(sim["assumptions_summary"]["effective_monthly_savings_minor"])
-    annual_savings = monthly_savings * 12
-    expected_bps = int(sim["assumptions_summary"].get("unified_return_bps") or 700)
-    mu = max(0.01, min(0.15, expected_bps / 10000.0))
+    assump_sum = sim.get("assumptions_summary") or {}
+    eff_reinvest = bool(sim.get("reinvest_dividends", True))
+    eff_inflation_bps = int(sim.get("inflation_bps") or 0)
+    eff_compounding_bps = int(
+        assump_sum.get("effective_compounding_return_bps")
+        if assump_sum.get("effective_compounding_return_bps") is not None
+        else (sim.get("effective_unified_return_bps") or 700)
+    )
+    mu = max(0.0, min(0.20, eff_compounding_bps / 10000.0))
+    inflation_rate = max(0.0, eff_inflation_bps / 10000.0)
 
     # Calibrate volatility from household portfolio equity share if available
     from app.services.analytics.portfolio import compute_portfolio
@@ -1217,23 +1296,67 @@ def _compute_monte_carlo_forecast_uncached(
     )
     eq_ratio = equity_mv / total_mv if total_mv > 1 else 0.70
     sigma = max(0.06, min(0.20, 0.05 + 0.12 * eq_ratio))
+    volatility_bps = int(round(sigma * 10000))
 
+    base_year = int(sim["base_year"])
+    sim_points = sim.get("points") or []
+    annual_contribs: list[int] = [0] * (horizon + 1)
+    annual_impacts: list[int] = [0] * (horizon + 1)
+    for yr_idx in range(1, horizon + 1):
+        if yr_idx < len(sim_points):
+            pt = sim_points[yr_idx]
+            annual_contribs[yr_idx] = int(pt.get("annual_contribution_minor") or 0)
+            annual_impacts[yr_idx] = sum(
+                int(mh.get("impact_minor") or 0) for mh in (pt.get("milestones_hit") or [])
+            )
+
+    # Determine primary target milestone (or fallback baseline)
     milestones = sim.get("milestones_summary") or []
-    target_nw = max((int(m.get("target_amount_minor") or 0) for m in milestones), default=0)
-    if target_nw <= 0:
+    funded_targets = [m for m in milestones if int(m.get("target_amount_minor") or 0) > 0]
+    if funded_targets:
+        primary_ms = max(
+            funded_targets,
+            key=lambda m: (
+                int(m.get("target_amount_minor") or 0),
+                1 if str(m.get("category") or "").lower() == "retirement" else 0,
+            ),
+        )
+        target_nw = int(primary_ms["target_amount_minor"])
+        raw_target_year = int(primary_ms["target_year"])
+        target_year = max(base_year + 1, min(base_year + horizon, raw_target_year))
+        target_label = f"{primary_ms['title']} ({raw_target_year})"
+    else:
         target_nw = max(starting_nw * 2, 250_000_000)
+        target_year = base_year + horizon
+        target_label = "2× Starting Net Worth" if starting_nw * 2 >= 250_000_000 else "$2.5M Baseline"
+    target_idx = max(1, min(horizon, target_year - base_year))
+    basis = "real" if eff_inflation_bps > 0 else "nominal"
+    discount_factors = [(1.0 + inflation_rate) ** yr_idx for yr_idx in range(horizon + 1)]
 
     rng = random.Random(seed)
-    base_year = int(sim["base_year"])
     yearly_paths: list[list[int]] = [[] for _ in range(horizon + 1)]
+    successes = 0
     for _ in range(n_sims):
-        nw = starting_nw
-        yearly_paths[0].append(nw)
+        nw = float(starting_nw)
+        yearly_paths[0].append(starting_nw)
+        depleted_in_drawdown = False
+        val_at_target = 0
         for yr_idx in range(1, horizon + 1):
             z = rng.gauss(0.0, 1.0)
             r = math.exp((mu - 0.5 * sigma * sigma) + sigma * z) - 1.0
-            nw = max(0, int(round(nw * (1.0 + r) + annual_savings)))
-            yearly_paths[yr_idx].append(nw)
+            yr_contrib = annual_contribs[yr_idx]
+            yr_impact = annual_impacts[yr_idx]
+            nw = nw * (1.0 + r) + yr_contrib + yr_impact
+            if nw <= 0.0:
+                nw = 0.0
+                if yr_contrib < 0:
+                    depleted_in_drawdown = True
+            display_nw = int(round(nw / discount_factors[yr_idx]))
+            yearly_paths[yr_idx].append(display_nw)
+            if yr_idx == target_idx:
+                val_at_target = display_nw
+        if val_at_target >= target_nw and not depleted_in_drawdown:
+            successes += 1
 
     def _pct(sorted_vals: list[int], q: float) -> int:
         idx = min(len(sorted_vals) - 1, max(0, int(round(q * (len(sorted_vals) - 1)))))
@@ -1258,9 +1381,12 @@ def _compute_monte_carlo_forecast_uncached(
             }
         )
 
-    final_vals = yearly_paths[-1]
-    successes = sum(1 for v in final_vals if v >= target_nw)
     prob_bps = int(round(successes * 10000 / n_sims))
+    basis_lbl = "today's (real) dollars" if basis == "real" else "nominal dollars"
+    success_criterion = (
+        f"Reaches {_fmt_mc_usd(target_nw)} in {basis_lbl} by {target_year} ({target_label}) "
+        f"without depleting to $0 during post-retirement drawdown."
+    )
 
     result = {
         "scope": scope,
@@ -1268,18 +1394,25 @@ def _compute_monte_carlo_forecast_uncached(
         "simulations": n_sims,
         "starting_net_worth_minor": starting_nw,
         "target_net_worth_minor": target_nw,
+        "target_label": target_label,
+        "target_year": target_year,
+        "success_criterion": success_criterion,
+        "basis": basis,
+        "effective_return_bps": eff_compounding_bps,
+        "inflation_bps": eff_inflation_bps,
+        "volatility_bps": volatility_bps,
+        "reinvest_dividends": eff_reinvest,
         "probability_of_success_bps": prob_bps,
         "final_p10_minor": bands[-1]["p10_minor"],
         "final_p50_minor": bands[-1]["p50_minor"],
         "final_p90_minor": bands[-1]["p90_minor"],
         "bands": bands,
     }
+    from app.services.finance_invariants import log_invariant_violations, validate_monte_carlo_invariants
+
+    log_invariant_violations("monte_carlo", validate_monte_carlo_invariants(result))
     post_mc_stamp = _projection_state_stamp(db, ctx.household_id, include_holdings=True)
-    _cache_put(
-        _MONTE_CARLO_CACHE,
-        (id(db.get_bind()), ctx.household_id, ctx.user_id, scope, horizon, n_sims, seed, *post_mc_stamp),
-        result,
-    )
+    _cache_put(_MONTE_CARLO_CACHE, (*mc_prefix, *post_mc_stamp), result)
     return result
 
 

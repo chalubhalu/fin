@@ -250,6 +250,17 @@ async def post_tax_paystub_ingest(
             val = parsed_pdf.get(name)
             return int(val) if val is not None else default
 
+        def _int_form_aliases(names: tuple[str, ...], default: int) -> int:
+            for nm in names:
+                raw = form.get(nm)
+                if raw is not None and str(raw).strip() != "":
+                    return int(str(raw).strip())
+            for nm in names:
+                val = parsed_pdf.get(nm)
+                if val is not None:
+                    return int(val)
+            return default
+
         partner_id = str(form.get("partner_user_id") or ctx.user_id)
         pay_date_raw = form.get("pay_date") or parsed_pdf.get("pay_date")
         pay_dt = date.fromisoformat(str(pay_date_raw)) if pay_date_raw else date.today()
@@ -263,8 +274,8 @@ async def post_tax_paystub_ingest(
             ytd_gross_minor=_int_form("ytd_gross_minor", 0),
             ytd_fed_withheld_minor=_int_form("ytd_fed_withheld_minor", 0),
             ytd_ca_withheld_minor=_int_form("ytd_ca_withheld_minor", 0),
-            ytd_pretax_401k_minor=_int_form("ytd_pretax_401k_minor", 0),
-            ytd_pretax_hsa_minor=_int_form("ytd_pretax_hsa_minor", 0),
+            ytd_pretax_401k_minor=_int_form_aliases(("ytd_pretax_401k_minor", "ytd_401k_minor"), 0),
+            ytd_pretax_hsa_minor=_int_form_aliases(("ytd_pretax_hsa_minor", "ytd_hsa_minor"), 0),
             ytd_529_minor=_int_form("ytd_529_minor", 0),
             pay_periods_per_year=_int_form("pay_periods_per_year", 24),
             periods_elapsed=_int_form("periods_elapsed", 1),

@@ -31,10 +31,11 @@ export function Select({
       <div className="relative flex items-center">
         <select
           id={selectId}
-          className={`w-full appearance-none rounded-[10px] border pl-3 pr-8 transition-colors text-slate-900 dark:text-slate-100 cursor-pointer ${heightCls} ${className}`}
+          className={`w-full appearance-none bg-none rounded-[10px] border pl-3 pr-8 transition-colors text-slate-900 dark:text-slate-100 cursor-pointer ${heightCls} ${className}`}
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-strong)',
+            WebkitAppearance: 'none',
           }}
           {...rest}
         >

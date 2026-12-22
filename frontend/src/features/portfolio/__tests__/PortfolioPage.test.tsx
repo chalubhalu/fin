@@ -122,8 +122,8 @@ describe('v2.31.0 PortfolioPage Quantitative Analytics & Household TLH', () => {
       const card = await screen.findByTestId('portfolio-quant-card');
       expect(screen.getByTestId('quant-twrr')).toHaveTextContent('+14.85%');
       expect(screen.getByTestId('quant-xirr')).toHaveTextContent('+15.42%');
-      expect(screen.getByTestId('benchmark-spy-badge')).toHaveTextContent('SPY: +14.10%');
-      expect(screen.getByTestId('benchmark-vti-badge')).toHaveTextContent('VTI: +13.95%');
+      expect(screen.getByTestId('benchmark-spy-badge')).toHaveTextContent('SPY (30d): +14.10%');
+      expect(screen.getByTestId('benchmark-vti-badge')).toHaveTextContent('VTI (30d): +13.95%');
       expect(screen.getByTestId('quant-projected-dividends')).toHaveTextContent('$19,650');
       expect(screen.getByTestId('quant-yield')).toHaveTextContent('1.55%');
 

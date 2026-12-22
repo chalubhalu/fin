@@ -34,7 +34,7 @@ export function PortfolioQuantSection({ data }: { data: PortfolioQuantAnalytics 
               color: 'var(--text-secondary)',
             }}
           >
-            SPY:{' '}
+            SPY (30d):{' '}
             {data.spy_return_bps != null
               ? formatBpsPercent(data.spy_return_bps, true)
               : 'Offline / N/A'}
@@ -48,7 +48,7 @@ export function PortfolioQuantSection({ data }: { data: PortfolioQuantAnalytics 
               color: 'var(--text-secondary)',
             }}
           >
-            VTI:{' '}
+            VTI (30d):{' '}
             {data.vti_return_bps != null
               ? formatBpsPercent(data.vti_return_bps, true)
               : 'Offline / N/A'}
@@ -62,13 +62,18 @@ export function PortfolioQuantSection({ data }: { data: PortfolioQuantAnalytics 
           style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
         >
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            TWRR (Time-Weighted)
+            TWRR (Time-Weighted · 30d)
           </div>
           <div
             className="text-lg font-semibold mt-0.5 tabular-nums"
             data-testid="quant-twrr"
             style={{
-              color: (data.twrr_bps ?? 0) >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)',
+              color:
+                data.twrr_bps == null
+                  ? 'var(--text-muted)'
+                  : data.twrr_bps >= 0
+                    ? 'var(--fin-gain)'
+                    : 'var(--fin-loss)',
             }}
           >
             {data.twrr_bps != null
@@ -82,13 +87,18 @@ export function PortfolioQuantSection({ data }: { data: PortfolioQuantAnalytics 
           style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
         >
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            MWRR (XIRR)
+            MWRR (XIRR · 30d)
           </div>
           <div
             className="text-lg font-semibold mt-0.5 tabular-nums"
             data-testid="quant-xirr"
             style={{
-              color: (data.xirr_bps ?? 0) >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)',
+              color:
+                data.xirr_bps == null
+                  ? 'var(--text-muted)'
+                  : data.xirr_bps >= 0
+                    ? 'var(--fin-gain)'
+                    : 'var(--fin-loss)',
             }}
           >
             {data.xirr_bps != null
@@ -127,11 +137,16 @@ export function PortfolioQuantSection({ data }: { data: PortfolioQuantAnalytics 
       </div>
 
       <div className="space-y-2">
-        <div
-          className="text-[11px] font-semibold uppercase tracking-wider"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          Household Tax-Loss Harvesting Opportunities
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            className="text-[11px] font-semibold uppercase tracking-wider"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            Household Tax-Loss Harvesting Opportunities
+          </div>
+          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            Est. savings assume ~24% marginal tax rate
+          </span>
         </div>
 
         {data.tlh_opportunities.length === 0 ? (

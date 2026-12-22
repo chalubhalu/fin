@@ -766,7 +766,9 @@ export function CashflowPage({
                 </div>
 
                 {(() => {
-                  const totalSpend = expenseCategories.reduce((acc, c) => acc + c.spendMinor, 0);
+                  const totalSpend =
+                    Math.abs(summary?.expense_minor ?? 0) ||
+                    expenseCategories.reduce((acc, c) => acc + c.spendMinor, 0);
                   const maxSpend = Math.max(...expenseCategories.map((c) => c.spendMinor), 1);
                   return (
                     <div

@@ -58,6 +58,7 @@ export const ProjectionAssumptionsResponseSchema = z.object({
   historical_10y_model: Historical10yModelSchema.nullable().optional(),
   effective_unified_return_bps: z.number().int().optional(),
   using_10y_mix_default: z.boolean().optional(),
+  reinvest_dividends: z.boolean().optional(),
 });
 export type ProjectionAssumptionsResponse = z.infer<typeof ProjectionAssumptionsResponseSchema>;
 
@@ -435,6 +436,14 @@ export const MonteCarloResponseSchema = z
     final_p50_minor: z.number().int(),
     final_p90_minor: z.number().int(),
     bands: z.array(MonteCarloBandSchema).default([]),
+    target_label: z.string().optional(),
+    target_year: z.number().int().optional(),
+    success_criterion: z.string().optional(),
+    basis: z.enum(['real', 'nominal']).optional(),
+    effective_return_bps: z.number().int().optional(),
+    inflation_bps: z.number().int().optional(),
+    volatility_bps: z.number().int().optional(),
+    reinvest_dividends: z.boolean().optional(),
   })
   .passthrough();
 export type MonteCarloResponse = z.infer<typeof MonteCarloResponseSchema>;

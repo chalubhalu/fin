@@ -169,7 +169,11 @@ export function CalendarPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
         {months.map((m) => {
           const isCurrent = year === currentYear && m.month === currentMonth;
           const filteredEvents = m.events.filter((ev) =>
-            catFilter === 'all' ? true : ev.category === catFilter,
+            catFilter === 'all'
+              ? true
+              : catFilter === 'benefits'
+                ? ev.category === 'benefits' || ev.category === 'contributions'
+                : ev.category === catFilter,
           );
           return (
             <section

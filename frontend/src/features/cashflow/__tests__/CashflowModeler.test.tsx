@@ -607,10 +607,11 @@ describe('v2.17.0 CashflowModeler YTD Modeling, Citations & Overrides', () => {
 
       // Net = $14,000, Expenses = $4,000 => Surplus = $10,000
       // Employee-funded = $2,500 + $2,000 + $1,500 + $1,000 = $7,000 => Unallocated = $3,000
-      // Total Invested (with $500 employer_match) = $7,500
+      // Employer match = $500 (shown separately from Employee Invested)
       await waitFor(() => {
-        expect(screen.getByTestId('invested-total-value')).toHaveTextContent('$7,500');
+        expect(screen.getByTestId('invested-total-value')).toHaveTextContent('$7,000');
       });
+      expect(screen.getByTestId('cashflow-waterfall-strip')).toHaveTextContent('+ Employer Match $500');
       expect(screen.getByTestId('unallocated-cash-value')).toHaveTextContent('$3,000');
       expect(screen.getByTestId('investment-allocations-card')).toHaveTextContent(
         'Employee-Funded Allocated: $7,000 / $10,000',

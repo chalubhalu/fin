@@ -361,3 +361,61 @@ def validate_forecast_invariants(
                 break
 
     return violations
+
+
+def validate_monte_carlo_invariants(mc: dict[str, Any]) -> list[dict[str, Any]]:
+    """Validate Monte Carlo percentile ordering, probability bounds, and positive target."""
+    violations: list[dict[str, Any]] = []
+    prob = int(mc.get("probability_of_success_bps") or 0)
+    if prob < 0 or prob > 10000:
+        violations.append(
+            _violation(
+                "MC_PROBABILITY_BOUNDS",
+                "forecast",
+                "Monte Carlo probability_of_success_bps must be within [0, 10000].",
+                expected="0 <= bps <= 10000",
+                actual=prob,
+            )
+        )
+    target = int(mc.get("target_net_worth_minor") or 0)
+    if target <= 0:
+        violations.append(
+            _violation(
+                "MC_POSITIVE_TARGET",
+                "forecast",
+                "Monte Carlo target_net_worth_minor must be > 0.",
+                expected="> 0",
+                actual=target,
+            )
+        )
+    fp10 = int(mc.get("final_p10_minor") or 0)
+    fp50 = int(mc.get("final_p50_minor") or 0)
+    fp90 = int(mc.get("final_p90_minor") or 0)
+    if not (fp10 <= fp50 <= fp90):
+        violations.append(
+            _violation(
+                "MC_PERCENTILE_ORDERING",
+                "forecast",
+                "Final Monte Carlo percentiles violate P10 <= P50 <= P90.",
+                expected="p10 <= p50 <= p90",
+                actual=(fp10, fp50, fp90),
+            )
+        )
+    for b in mc.get("bands") or []:
+        p10 = int(b.get("p10_minor") or 0)
+        p25 = int(b.get("p25_minor") or 0)
+        p50 = int(b.get("p50_minor") or 0)
+        p75 = int(b.get("p75_minor") or 0)
+        p90 = int(b.get("p90_minor") or 0)
+        if not (p10 <= p25 <= p50 <= p75 <= p90):
+            violations.append(
+                _violation(
+                    "MC_PERCENTILE_ORDERING",
+                    "forecast",
+                    f"Monte Carlo band in year {b.get('year')} violates P10 <= P25 <= P50 <= P75 <= P90.",
+                    expected="p10 <= p25 <= p50 <= p75 <= p90",
+                    actual=(p10, p25, p50, p75, p90),
+                )
+            )
+            break
+    return violations

@@ -256,6 +256,19 @@ function FinRoot() {
       if (next !== 'tax') setDeepTaxYear(undefined);
       startTransition(() => setRoute(next));
       pushPathIfAllowed(pathForRoute(next));
+      const resetScroll = () => {
+        if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+          window.scrollTo({ top: 0, behavior: 'auto' });
+        }
+        if (typeof document !== 'undefined') {
+          document.documentElement.scrollTop = 0;
+          document.querySelector('main')?.scrollTo?.({ top: 0, behavior: 'auto' });
+        }
+      };
+      resetScroll();
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(resetScroll);
+      }
     },
     [pushPathIfAllowed],
   );

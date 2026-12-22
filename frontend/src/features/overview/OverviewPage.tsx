@@ -39,6 +39,7 @@ import {
   useUiStore,
 } from '../../stores/ui-store';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
+import { InfoTooltip } from '../../components/ui/InfoTooltip';
 import {
   NetWorthChart,
   formatNetWorthTooltipDate,
@@ -108,7 +109,6 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
   const [startingNwInput, setStartingNwInput] = useState('');
   const [startDateError, setStartDateError] = useState<string | null>(null);
   const [autoRefreshLive, setAutoRefreshLive] = useState(false);
-  const [untrackedExpanded, setUntrackedExpanded] = useState(false);
 
   const currentMonth = new Date().toISOString().slice(0, 7);
   const taxYear = new Date().getFullYear();
@@ -405,7 +405,6 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
   const deltaBps = nwSeries.data?.period_change_bps ?? null;
   const realtimeDayMinor = nwRealtime.data?.day_change_minor ?? null;
   const realtimeDayBps = nwRealtime.data?.day_change_bps ?? null;
-  const untrackedAccounts = nwRealtime.data?.untracked_accounts ?? [];
   const rawAnomalies =
     (nwRealtime.data?.crash_anomalies?.length ?? 0) > 0
       ? nwRealtime.data?.crash_anomalies ?? []
@@ -726,12 +725,21 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                           </span>
                         )}
                       {nwSeries.data?.cagr_bps != null && (
-                        <span data-testid="net-worth-cagr-badge">
+                        <span
+                          data-testid="net-worth-cagr-badge"
+                          className="inline-flex items-center gap-1"
+                        >
                           {nwRealtime.data &&
                           (nwRealtime.data.live_priced_count > 0 || realtimeDayMinor !== null)
                             ? '· '
                             : ''}
-                          CAGR {formatBpsPercent(nwSeries.data.cagr_bps, true)}
+                          <span>CAGR {formatBpsPercent(nwSeries.data.cagr_bps, true)}</span>
+                          <InfoTooltip
+                            label="CAGR timeframe"
+                            content={`Compound Annual Growth Rate over the selected ${range === '1D' ? 'Today' : range} window.`}
+                            align="left"
+                            testId="overview-cagr-info"
+                          />
                         </span>
                       )}
                     </div>
@@ -832,8 +840,9 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
               scope={scope}
               accountCount={nwSummary.data?.account_count ?? 0}
               staleCount={staleCount}
-              untrackedExpanded={untrackedExpanded}
-              untrackedAccounts={untrackedAccounts}
+              hasDashedSegment={Boolean(
+                includeProjection && (nwSeries.data?.projected_points?.length ?? 0) > 0,
+              )}
               inspectedDate={inspectedDate}
               onCloseInspectedDate={() => setInspectedDate(null)}
               breakdownData={nwBreakdown.data}
@@ -850,7 +859,6 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
               removingBreakdownItem={
                 deleteAccountSnapshot.isPending || deletePortfolioStatement.isPending
               }
-              yoyGrowth={nwSeries.data?.yoy_growth ?? []}
               customSnapshots={nwSeries.data?.custom_snapshots ?? []}
               onDeleteHistSnapshot={(id) => deleteHistSnapshot.mutate(id)}
             />
@@ -1194,7 +1202,15 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                               <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                                 <span>Income vs. Expenses</span>
                                 {savingsPctStr && (
-                                  <span className="font-medium tabular-nums" style={{ color: 'var(--fin-gain)' }}>
+                                  <span
+                                    className="font-medium tabular-nums"
+                                    style={{
+                                      color:
+                                        (cf.savings_rate_bps ?? 0) < 0
+                                          ? 'var(--fin-loss)'
+                                          : 'var(--fin-gain)',
+                                    }}
+                                  >
                                     {savingsPctStr} saved
                                   </span>
                                 )}

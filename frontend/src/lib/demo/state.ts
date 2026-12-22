@@ -169,8 +169,8 @@ export const demoState = {
           '',
           '| Jurisdiction | 110% Safe Harbor | Projected Withheld | Q4 Gap |',
           '| --- | ---: | ---: | ---: |',
-          '| Federal (IRS) | $84,200 | $85,100 | $0 |',
-          '| California (FTB) | $31,400 | $28,550 | $2,850 |',
+          '| Federal (IRS) | $87,780 | $88,680 | $0 |',
+          '| California (FTB) | $37,510 | $34,660 | $2,850 |',
           '',
           '> Making a **$2,850** CA Q4 estimated payment by **Jan 15** avoids underpayment penalties.',
         ].join('\n'),
@@ -959,8 +959,16 @@ export function buildTaxEstimate(taxYear: number): TaxEstimateResponse {
         ? 9_120_000
         : 8_240_000;
   const totalLiab = fedLiab + stateLiab;
-  const stateWithheld = hasStateTax ? 3_500_000 + profile.quarterly_payments_made_minor : profile.quarterly_payments_made_minor;
-  const fedWithheld = isNonUs ? 0 : 8_150_000;
+  const stateWithheld = hasStateTax
+    ? (stOpt.code === 'CA' ? 3_116_000 : 3_500_000) + profile.quarterly_payments_made_minor
+    : profile.quarterly_payments_made_minor;
+  const fedWithheld = isNonUs ? 0 : 8_868_000;
+  const safeHarborTarget =
+    stOpt.code === 'CA' && !isNonUs ? 12_529_000 : Math.round(totalLiab * 0.9);
+  const safeHarborGap =
+    stOpt.code === 'CA' && !isNonUs
+      ? Math.max(0, 8_778_000 - fedWithheld) + Math.max(0, 3_751_000 - stateWithheld)
+      : Math.max(0, safeHarborTarget - (fedWithheld + stateWithheld));
 
   return {
     status: 'ok',
@@ -997,9 +1005,9 @@ export function buildTaxEstimate(taxYear: number): TaxEstimateResponse {
       balance_due_minor: Math.max(0, fedLiab - fedWithheld),
       next_due_date: `${taxYear + 1}-01-15`,
     },
-    annualized_gross_minor: 43_000_000,
+    annualized_gross_minor: 43_000_000 + profile.other_income_minor,
     pretax_deductions_minor: 5_115_000,
-    agi_minor: 43_000_000 + profile.other_income_minor,
+    agi_minor: 43_000_000 + profile.other_income_minor - 5_115_000,
     fed_taxable_income_minor: isNonUs ? 0 : 39_680_000,
     state_taxable_income_minor: hasStateTax ? 40_100_000 : 0,
     ca_taxable_income_minor: hasStateTax ? 40_100_000 : 0,
@@ -1012,13 +1020,13 @@ export function buildTaxEstimate(taxYear: number): TaxEstimateResponse {
     projected_ca_withheld_minor: stateWithheld,
     projected_total_withheld_minor: fedWithheld + stateWithheld,
     net_balance_due_minor: Math.max(0, totalLiab - (fedWithheld + stateWithheld)),
-    safe_harbor_target_minor: Math.round(totalLiab * 0.9),
-    safe_harbor_gap_minor: Math.max(0, Math.round(totalLiab * 0.9) - (fedWithheld + stateWithheld)),
+    safe_harbor_target_minor: safeHarborTarget,
+    safe_harbor_gap_minor: safeHarborGap,
     quarterly_schedule: [
       {
         quarter: 'Q4',
         due_date: `${taxYear + 1}-01-15`,
-        recommended_payment_minor: Math.max(0, Math.round(totalLiab * 0.9) - (fedWithheld + stateWithheld)),
+        recommended_payment_minor: safeHarborGap,
       },
     ],
     ss_liability_minor: isNonUs ? 0 : 2_083_200,

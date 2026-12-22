@@ -277,7 +277,11 @@ export function PrivacyEgressCard() {
           >
             <div className="font-semibold">Scheduled Plaid Sync</div>
             <div style={{ color: 'var(--text-secondary)' }}>
-              Incremental 4–6h (7d 2FA cooldown)
+              {schedulerData?.plaid_interval_minutes != null
+                ? schedulerData.plaid_interval_minutes >= 60
+                  ? `Every ${Math.round(schedulerData.plaid_interval_minutes / 60)}h (7d 2FA cooldown)`
+                  : `Every ${schedulerData.plaid_interval_minutes}m (7d 2FA cooldown)`
+                : 'Incremental 4–6h (7d 2FA cooldown)'}
             </div>
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
               Last: {formatTimestampShort(lastPlaidSync)}

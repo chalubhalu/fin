@@ -194,6 +194,7 @@ describe('v2.22.0 CreditPage Multi-Bureau Rating & Tradeline Linking', () => {
       // Log Bureau Score form
       fireEvent.click(screen.getByTestId('toggle-log-score-btn'));
       expect(screen.getByTestId('log-credit-score-form')).toBeInTheDocument();
+      fireEvent.change(screen.getByPlaceholderText('785'), { target: { value: '785' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save Score' }));
       await waitFor(() => {
         expect(postCalls.some((c) => c.url.endsWith('/api/v1/credit/scores'))).toBe(true);

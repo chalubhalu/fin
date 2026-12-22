@@ -14,6 +14,7 @@ import { AdvisorRecommendationsResponseSchema } from '../../types/api';
 import { useUiStore } from '../../stores/ui-store';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
+import { InfoTooltip } from '../../components/ui/InfoTooltip';
 import { VaultAskBar } from '../../components/ui/VaultAskBar';
 import { AdvisorChatPanel } from './AdvisorChatPanel';
 import type { NavRoute } from '../../components/layout/AppShell';
@@ -121,10 +122,16 @@ export function AdvisorPage({ onNavigate }: { onNavigate: (r: NavRoute) => void 
               </div>
               <div>
                 <div
-                  className="text-[11px] font-semibold uppercase tracking-wider"
+                  className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  Household Financial Health Score
+                  <span>Household Financial Health Score</span>
+                  <InfoTooltip
+                    label="Health Score rubric"
+                    content="Weighted 0–100 composite across Cashflow & Savings, Liquidity Runway, Debt-to-Asset Ratio, Diversification, and Tax Efficiency."
+                    align="left"
+                    testId="advisor-health-rubric-info"
+                  />
                 </div>
                 <div className="flex items-baseline gap-2.5 mt-0.5">
                   <span className="text-3xl font-bold tabular-nums" data-testid="health-score-value">

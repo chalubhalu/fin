@@ -267,8 +267,11 @@ export function handleAccountsAndPortfolioDemoRoute(ctx: DemoRouteContext): unkn
       quote_as_of: new Date().toISOString(),
       by_asset_class: summary.by_asset_class,
       by_account_class: summary.by_account_class,
-      top_gainers: movers.slice(0, 4),
-      top_losers: [],
+      top_gainers: movers.filter((m) => (m.unrealized_gain_minor ?? 0) >= 0).slice(0, 4),
+      top_losers: movers
+        .filter((m) => (m.unrealized_gain_minor ?? 0) < 0)
+        .sort((a, b) => (a.unrealized_gain_minor ?? 0) - (b.unrealized_gain_minor ?? 0))
+        .slice(0, 4),
     };
     return res;
   }
@@ -280,7 +283,7 @@ export function handleAccountsAndPortfolioDemoRoute(ctx: DemoRouteContext): unkn
       total_net_contributions_minor: 11_200_000,
       total_organic_growth_minor: 15_900_000,
       total_dividends_minor: 1_250_000,
-      total_ending_value_minor: 126_750_000,
+      total_ending_value_minor: 125_500_000,
       weighted_growth_bps: 1615,
       statements: [],
     };
@@ -302,18 +305,9 @@ export function handleAccountsAndPortfolioDemoRoute(ctx: DemoRouteContext): unkn
           account_id: 'demo-acc-taxable',
           account_name: 'Schwab Joint Brokerage',
           unrealized_loss_minor: 245_000,
-          est_tax_savings_minor: 90_650,
+          est_tax_savings_minor: 58_800,
           wash_sale_risk: false,
           wash_sale_reason: null,
-        },
-        {
-          symbol: 'BND',
-          account_id: 'demo-acc-taxable',
-          account_name: 'Schwab Joint Brokerage',
-          unrealized_loss_minor: 168_000,
-          est_tax_savings_minor: 62_160,
-          wash_sale_risk: true,
-          wash_sale_reason: 'Recent purchase in Vanguard 401(k) — Jordan within 30-day wash-sale window',
         },
       ],
     };

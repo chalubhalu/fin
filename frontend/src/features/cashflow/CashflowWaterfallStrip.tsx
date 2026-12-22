@@ -11,7 +11,8 @@ export function CashflowWaterfallStrip({
   monthlyTaxMinor,
   monthlyNetMinor,
   totalExpensesMinor,
-  allocatedInvestmentsMinor,
+  employeeInvestedMinor,
+  employerMatchMinor = 0,
   unallocatedCashMinor,
 }: {
   cadenceTitle: string;
@@ -23,7 +24,8 @@ export function CashflowWaterfallStrip({
   monthlyTaxMinor: number;
   monthlyNetMinor: number;
   totalExpensesMinor: number;
-  allocatedInvestmentsMinor: number;
+  employeeInvestedMinor: number;
+  employerMatchMinor?: number;
   unallocatedCashMinor: number;
 }) {
   return (
@@ -95,18 +97,28 @@ export function CashflowWaterfallStrip({
             </div>
           </div>
           <div>
-            <div style={{ color: 'var(--text-muted)' }}>→ Invested</div>
+            <div style={{ color: 'var(--text-muted)' }}>− Employee Invested</div>
             <div
               className="text-sm font-semibold mt-0.5"
               style={{ color: 'var(--brand-primary)' }}
             >
               <SensitiveValue
                 kind="money"
-                amountMinor={allocatedInvestmentsMinor * mult}
+                amountMinor={employeeInvestedMinor * mult}
                 showCents={false}
                 testId="invested-total-value"
               />
             </div>
+            {employerMatchMinor > 0 && (
+              <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                + Employer Match{' '}
+                <SensitiveValue
+                  kind="money"
+                  amountMinor={employerMatchMinor * mult}
+                  showCents={false}
+                />
+              </div>
+            )}
           </div>
           <div>
             <div style={{ color: 'var(--text-muted)' }}>Unallocated Cash</div>

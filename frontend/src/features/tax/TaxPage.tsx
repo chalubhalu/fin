@@ -21,6 +21,7 @@ import {
   findTaxStateOption,
 } from '../../lib/tax-jurisdictions';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
+import { InfoTooltip } from '../../components/ui/InfoTooltip';
 import { Button } from '../../components/ui/Button';
 import { CurrencyInput, formatCurrencyInputDisplay } from '../../components/ui/CurrencyInput';
 import { FileDropzone } from '../../components/ui/FileDropzone';
@@ -75,7 +76,11 @@ export function TaxPage({
   const [ytd401k, setYtd401k] = useState('');
   const [ytdHsa, setYtdHsa] = useState('');
   const [periodsPerYear, setPeriodsPerYear] = useState('24');
-  const [periodsElapsed, setPeriodsElapsed] = useState('20');
+  const [periodsElapsed, setPeriodsElapsed] = useState(() => {
+    const now = new Date();
+    const est = Math.ceil(((now.getMonth() + 1) / 12) * 24);
+    return String(Math.max(1, Math.min(24, est)));
+  });
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [pdfPreview, setPdfPreview] = useState<PaystubPreviewResponse | null>(null);
   const [scanningPdf, setScanningPdf] = useState(false);
@@ -270,6 +275,8 @@ export function TaxPage({
         if (ytdGross.trim()) fd.append('ytd_gross_minor', String(toMinor(ytdGross)));
         if (ytdFed.trim()) fd.append('ytd_fed_withheld_minor', String(toMinor(ytdFed)));
         if (ytdCa.trim()) fd.append('ytd_ca_withheld_minor', String(toMinor(ytdCa)));
+        if (ytd401k.trim()) fd.append('ytd_pretax_401k_minor', String(toMinor(ytd401k)));
+        if (ytdHsa.trim()) fd.append('ytd_pretax_hsa_minor', String(toMinor(ytdHsa)));
         fd.append('pay_periods_per_year', periodsPerYear || '24');
         fd.append('periods_elapsed', periodsElapsed || '20');
 
@@ -322,9 +329,6 @@ export function TaxPage({
   const estStateAgency = est?.state_agency ?? activeStateOpt.agency;
   const isNonUs = (est?.tax_regime ?? (activeFsOpt.code === 'non_us' ? 'non_us' : 'us')) === 'non_us';
   const hasStateTax = (est?.state_tax_type ?? activeStateOpt.tax_type) !== 'none' && !isNonUs;
-  const headerSubtitle = isNonUs
-    ? 'Non-US / exempt tax profile — paystub archive & custom income tracking'
-    : `Local-only paystub/W-2 PDF parsing & exact integer-cent Federal${hasStateTax ? ` + ${estStateAgency}` : ''} safe-harbor math`;
   const inputCls =
     'w-full rounded-lg border px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400';
 
@@ -350,8 +354,15 @@ export function TaxPage({
           className="rounded-lg border px-3 py-1.5 text-sm text-slate-900 dark:text-slate-100"
           style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
         >
-          <option value={2025}>2025</option>
-          <option value={2026}>2026</option>
+          {Array.from(
+            new Set([2025, 2026, new Date().getFullYear(), new Date().getFullYear() + 1]),
+          )
+            .sort((a, b) => a - b)
+            .map((yr) => (
+              <option key={yr} value={yr}>
+                {yr}
+              </option>
+            ))}
         </select>
       </div>
 
@@ -514,13 +525,18 @@ export function TaxPage({
                     kind="money"
                     amountMinor={a.safe_harbor_fed_110_minor ?? 0}
                     showCents={false}
-                  />{' '}
-                  · CA{' '}
-                  <SensitiveValue
-                    kind="money"
-                    amountMinor={a.safe_harbor_ca_110_minor ?? 0}
-                    showCents={false}
                   />
+                  {hasStateTax && estStateCode && estStateCode !== 'NONE' && (
+                    <>
+                      {' '}
+                      · {estStateCode}{' '}
+                      <SensitiveValue
+                        kind="money"
+                        amountMinor={a.safe_harbor_ca_110_minor ?? 0}
+                        showCents={false}
+                      />
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -643,8 +659,14 @@ export function TaxPage({
               className="rounded-[14px] border p-4"
               style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
             >
-              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Net Balance Due
+              <div className="flex items-center gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                <span>Net Balance Due</span>
+                <InfoTooltip
+                  label="Net Balance Due vs Safe Harbor"
+                  content="Net Balance Due is estimated total tax minus projected withholding. Safe Harbor is the minimum required (100%–110% of prior-year tax or 90% of current-year tax) to avoid underpayment penalties."
+                  align="right"
+                  testId="tax-net-due-info"
+                />
               </div>
               <div
                 className="text-xl font-semibold mt-1"
@@ -1021,7 +1043,8 @@ export function TaxPage({
                       )}
                       {(pdfPreview.ytd_aftertax_401k_minor ?? 0) > 0 && (
                         <span className="rounded-full px-2 py-0.5 font-medium" style={{ backgroundColor: 'var(--bg-surface)' }}>
-                          Mega Backdoor 401(k): <SensitiveValue kind="money" amountMinor={pdfPreview.ytd_aftertax_401k_minor ?? 0} showCents={false} />
+                          After-Tax 401(k) (Mega Backdoor):{' '}
+                          <SensitiveValue kind="money" amountMinor={pdfPreview.ytd_aftertax_401k_minor ?? 0} showCents={false} />
                         </span>
                       )}
                       {(pdfPreview.ytd_pretax_health_fsa_minor ?? 0) > 0 && (

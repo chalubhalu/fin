@@ -56,7 +56,7 @@ def run_first_principles_audit(
     scope: ScopeType = "household",
     month: str | None = None,
 ) -> dict[str, Any]:
-    """Run all 19 deterministic first-principles financial checks across Net Worth, Portfolio, Cashflow, Tax, Forecast, and Goals."""
+    """Run all 20 deterministic first-principles financial checks across Net Worth, Portfolio, Cashflow, Tax, Forecast, and Goals."""
     if scope not in ("household", "mine", "partner"):
         raise ApiError("VALIDATION_ERROR", "Invalid scope, expected household, mine, or partner.", status_code=422)
 
@@ -469,10 +469,11 @@ def run_first_principles_audit(
     from app.services.finance_invariants import (
         validate_cashflow_summary_invariants,
         validate_forecast_invariants,
+        validate_monte_carlo_invariants,
         validate_paystub_sanity,
         validate_tax_estimate_invariants,
     )
-    from app.services.projection_service import simulate_forecast
+    from app.services.projection_service import compute_monte_carlo_forecast, simulate_forecast
     from app.services.tax_service import compute_tax_estimate
 
     tx_est = compute_tax_estimate(db, ctx, tax_year=today.year, scope=scope)
@@ -657,6 +658,26 @@ def run_first_principles_audit(
             remediation="Inspect _compute_year_milestone_cashflow_state and inflation discounting in projection_service.py."
             if fc_viols
             else "",
+        )
+    )
+
+    # 19 (20th total). forecast_monte_carlo_invariants
+    mc_res = compute_monte_carlo_forecast(db, ctx, scope, years=20)
+    mc_viols = validate_monte_carlo_invariants(mc_res)
+    checks.append(
+        _check_dto(
+            check_id="forecast_monte_carlo_invariants",
+            pillar="forecast",
+            title="Monte Carlo Percentile Ordering & Target Bounds",
+            status="pass" if not mc_viols else "fail",
+            detail=(
+                f"Monte Carlo ({mc_res.get('basis', 'real')} basis) satisfies P10<=P50<=P90, probability bounds, and positive target."
+                if not mc_viols
+                else f"Monte Carlo invariant violations: {[v['code'] for v in mc_viols]}"
+            ),
+            expected_minor=0,
+            actual_minor=len(mc_viols),
+            remediation="Inspect _compute_monte_carlo_forecast_uncached in projection_service.py." if mc_viols else "",
         )
     )
 

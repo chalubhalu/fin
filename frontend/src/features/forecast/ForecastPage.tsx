@@ -23,6 +23,7 @@ import {
 } from '../../types/api';
 import { useUiStore } from '../../stores/ui-store';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
+import { InfoTooltip } from '../../components/ui/InfoTooltip';
 import { Button } from '../../components/ui/Button';
 import { CurrencyInput, formatCurrencyInputDisplay } from '../../components/ui/CurrencyInput';
 import { NumberInput } from '../../components/ui/NumberInput';
@@ -56,6 +57,22 @@ const AdvisorPage = lazy(() =>
 );
 
 export type PlanWorkspaceTab = 'forecast' | 'strategies' | 'credit' | 'advisor';
+
+export function formatOrdinal(n: number): string {
+  const abs = Math.abs(Math.trunc(n));
+  const mod100 = abs % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  switch (abs % 10) {
+    case 1:
+      return `${n}st`;
+    case 2:
+      return `${n}nd`;
+    case 3:
+      return `${n}rd`;
+    default:
+      return `${n}th`;
+  }
+}
 
 export function ForecastPage({
   onNavigate,
@@ -138,13 +155,33 @@ export function ForecastPage({
   });
 
   const monteCarloYears = Math.min(40, Math.max(5, Number(horizonYears) || 20));
+  const mcReturnBps = Math.round(unifiedReturnPct * 100);
+  const mcInflationBps = Math.round(Math.max(0, Number(inflationPct) || 0) * 100);
   const monteCarloQuery = useQuery({
-    queryKey: ['projections', 'monte-carlo', scope, monteCarloYears],
+    queryKey: [
+      'projections',
+      'monte-carlo',
+      scope,
+      monteCarloYears,
+      mcReturnBps,
+      mcInflationBps,
+      reinvestDividends,
+      cashflowScenario,
+    ],
     placeholderData: keepPreviousData,
-    queryFn: () =>
-      apiRequest(`/api/v1/projections/monte-carlo?scope=${scope}&years=${monteCarloYears}`, {
+    queryFn: () => {
+      const params = new URLSearchParams({
+        scope,
+        years: String(monteCarloYears),
+        return_bps: String(mcReturnBps),
+        inflation_bps: String(mcInflationBps),
+        reinvest_dividends: String(reinvestDividends),
+        cashflow_scenario: cashflowScenario,
+      });
+      return apiRequest(`/api/v1/projections/monte-carlo?${params.toString()}`, {
         schema: MonteCarloResponseSchema,
-      }),
+      });
+    },
   });
 
   useEffect(() => {
@@ -158,6 +195,9 @@ export function ForecastPage({
     );
     setInflationPct((a.inflation_bps / 100).toFixed(2));
     setHorizonYears(String(a.horizon_years));
+    if (a.reinvest_dividends !== undefined) {
+      setReinvestDividends(a.reinvest_dividends);
+    }
     const map: Record<string, { returnPct: string; monthlyContrib: string }> = {};
     for (const acc of a.account_assumptions) {
       map[acc.account_id] = {
@@ -368,10 +408,11 @@ export function ForecastPage({
       };
     });
     saveAssumptions.mutate({
-      use_cashflow_savings: useCashflowSavings,
+      use_cashflow_savings: false,
       cashflow_scenario: cashflowScenario,
-      use_unified_return: useUnifiedReturn,
+      use_unified_return: false,
       unified_return_bps: Math.round(unifiedReturnPct * 100),
+      reinvest_dividends: reinvestDividends,
       inflation_bps: Math.round(Number(inflationPct || 2.5) * 100),
       horizon_years: Number(horizonYears || 30),
       account_assumptions: list,
@@ -468,7 +509,8 @@ export function ForecastPage({
       >
         <div className="space-y-1">
           <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-            Projected Net Worth · {heroYear}
+            Projected Net Worth · {heroYear}{' '}
+            {mcInflationBps > 0 ? "(today's dollars)" : '(nominal)'}
           </div>
           <div
             className="text-[36px] sm:text-[42px] leading-[1.08] font-bold tracking-[-0.03em] tabular-nums"
@@ -744,6 +786,7 @@ export function ForecastPage({
                         cashflow_scenario: cashflowScenario,
                         use_unified_return: useUnifiedReturn,
                         unified_return_bps: Math.round(unifiedReturnPct * 100),
+                        reinvest_dividends: reinvestDividends,
                         inflation_bps: Math.round(Number(inflationPct || 0) * 100),
                         horizon_years: Number(horizonYears || 30),
                         account_assumptions: (assumptionsQuery.data?.account_assumptions ?? []).map((acc) => {
@@ -918,7 +961,7 @@ export function ForecastPage({
                   <div className="flex items-center gap-2">
                     <Users className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
                     <span className="text-xs font-semibold">
-                      US Household Net Worth Benchmark (Ages {forecast.us_benchmark.age_bracket})
+                      US Household Net Worth Benchmark (Ages {forecast.us_benchmark.age_bracket} · Fed SCF)
                     </span>
                   </div>
                   <span
@@ -929,10 +972,10 @@ export function ForecastPage({
                   </span>
                 </div>
                 <div className="flex flex-wrap justify-between gap-2 text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                  <span>Now: {forecast.us_benchmark.current_percentile}th %ile</span>
+                  <span>Now: {formatOrdinal(forecast.us_benchmark.current_percentile)} %ile</span>
                   <span>
                     Projected ({forecast.base_year + forecast.horizon_years}):{' '}
-                    <strong>{forecast.us_benchmark.projected_percentile}th %ile</strong>
+                    <strong>{formatOrdinal(forecast.us_benchmark.projected_percentile)} %ile</strong>
                   </span>
                   <span>
                     P50: <SensitiveValue kind="money" amountMinor={forecast.us_benchmark.p50_minor} showCents={false} /> ·
@@ -961,25 +1004,47 @@ export function ForecastPage({
                 </h3>
                 <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                   {monteCarloQuery.data.simulations} stochastic market paths over {monteCarloQuery.data.years} years
+                  {monteCarloQuery.data.target_label && monteCarloQuery.data.target_net_worth_minor > 0 && (
+                    <>
+                      {' · Goal: '}
+                      <strong>{monteCarloQuery.data.target_label}</strong> (
+                      <SensitiveValue
+                        kind="money"
+                        amountMinor={monteCarloQuery.data.target_net_worth_minor}
+                        showCents={false}
+                      />
+                      )
+                    </>
+                  )}
                 </p>
               </div>
             </div>
-            <span
-              data-testid="mc-success-prob"
-              className="rounded-full px-3 py-0.5 text-xs font-semibold tabular-nums"
-              style={{
-                backgroundColor:
-                  monteCarloQuery.data.probability_of_success_bps >= 7500
-                    ? 'var(--status-fresh-bg)'
-                    : 'var(--status-stale-bg)',
-                color:
-                  monteCarloQuery.data.probability_of_success_bps >= 7500
-                    ? 'var(--status-fresh)'
-                    : 'var(--status-stale)',
-              }}
-            >
-              {formatBpsPercent(monteCarloQuery.data.probability_of_success_bps)} Success Probability
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span
+                data-testid="mc-success-prob"
+                className="rounded-full px-3 py-0.5 text-xs font-semibold tabular-nums"
+                style={{
+                  backgroundColor:
+                    monteCarloQuery.data.probability_of_success_bps >= 7500
+                      ? 'var(--status-fresh-bg)'
+                      : 'var(--status-stale-bg)',
+                  color:
+                    monteCarloQuery.data.probability_of_success_bps >= 7500
+                      ? 'var(--status-fresh)'
+                      : 'var(--status-stale)',
+                }}
+              >
+                {formatBpsPercent(monteCarloQuery.data.probability_of_success_bps)} Success Probability
+              </span>
+              {monteCarloQuery.data.success_criterion && (
+                <InfoTooltip
+                  label="Monte Carlo success criterion"
+                  content={monteCarloQuery.data.success_criterion}
+                  align="right"
+                  testId="mc-success-criterion-info"
+                />
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -1434,6 +1499,16 @@ export function ForecastPage({
             </div>
 
             <div className="space-y-2 max-h-48 overflow-auto">
+              {(assumptionsQuery.data?.account_assumptions ?? []).length > 0 && (
+                <div
+                  className="grid grid-cols-12 gap-2 items-center text-[11px] font-semibold pb-1 border-b"
+                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                >
+                  <span className="col-span-6">Account</span>
+                  <span className="col-span-3 text-right">Return %</span>
+                  <span className="col-span-3 text-right">Monthly Contrib</span>
+                </div>
+              )}
               {(assumptionsQuery.data?.account_assumptions ?? []).map((acc) => {
                 const ed = accountEdits[acc.account_id] ?? {
                   returnPct: (acc.expected_annual_return_bps / 100).toFixed(2),
