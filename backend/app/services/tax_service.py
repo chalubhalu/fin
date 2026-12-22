@@ -637,6 +637,9 @@ def _compute_tax_estimate_uncached(
         "income_breakdown": income_breakdown,
         "tax_advantaged_utilization": tax_advantaged_utilization,
     }
+    from app.services.finance_invariants import log_invariant_violations, validate_tax_estimate_invariants
+
+    log_invariant_violations("tax", validate_tax_estimate_invariants(result))
     if _include_reconciliation:
         tax_src_count = len(latest_by_partner) if latest_by_partner else (1 if (filed_return or annualized_gross > 0) else 0)
         return _attach_tax_reconciliation(result, db, ctx, tax_year, scope, tax_src_count)

@@ -1144,6 +1144,9 @@ def _simulate_forecast_uncached(
         "milestone_effects": milestone_effects,
         "points": points,
     }
+    from app.services.finance_invariants import log_invariant_violations, validate_forecast_invariants
+
+    log_invariant_violations("forecast", validate_forecast_invariants(result, milestones, members))
     post_stamp = _projection_state_stamp(db, ctx.household_id, include_holdings=True)
     _cache_put(_FORECAST_CACHE, (*key_prefix, *post_stamp), result)
     return result

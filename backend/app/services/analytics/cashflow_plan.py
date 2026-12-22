@@ -384,7 +384,7 @@ def _build_plan_cashflow_summary(
     p_start, p_end_excl = _resolve_cashflow_window(month, span)
     p_end = p_end_excl - timedelta(days=1)
 
-    return {
+    result = {
         "month": month,
         "period_start": p_start.isoformat(),
         "period_end": p_end.isoformat(),
@@ -402,6 +402,10 @@ def _build_plan_cashflow_summary(
         "sankey_nodes": sankey_nodes,
         "sankey_links": sankey_links,
     }
+    from app.services.finance_invariants import log_invariant_violations, validate_cashflow_summary_invariants
+
+    log_invariant_violations("cashflow_plan", validate_cashflow_summary_invariants(result))
+    return result
 
 
 def _slugify_flow_key(text: str) -> str:

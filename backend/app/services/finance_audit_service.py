@@ -56,7 +56,7 @@ def run_first_principles_audit(
     scope: ScopeType = "household",
     month: str | None = None,
 ) -> dict[str, Any]:
-    """Run all 12 deterministic first-principles financial checks across Net Worth, Portfolio, Cashflow, and Goals."""
+    """Run all 19 deterministic first-principles financial checks across Net Worth, Portfolio, Cashflow, Tax, Forecast, and Goals."""
     if scope not in ("household", "mine", "partner"):
         raise ApiError("VALIDATION_ERROR", "Invalid scope, expected household, mine, or partner.", status_code=422)
 
@@ -463,6 +463,203 @@ def run_first_principles_audit(
         )
     )
 
+    # 13. tax_accounting_identities
+    from sqlalchemy import and_ as sa_and
+    from app.db.models import PaystubSnapshot, ProjectionMilestone, User
+    from app.services.finance_invariants import (
+        validate_cashflow_summary_invariants,
+        validate_forecast_invariants,
+        validate_paystub_sanity,
+        validate_tax_estimate_invariants,
+    )
+    from app.services.projection_service import simulate_forecast
+    from app.services.tax_service import compute_tax_estimate
+
+    tx_est = compute_tax_estimate(db, ctx, tax_year=today.year, scope=scope)
+    tax_viols = validate_tax_estimate_invariants(tx_est)
+    checks.append(
+        _check_dto(
+            check_id="tax_accounting_identities",
+            pillar="tax",
+            title="Tax Accounting Identities & IRS Limit Consistency",
+            status="pass" if not tax_viols else "fail",
+            detail=(
+                f"All tax accounting identities and IRS contribution limit checks passed for {today.year}."
+                if not tax_viols
+                else f"Tax invariant violations: {[v['code'] for v in tax_viols]}"
+            ),
+            expected_minor=0,
+            actual_minor=len(tax_viols),
+            remediation="Inspect tax_service.py liability/withholding/utilization calculations." if tax_viols else "",
+        )
+    )
+
+    # 14. tax_paystub_sanity
+    stubs = list(
+        db.scalars(
+            sa_select(PaystubSnapshot).where(PaystubSnapshot.household_id == ctx.household_id)
+        )
+    )
+    stub_viols: list[dict[str, Any]] = []
+    for st in stubs:
+        stub_viols.extend(
+            validate_paystub_sanity(
+                ytd_gross_minor=st.ytd_gross_minor,
+                ytd_fed_withheld_minor=st.ytd_fed_withheld_minor,
+                ytd_ca_withheld_minor=st.ytd_ca_withheld_minor,
+                ytd_pretax_401k_minor=st.ytd_pretax_401k_minor,
+                ytd_pretax_hsa_minor=st.ytd_pretax_hsa_minor,
+                pay_periods_per_year=st.pay_periods_per_year,
+                periods_elapsed=st.periods_elapsed,
+            )
+        )
+    checks.append(
+        _check_dto(
+            check_id="tax_paystub_sanity",
+            pillar="tax",
+            title="Paystub YTD Accounting Sanity",
+            status="pass" if not stub_viols else "fail",
+            detail=(
+                f"All {len(stubs)} paystub snapshot(s) passed YTD sanity bounds."
+                if not stub_viols
+                else f"Paystub sanity violations: {[v['code'] for v in stub_viols]}"
+            ),
+            expected_minor=0,
+            actual_minor=len(stub_viols),
+            remediation="Re-upload or edit the affected paystub snapshot (check for hours-as-gross parse errors)."
+            if stub_viols
+            else "",
+        )
+    )
+
+    # 15. cashflow_accounting_and_scaling
+    cf_3m = compute_cashflow_summary(db, ctx, scope, month=target_month, months=3)
+    cf_viols = validate_cashflow_summary_invariants(cf) + validate_cashflow_summary_invariants(cf_3m)
+    scaling_err = ""
+    if cf.get("income_source") == "plan" and cf_3m.get("income_source") == "plan":
+        if int(cf_3m.get("income_minor") or 0) != int(cf.get("income_minor") or 0) * 3:
+            scaling_err = f"Plan 3m income ({cf_3m.get('income_minor')}) != 3x 1m ({cf.get('income_minor')})."
+    elif cf.get("income_source") == "ytd_paystubs" and cf_3m.get("income_source") == "ytd_paystubs":
+        n1 = {n.get("label"): int(n.get("amount_minor") or 0) for n in (cf.get("sankey_nodes") or [])}
+        n3 = {n.get("label"): int(n.get("amount_minor") or 0) for n in (cf_3m.get("sankey_nodes") or [])}
+        for bkt in ("Salary & Payroll", "RSU / Equity Vesting", "Payroll Retirement & HSA"):
+            if bkt in n1 and n3.get(bkt) != n1[bkt] * 3:
+                scaling_err = f"W-2 bucket '{bkt}' 3m ({n3.get(bkt)}) != 3x 1m ({n1[bkt]})."
+                break
+    cf_scale_ok = (not cf_viols) and (not scaling_err)
+    checks.append(
+        _check_dto(
+            check_id="cashflow_accounting_and_scaling",
+            pillar="cashflow",
+            title="Cashflow Accounting Identity & Multi-Month Scaling",
+            status="pass" if cf_scale_ok else "fail",
+            detail=(
+                "1m and 3m cashflow summaries satisfy accounting identities and duration scaling."
+                if cf_scale_ok
+                else f"Cashflow invariant/scaling failure: {[v['code'] for v in cf_viols]} {scaling_err}".strip()
+            ),
+            expected_minor=0,
+            actual_minor=len(cf_viols) + (1 if scaling_err else 0),
+            remediation="Inspect cashflow_sankey.py and cashflow_plan.py scaling logic." if not cf_scale_ok else "",
+        )
+    )
+
+    # 16. cashflow_coverage_integrity
+    cov = cf.get("data_coverage") or {}
+    earliest_cov = cov.get("earliest_valid_month")
+    cov_warn = bool(earliest_cov and target_month < str(earliest_cov))
+    checks.append(
+        _check_dto(
+            check_id="cashflow_coverage_integrity",
+            pillar="cashflow",
+            title="Cashflow Expense Coverage Bounds Integrity",
+            status="warn" if cov_warn else "pass",
+            detail=(
+                f"Selected month {target_month} precedes earliest covered expense month {earliest_cov}."
+                if cov_warn
+                else (
+                    f"Selected month {target_month} is within expense coverage (starts {earliest_cov})."
+                    if earliest_cov
+                    else "No expense history bounds constraint active."
+                )
+            ),
+            expected_minor=0,
+            actual_minor=1 if cov_warn else 0,
+            remediation="Select a month on or after earliest_valid_month or import older bank history."
+            if cov_warn
+            else "",
+        )
+    )
+
+    # 17. forecast_scenario_and_drip_monotonicity
+    fc_low = simulate_forecast(db, ctx, scope, override_cashflow_scenario="low", override_use_cashflow_savings=True)
+    fc_typ = simulate_forecast(db, ctx, scope, override_cashflow_scenario="typical", override_use_cashflow_savings=True)
+    fc_high = simulate_forecast(db, ctx, scope, override_cashflow_scenario="high", override_use_cashflow_savings=True)
+    fc_drip_off = simulate_forecast(db, ctx, scope, reinvest_dividends=False)
+    fc_drip_on = simulate_forecast(db, ctx, scope, reinvest_dividends=True)
+
+    end_low = int(fc_low["ending_nominal_net_worth_minor"])
+    end_typ = int(fc_typ["ending_nominal_net_worth_minor"])
+    end_high = int(fc_high["ending_nominal_net_worth_minor"])
+    eff_sav = int((fc_typ.get("assumptions_summary") or {}).get("effective_monthly_savings_minor") or 0)
+    scen_ok = (end_low < end_typ < end_high) if eff_sav > 0 else (end_low <= end_typ <= end_high)
+
+    end_off = int(fc_drip_off["ending_nominal_net_worth_minor"])
+    end_on = int(fc_drip_on["ending_nominal_net_worth_minor"])
+    start_nw_fc = int(fc_drip_on.get("starting_net_worth_minor") or 0)
+    div_y_bps = int((fc_drip_on.get("historical_10y_model") or {}).get("weighted_dividend_yield_bps") or 0)
+    drip_ok = (end_off < end_on) if (start_nw_fc > 0 and div_y_bps > 0) else (end_off <= end_on)
+    mono_ok = scen_ok and drip_ok
+    checks.append(
+        _check_dto(
+            check_id="forecast_scenario_and_drip_monotonicity",
+            pillar="forecast",
+            title="Forecast Scenario Spread & DRIP Monotonicity",
+            status="pass" if mono_ok else "fail",
+            detail=(
+                f"Scenarios monotonic (Low={end_low} <= Typ={end_typ} <= High={end_high}) and DRIP monotonic (Off={end_off} <= On={end_on})."
+                if mono_ok
+                else f"Monotonicity violation: Low={end_low}, Typ={end_typ}, High={end_high}, DRIP_Off={end_off}, DRIP_On={end_on}."
+            ),
+            expected_minor=end_on,
+            actual_minor=end_off,
+            remediation="Inspect scenario spread and DRIP compounding logic in projection_service.py." if not mono_ok else "",
+        )
+    )
+
+    # 18. forecast_milestone_w2_shutoff
+    ms_rows = list(
+        db.scalars(
+            sa_select(ProjectionMilestone)
+            .where(ProjectionMilestone.household_id == ctx.household_id)
+            .order_by(ProjectionMilestone.target_year.asc())
+        )
+    )
+    member_rows = list(
+        db.scalars(
+            sa_select(User).where(sa_and(User.household_id == ctx.household_id, User.disabled_at.is_(None)))
+        )
+    )
+    fc_viols = validate_forecast_invariants(fc_drip_on, ms_rows, member_rows)
+    checks.append(
+        _check_dto(
+            check_id="forecast_milestone_w2_shutoff",
+            pillar="forecast",
+            title="Forecast Milestone W-2 Shutoff & Inflation Invariants",
+            status="pass" if not fc_viols else "fail",
+            detail=(
+                "Forecast satisfies DRIP rate, milestone W-2 shutoff/pause, and real <= nominal invariants."
+                if not fc_viols
+                else f"Forecast invariant violations: {[v['code'] for v in fc_viols]}"
+            ),
+            expected_minor=0,
+            actual_minor=len(fc_viols),
+            remediation="Inspect _compute_year_milestone_cashflow_state and inflation discounting in projection_service.py."
+            if fc_viols
+            else "",
+        )
+    )
+
     passed_count = sum(1 for c in checks if c["status"] == "pass")
     warn_count = sum(1 for c in checks if c["status"] == "warn")
     fail_count = sum(1 for c in checks if c["status"] == "fail")
@@ -486,6 +683,7 @@ def run_first_principles_audit(
         "month": target_month,
         "overall_status": overall_status,
         "score_pct": score_pct,
+        "total_checks": total_checks,
         "passed_count": passed_count,
         "warn_count": warn_count,
         "fail_count": fail_count,

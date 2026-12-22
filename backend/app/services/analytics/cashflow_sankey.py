@@ -1121,6 +1121,9 @@ def _compute_cashflow_summary_uncached(
         "account_flow_nodes": account_flow_nodes,
         "account_flow_links": account_flow_links,
     }
+    from app.services.finance_invariants import log_invariant_violations, validate_cashflow_summary_invariants
+
+    log_invariant_violations("cashflow", validate_cashflow_summary_invariants(result))
     if len(_CASHFLOW_SUMMARY_CACHE) >= _CASHFLOW_SUMMARY_CACHE_MAX:
         oldest_key = min(_CASHFLOW_SUMMARY_CACHE, key=lambda k: _CASHFLOW_SUMMARY_CACHE[k][0])
         _CASHFLOW_SUMMARY_CACHE.pop(oldest_key, None)

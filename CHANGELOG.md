@@ -2,6 +2,16 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.17.0] - 2026-12-21
+
+### Added
+- **RSI First-Principles Financial Correctness & Defense-in-Depth Invariants Engine (`backend/app/services/finance_invariants.py`, `finance_audit_service.py`, `docs/architecture/financial-invariants-rsi.md`):**
+  - Created pure, zero-DB-overhead runtime validators (`validate_paystub_sanity`, `validate_tax_estimate_invariants`, `validate_cashflow_summary_invariants`, `validate_forecast_invariants`) with non-blocking structured warning logging (`log_invariant_violations`).
+  - Wired runtime invariant checks directly into `tax_service.py`, `cashflow_sankey.py`, `cashflow_plan.py`, and `projection_service.py`.
+  - Upgraded `run_first_principles_audit` from **13 → 19** deterministic checks by adding `tax_accounting_identities`, `tax_paystub_sanity` (catching `$80` hours-as-gross traps), `cashflow_accounting_and_scaling`, `cashflow_coverage_integrity`, `forecast_scenario_and_drip_monotonicity`, and `forecast_milestone_w2_shutoff`, plus `total_checks: len(checks)`.
+  - Added synthetic metamorphic & property test suite (`backend/tests/test_v3170_finance_invariants_rsi.py`) covering filing statuses (`single`/`mfj`/`non_us`), states (`CA`/`TX`), durations (`1m`/`3m`/`6m`/`12m`), scenarios (`low`/`typical`/`high`), DRIP toggles, and milestone W-2 shutoff/pause transitions.
+  - Documented the 4 defense-in-depth layers and standing RSI loop rule in `docs/architecture/financial-invariants-rsi.md`.
+
 ## [3.16.3] - 2026-12-21
 
 ### Fixed
