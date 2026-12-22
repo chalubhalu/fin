@@ -424,17 +424,31 @@ export const MonteCarloBandSchema = z
   .passthrough();
 export type MonteCarloBand = z.infer<typeof MonteCarloBandSchema>;
 
+export const MonteCarloP90StrategySchema = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    category: z.enum(['compounding', 'tax_efficiency', 'allocation', 'savings_rate', 'risk']).or(z.string()),
+    impact_label: z.string(),
+    rationale: z.string(),
+    advisor_prompt: z.string(),
+  })
+  .passthrough();
+export type MonteCarloP90Strategy = z.infer<typeof MonteCarloP90StrategySchema>;
+
 export const MonteCarloResponseSchema = z
   .object({
     scope: ViewScopeSchema.optional(),
     years: z.number().int(),
     simulations: z.number().int(),
     starting_net_worth_minor: z.number().int(),
-    target_net_worth_minor: z.number().int().default(0),
-    probability_of_success_bps: z.number().int().default(0),
+    target_net_worth_minor: z.number().int().optional(),
+    probability_of_success_bps: z.number().int().optional(),
     final_p10_minor: z.number().int(),
     final_p50_minor: z.number().int(),
     final_p90_minor: z.number().int(),
+    p90_spread_minor: z.number().int().optional(),
+    p90_strategies: z.array(MonteCarloP90StrategySchema).optional(),
     bands: z.array(MonteCarloBandSchema).default([]),
     target_label: z.string().optional(),
     target_year: z.number().int().optional(),

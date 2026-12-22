@@ -277,7 +277,7 @@ def get_portfolio_growth_inflows(
     denom = max(Decimal("1"), Decimal(tot_beg) + Decimal(tot_contrib) / Decimal("2"))
     weighted_bps = int((Decimal(tot_growth) * Decimal("10000") / denom).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)) if stmts else 0
 
-    return {
+    result = {
         "scope": valid_scope,
         "total_beginning_value_minor": tot_beg,
         "total_net_contributions_minor": tot_contrib,
@@ -287,6 +287,10 @@ def get_portfolio_growth_inflows(
         "weighted_growth_bps": weighted_bps,
         "statements": out_stmts,
     }
+    from app.services.finance_invariants import log_invariant_violations, validate_historical_series_invariants
+
+    log_invariant_violations("portfolio", validate_historical_series_invariants(growth_inflows=result))
+    return result
 
 
 @router.delete("/portfolio/statements/{statement_id}")

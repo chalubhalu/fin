@@ -13,7 +13,17 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Account, AuditLog, DocumentChunk, DocumentNote, PaystubSnapshot, User, VaultDocument
+from app.db.models import (
+    Account,
+    AuditLog,
+    DocumentChunk,
+    DocumentNote,
+    PaystubSnapshot,
+    User,
+    VaultDocument,
+    VaultFolder,
+)
+from app.db.models.base import utc_now_iso
 from app.db.repository import ScopeType, ViewerContext
 from app.errors import ApiError
 from app.services.pdf_parser import MAX_PDF_BYTES, extract_pdf_text
@@ -76,12 +86,65 @@ def infer_title_and_series_key(filename: str) -> tuple[str, str]:
     return title, series_key
 
 
+_ESTATE_LEGAL_IDENTITY_KEYWORDS: tuple[str, ...] = (
+    "nomination of guardian",
+    "last will",
+    "living trust",
+    "revocable trust",
+    "irrevocable trust",
+    "power of attorney",
+    "advance health care directive",
+    "estate plan",
+    "guardianship",
+    "trust agreement",
+    "deed",
+    "passport",
+    "birth certificate",
+    "marriage certificate",
+)
+
+_WORD_BOUNDARY_KEYWORDS: frozenset[str] = frozenset({
+    "ira",
+    "roth",
+    "540",
+    "1040",
+    "w-2",
+    "w2",
+    "etf",
+    "ppo",
+    "hmo",
+    "irs",
+    "ftb",
+    "shares",
+    "bank",
+    "chase",
+    "amex",
+    "ally",
+    "citi",
+    "bilt",
+    "sofi",
+    "ukg",
+    "eob",
+    "k-1",
+    "deed",
+    "passport",
+})
+
+
+def _kw_matches(kw: str, haystack: str) -> bool:
+    if kw in _WORD_BOUNDARY_KEYWORDS or len(kw) <= 4:
+        return re.search(rf"\b{re.escape(kw)}\b", haystack) is not None
+    return kw in haystack
+
+
 def classify_document_category(filename: str, extracted_text: str) -> str:
     """Deterministically classify a document from its filename and extracted text."""
     ext = Path(filename).suffix.lower()
     if ext in (".ofx", ".qfx"):
         return "bank_credit_statements"
     haystack = f"{filename} {extracted_text[:4000]}".lower()
+    if any(_kw_matches(kw, haystack) for kw in _ESTATE_LEGAL_IDENTITY_KEYWORDS):
+        return "other"
     rules: list[tuple[str, tuple[str, ...]]] = [
         (
             "paystubs_w2",
@@ -106,10 +169,10 @@ def classify_document_category(filename: str, extracted_text: str) -> str:
         ("tax_returns", ("1040", "ca 540", "540", "1099", "k-1", "schedule a", "schedule d", "tax return", "adjusted gross income", "safe harbor", "irs", "ftb")),
         ("portfolio_statements", ("brokerage", "401(k)", "401k", "roth", "ira", "holdings", "unrealized gain", "dividend", "market value", "portfolio", "fidelity", "schwab", "vanguard", "robinhood", "etrade", "e*trade", "morgan stanley", "my529", "healthequity", "positions", "cost basis", "shares", "etf", "mutual fund", "account value", "portfolio value")),
         ("insurance_benefits", ("insurance", "policy", "deductible", "copay", "beneficiary", "explanation of benefits", "eob", "coverage", "premium", "ppo", "hmo")),
-        ("bank_credit_statements", ("checking", "savings", "credit card", "statement balance", "minimum payment", "ending balance", "beginning balance", "chase", "amex", "bank")),
+        ("bank_credit_statements", ("checking", "savings", "credit card", "statement balance", "minimum payment", "ending balance", "beginning balance", "chase", "amex", "citi", "bilt", "sofi", "bank")),
     ]
     for cat, keywords in rules:
-        if any(kw in haystack for kw in keywords):
+        if any(_kw_matches(kw, haystack) for kw in keywords):
             return cat
     return "other"
 
@@ -217,20 +280,24 @@ def _clean_preview_snippet(text: str | None) -> str | None:
     return cleaned[:220]
 
 
-def _extract_preview_rows(doc: VaultDocument) -> list[list[str]] | None:
+def _extract_preview_rows_and_banner(doc: VaultDocument) -> tuple[str | None, list[list[str]] | None]:
     ext = (doc.file_ext or "").lower()
     if ext not in (".xlsx", ".csv", ".tsv") or doc.raw_content is None:
-        return None
+        return None, None
     raw = bytes(doc.raw_content)
     try:
         if ext == ".xlsx":
-            from app.services.xlsx_parser import parse_xlsx_sheets
+            from app.services.xlsx_parser import extract_xlsx_structured_sheets
 
-            sheets = parse_xlsx_sheets(raw)
+            sheets = extract_xlsx_structured_sheets(raw)
             if not sheets:
-                return None
-            rows = [r for r in sheets[0][1] if any(str(c).strip() for c in r)]
-            return [[str(c)[:40] for c in r[:4]] for r in rows[:4]] or None
+                return None, None
+            first = sheets[0]
+            banners = [str(b).strip() for b in (first.get("banners") or []) if str(b).strip()]
+            preview_banner = " — ".join(banners[:2])[:180] if banners else None
+            rows = [r for r in (first.get("rows") or []) if any(str(c).strip() for c in r)]
+            preview_rows = [[str(c)[:40] for c in r[:4]] for r in rows[:4]] or None
+            return preview_banner, preview_rows
         decoded = raw.decode("utf-8-sig", errors="replace")
         delim = "\t" if ext == ".tsv" else ","
         reader = csv.reader(io.StringIO(decoded), delimiter=delim)
@@ -240,9 +307,9 @@ def _extract_preview_rows(doc: VaultDocument) -> list[list[str]] | None:
                 out.append([c.strip()[:40] for c in row[:4]])
                 if len(out) >= 4:
                     break
-        return out or None
+        return None, (out or None)
     except Exception:
-        return None
+        return None, None
 
 
 def _document_dto(
@@ -254,12 +321,19 @@ def _document_dto(
 ) -> dict[str, Any]:
     summary_obj = json.loads(doc.structured_summary_json) if doc.structured_summary_json else None
     pipeline = summary_obj.get("_pipeline", {}) if isinstance(summary_obj, dict) else {}
+    pending_clarifs = list(pipeline.get("pending_clarifications", []))
+    if isinstance(summary_obj, dict) and summary_obj.get("linked_account_id"):
+        pending_clarifs = [
+            c for c in pending_clarifs if "could not match" not in str(c).lower()
+        ]
+    preview_banner, preview_rows = _extract_preview_rows_and_banner(doc)
     note_dtos = [_note_dto(n, users_map) for n in notes]
     return {
         "id": doc.id,
         "household_id": doc.household_id,
         "owner_user_id": doc.owner_user_id,
         "owner_display_name": users_map.get(doc.owner_user_id, "Member"),
+        "folder_id": doc.folder_id,
         "series_key": doc.series_key,
         "title": doc.title,
         "category": doc.category,
@@ -272,11 +346,12 @@ def _document_dto(
         "visibility": doc.visibility,
         "structured_summary": summary_obj,
         "routed_targets": pipeline.get("routed_targets", ["rag"]),
-        "pending_clarifications": pipeline.get("pending_clarifications", []),
+        "pending_clarifications": pending_clarifs,
         "has_raw_file": doc.raw_content is not None,
         "raw_text_char_count": doc.raw_text_char_count,
         "preview_snippet": _clean_preview_snippet(first_chunk_text),
-        "preview_rows": _extract_preview_rows(doc),
+        "preview_banner": preview_banner,
+        "preview_rows": preview_rows,
         "notes_count": len(note_dtos),
         "notes": note_dtos,
         "created_at": doc.created_at,
@@ -330,6 +405,7 @@ def register_vault_document(
     commit: bool = True,
     auto_route: bool = False,
     allow_new_version: bool = False,
+    folder_id: str | None = None,
 ) -> dict[str, Any]:
     if category not in VALID_CATEGORIES:
         category = "other"
@@ -337,6 +413,11 @@ def register_vault_document(
         visibility = "household"
     if directive_tag not in VALID_DIRECTIVE_TAGS:
         directive_tag = "general"
+
+    resolved_folder_id: str | None = None
+    if folder_id and folder_id.strip() and folder_id.strip().lower() != "root":
+        folder_obj = get_visible_folder_or_404(db, ctx, folder_id.strip())
+        resolved_folder_id = folder_obj.id
 
     safe_name = Path(filename or "document.pdf").name
     file_sha = hashlib.sha256(content_bytes).hexdigest()
@@ -397,6 +478,7 @@ def register_vault_document(
     doc = VaultDocument(
         household_id=ctx.household_id,
         owner_user_id=ctx.user_id,
+        folder_id=resolved_folder_id,
         series_key=clean_series,
         title=clean_title,
         category=category,
@@ -522,6 +604,9 @@ def register_vault_document(
     if commit:
         db.commit()
         db.refresh(doc)
+        from app.services.finance_invariants import log_invariant_violations, validate_vault_document_invariants
+
+        log_invariant_violations("vault", validate_vault_document_invariants(db, ctx, scope="household"))
 
     users_map = {
         u.id: u.display_name
@@ -541,6 +626,7 @@ def register_vault_documents_batch(
     note_text: str | None = None,
     directive_tag: str = "general",
     allow_new_version: bool = False,
+    folder_id: str | None = None,
 ) -> dict[str, Any]:
     """Validate, auto-classify, and index a batch of up to 20 documents with per-file fault isolation."""
     if len(files) == 0 or len(files) > MAX_BATCH_UPLOAD_FILES:
@@ -619,6 +705,7 @@ def register_vault_documents_batch(
                     commit=False,
                     auto_route=True,
                     allow_new_version=allow_new_version,
+                    folder_id=folder_id,
                 )
             if doc_dto.get("duplicate"):
                 skipped_duplicates += 1
@@ -696,10 +783,17 @@ def list_documents(
     scope: ScopeType = "household",
     category: str | None = None,
     q: str | None = None,
+    folder_id: str | None = None,
 ) -> dict[str, Any]:
     stmt = _scoped_documents_stmt(ctx, scope).order_by(VaultDocument.document_date.desc(), VaultDocument.version_number.desc(), VaultDocument.created_at.desc())
     if category and category in VALID_CATEGORIES:
         stmt = stmt.where(VaultDocument.category == category)
+    if folder_id is not None and folder_id.strip():
+        clean_fid = folder_id.strip()
+        if clean_fid.lower() == "root":
+            stmt = stmt.where(VaultDocument.folder_id.is_(None))
+        else:
+            stmt = stmt.where(VaultDocument.folder_id == clean_fid)
     docs = list(db.scalars(stmt))
 
     doc_ids = [d.id for d in docs]
@@ -1138,9 +1232,17 @@ def update_document_metadata(
     document_date: str | None = None,
     visibility: str | None = None,
     series_key: str | None = None,
+    folder_id: str | None = None,
+    update_folder_id: bool = False,
 ) -> dict[str, Any]:
     """Update a visible document's metadata and propagate title changes to linked paystubs."""
     doc = get_visible_document_or_404(db, ctx, doc_id)
+    if update_folder_id:
+        if folder_id is None or not str(folder_id).strip() or str(folder_id).strip().lower() == "root":
+            doc.folder_id = None
+        else:
+            target_folder = get_visible_folder_or_404(db, ctx, str(folder_id).strip())
+            doc.folder_id = target_folder.id
     if title is not None:
         clean_title = title.strip()[:240]
         if not clean_title:
@@ -1217,6 +1319,258 @@ def update_document_metadata(
         for u in db.scalars(select(User).where(User.household_id == ctx.household_id))
     }
     return _document_dto(doc, notes, users_map)
+
+
+def _scoped_folders_stmt(ctx: ViewerContext, scope: ScopeType):
+    if scope == "mine":
+        cond = and_(VaultFolder.household_id == ctx.household_id, VaultFolder.owner_user_id == ctx.user_id)
+    elif scope == "partner":
+        cond = and_(
+            VaultFolder.household_id == ctx.household_id,
+            VaultFolder.owner_user_id != ctx.user_id,
+            VaultFolder.visibility == "household",
+        )
+    else:
+        cond = and_(
+            VaultFolder.household_id == ctx.household_id,
+            or_(VaultFolder.visibility == "household", VaultFolder.owner_user_id == ctx.user_id),
+        )
+    return select(VaultFolder).where(cond)
+
+
+def get_visible_folder_or_404(db: Session, ctx: ViewerContext, folder_id: str) -> VaultFolder:
+    folder = db.scalar(
+        select(VaultFolder).where(
+            and_(
+                VaultFolder.id == folder_id,
+                VaultFolder.household_id == ctx.household_id,
+                or_(VaultFolder.visibility == "household", VaultFolder.owner_user_id == ctx.user_id),
+            )
+        )
+    )
+    if folder is None:
+        raise ApiError("NOT_FOUND", "Folder not found.", status_code=404)
+    return folder
+
+
+def _folder_dto(
+    folder: VaultFolder,
+    *,
+    doc_count: int = 0,
+    subfolder_count: int = 0,
+) -> dict[str, Any]:
+    return {
+        "id": folder.id,
+        "household_id": folder.household_id,
+        "owner_user_id": folder.owner_user_id,
+        "parent_id": folder.parent_id,
+        "name": folder.name,
+        "color": folder.color,
+        "visibility": folder.visibility,
+        "doc_count": doc_count,
+        "subfolder_count": subfolder_count,
+        "created_at": folder.created_at,
+        "updated_at": folder.updated_at,
+    }
+
+
+def list_vault_folders(
+    db: Session,
+    ctx: ViewerContext,
+    *,
+    scope: ScopeType = "household",
+) -> dict[str, Any]:
+    folders = list(
+        db.scalars(
+            _scoped_folders_stmt(ctx, scope).order_by(VaultFolder.name.asc(), VaultFolder.created_at.asc())
+        )
+    )
+    folder_ids = [f.id for f in folders]
+    doc_counts: dict[str, int] = {}
+    sub_counts: dict[str, int] = {}
+    if folder_ids:
+        visible_docs = list(db.scalars(_scoped_documents_stmt(ctx, scope)))
+        for d in visible_docs:
+            if d.folder_id:
+                doc_counts[d.folder_id] = doc_counts.get(d.folder_id, 0) + 1
+        for f in folders:
+            if f.parent_id:
+                sub_counts[f.parent_id] = sub_counts.get(f.parent_id, 0) + 1
+    return {
+        "scope": scope,
+        "folders": [
+            _folder_dto(f, doc_count=doc_counts.get(f.id, 0), subfolder_count=sub_counts.get(f.id, 0))
+            for f in folders
+        ],
+    }
+
+
+def create_vault_folder(
+    db: Session,
+    ctx: ViewerContext,
+    *,
+    name: str,
+    parent_id: str | None = None,
+    color: str | None = None,
+    visibility: str = "household",
+) -> dict[str, Any]:
+    clean_name = name.strip()[:120]
+    if not clean_name:
+        raise ApiError("VALIDATION_ERROR", "Folder name cannot be empty.", status_code=422)
+    clean_vis = (visibility or "household").strip().lower()
+    if clean_vis not in ("household", "private"):
+        raise ApiError("VALIDATION_ERROR", "visibility must be 'household' or 'private'.", status_code=422)
+    resolved_parent_id: str | None = None
+    if parent_id and parent_id.strip() and parent_id.strip().lower() != "root":
+        parent = get_visible_folder_or_404(db, ctx, parent_id.strip())
+        resolved_parent_id = parent.id
+
+    now_iso = utc_now_iso()
+    folder = VaultFolder(
+        household_id=ctx.household_id,
+        parent_id=resolved_parent_id,
+        name=clean_name,
+        color=color.strip()[:24] if color and color.strip() else None,
+        owner_user_id=ctx.user_id,
+        visibility=clean_vis,
+        created_at=now_iso,
+        updated_at=now_iso,
+    )
+    db.add(folder)
+    db.flush()
+    db.add(
+        AuditLog(
+            household_id=ctx.household_id,
+            actor_user_id=ctx.user_id,
+            action="folder.create",
+            target_type="vault_folder",
+            target_id=folder.id,
+            metadata_json=json.dumps({"name": folder.name, "parent_id": folder.parent_id}),
+        )
+    )
+    db.commit()
+    db.refresh(folder)
+    return _folder_dto(folder, doc_count=0, subfolder_count=0)
+
+
+def update_vault_folder(
+    db: Session,
+    ctx: ViewerContext,
+    folder_id: str,
+    *,
+    name: str | None = None,
+    parent_id: str | None = None,
+    update_parent_id: bool = False,
+    color: str | None = None,
+    update_color: bool = False,
+    visibility: str | None = None,
+) -> dict[str, Any]:
+    folder = get_visible_folder_or_404(db, ctx, folder_id)
+    if name is not None:
+        clean_name = name.strip()[:120]
+        if not clean_name:
+            raise ApiError("VALIDATION_ERROR", "Folder name cannot be empty.", status_code=422)
+        folder.name = clean_name
+    if update_color:
+        folder.color = color.strip()[:24] if color and color.strip() else None
+    if visibility is not None:
+        clean_vis = visibility.strip().lower()
+        if clean_vis not in ("household", "private"):
+            raise ApiError("VALIDATION_ERROR", "visibility must be 'household' or 'private'.", status_code=422)
+        folder.visibility = clean_vis
+    if update_parent_id:
+        if parent_id is None or not str(parent_id).strip() or str(parent_id).strip().lower() == "root":
+            folder.parent_id = None
+        else:
+            target_pid = str(parent_id).strip()
+            if target_pid == folder.id:
+                raise ApiError("VALIDATION_ERROR", "Folder cannot be moved into itself.", status_code=422)
+            target_parent = get_visible_folder_or_404(db, ctx, target_pid)
+            # Cycle detection: walk ancestors of target_parent
+            cur: VaultFolder | None = target_parent
+            seen_ids: set[str] = {folder.id}
+            while cur is not None:
+                if cur.id in seen_ids:
+                    raise ApiError("VALIDATION_ERROR", "Cannot move a folder inside one of its descendants.", status_code=422)
+                seen_ids.add(cur.id)
+                cur = db.get(VaultFolder, cur.parent_id) if cur.parent_id else None
+            folder.parent_id = target_parent.id
+
+    folder.updated_at = utc_now_iso()
+    db.add(
+        AuditLog(
+            household_id=ctx.household_id,
+            actor_user_id=ctx.user_id,
+            action="folder.update",
+            target_type="vault_folder",
+            target_id=folder.id,
+            metadata_json=json.dumps({"name": folder.name, "parent_id": folder.parent_id}),
+        )
+    )
+    db.commit()
+    db.refresh(folder)
+    doc_cnt = int(
+        db.scalar(
+            select(func.count(VaultDocument.id)).where(
+                and_(VaultDocument.household_id == ctx.household_id, VaultDocument.folder_id == folder.id)
+            )
+        )
+        or 0
+    )
+    sub_cnt = int(
+        db.scalar(
+            select(func.count(VaultFolder.id)).where(
+                and_(VaultFolder.household_id == ctx.household_id, VaultFolder.parent_id == folder.id)
+            )
+        )
+        or 0
+    )
+    return _folder_dto(folder, doc_count=doc_cnt, subfolder_count=sub_cnt)
+
+
+def delete_vault_folder(db: Session, ctx: ViewerContext, folder_id: str) -> dict[str, Any]:
+    """Delete a folder while safely re-parenting child docs and subfolders to folder.parent_id."""
+    folder = get_visible_folder_or_404(db, ctx, folder_id)
+    if folder.owner_user_id != ctx.user_id and folder.visibility == "private":
+        raise ApiError("FORBIDDEN", "Only the folder owner can delete a private folder.", status_code=403)
+    new_parent_id = folder.parent_id
+    reparented_docs = 0
+    for child_doc in db.scalars(
+        select(VaultDocument).where(
+            and_(VaultDocument.household_id == ctx.household_id, VaultDocument.folder_id == folder.id)
+        )
+    ):
+        child_doc.folder_id = new_parent_id
+        reparented_docs += 1
+    reparented_folders = 0
+    for child_folder in db.scalars(
+        select(VaultFolder).where(
+            and_(VaultFolder.household_id == ctx.household_id, VaultFolder.parent_id == folder.id)
+        )
+    ):
+        child_folder.parent_id = new_parent_id
+        reparented_folders += 1
+
+    db.delete(folder)
+    db.add(
+        AuditLog(
+            household_id=ctx.household_id,
+            actor_user_id=ctx.user_id,
+            action="folder.delete",
+            target_type="vault_folder",
+            target_id=folder_id,
+            metadata_json=json.dumps(
+                {"reparented_docs": reparented_docs, "reparented_folders": reparented_folders, "new_parent_id": new_parent_id}
+            ),
+        )
+    )
+    db.commit()
+    return {
+        "deleted": True,
+        "id": folder_id,
+        "reparented_docs": reparented_docs,
+        "reparented_folders": reparented_folders,
+    }
 
 
 def _index_tax_packet_subdocs(*args: Any, **kwargs: Any) -> Any:

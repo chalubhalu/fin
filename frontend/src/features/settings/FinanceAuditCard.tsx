@@ -53,7 +53,7 @@ export function FinanceAuditCard({ scope }: { scope: string }) {
           <div>
             <h2 className="text-[15px] font-semibold">First-Principles Finance System Audit</h2>
             <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Verifies {auditResult?.checks.length ?? 20} accounting identities &amp; cross-surface
+              Verifies {auditResult?.checks.length ?? 26} accounting identities &amp; cross-surface
               invariants across Net Worth, Portfolio, Cashflow, and Goals
             </p>
           </div>

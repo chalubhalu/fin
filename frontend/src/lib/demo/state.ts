@@ -38,6 +38,7 @@ import {
   INITIAL_TAX_PROFILES,
   INITIAL_TRANSACTIONS,
   INITIAL_VAULT_BACKUPS,
+  INITIAL_VAULT_FOLDERS,
   JORDAN_ID,
   isoDateOffset,
 } from './fixtures';
@@ -59,6 +60,7 @@ export const demoState = {
   pendingActions: INITIAL_PENDING_ACTIONS.map((a) => ({ ...a })),
   recommendations: INITIAL_RECOMMENDATIONS.map((r) => ({ ...r })),
   documents: INITIAL_DOCUMENTS.map((d) => ({ ...d })),
+  vaultFolders: INITIAL_VAULT_FOLDERS.map((f) => ({ ...f })),
   categories: INITIAL_CATEGORIES.map((c) => ({ ...c })),
   rules: INITIAL_RULES.map((r) => ({ ...r })),
   transactions: INITIAL_TRANSACTIONS.map((t) => ({ ...t })),

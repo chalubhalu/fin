@@ -1151,9 +1151,14 @@ def _simulate_forecast_uncached(
         "milestone_effects": milestone_effects,
         "points": points,
     }
-    from app.services.finance_invariants import log_invariant_violations, validate_forecast_invariants
+    from app.services.finance_invariants import (
+        log_invariant_violations,
+        validate_forecast_invariants,
+        validate_future_projection_coherence,
+    )
 
     log_invariant_violations("forecast", validate_forecast_invariants(result, milestones, members))
+    log_invariant_violations("forecast", validate_future_projection_coherence(result))
     post_stamp = _projection_state_stamp(db, ctx.household_id, include_holdings=True)
     _cache_put(_FORECAST_CACHE, (*key_prefix, *post_stamp), result)
     return result
@@ -1286,7 +1291,7 @@ def _compute_monte_carlo_forecast_uncached(
     # Calibrate volatility from household portfolio equity share if available
     from app.services.analytics.portfolio import compute_portfolio
 
-    p_summary, _ = compute_portfolio(db, ctx, scope)
+    p_summary, p_holdings = compute_portfolio(db, ctx, scope)
     allocs = p_summary.get("allocation_by_asset_type") or []
     total_mv = max(1, int(p_summary.get("total_value_minor") or p_summary.get("total_market_value_minor") or 0))
     equity_mv = sum(
@@ -1388,6 +1393,19 @@ def _compute_monte_carlo_forecast_uncached(
         f"without depleting to $0 during post-retirement drawdown."
     )
 
+    p90_spread_minor = max(0, bands[-1]["p90_minor"] - bands[-1]["p50_minor"])
+    p90_strategies = _build_mc_p90_strategies(
+        db,
+        ctx,
+        scope,
+        sim=sim,
+        p_summary=p_summary,
+        p_holdings=p_holdings,
+        eff_reinvest=eff_reinvest,
+        horizon=horizon,
+        p90_spread_minor=p90_spread_minor,
+    )
+
     result = {
         "scope": scope,
         "years": horizon,
@@ -1406,6 +1424,8 @@ def _compute_monte_carlo_forecast_uncached(
         "final_p10_minor": bands[-1]["p10_minor"],
         "final_p50_minor": bands[-1]["p50_minor"],
         "final_p90_minor": bands[-1]["p90_minor"],
+        "p90_spread_minor": p90_spread_minor,
+        "p90_strategies": p90_strategies,
         "bands": bands,
     }
     from app.services.finance_invariants import log_invariant_violations, validate_monte_carlo_invariants
@@ -1414,6 +1434,153 @@ def _compute_monte_carlo_forecast_uncached(
     post_mc_stamp = _projection_state_stamp(db, ctx.household_id, include_holdings=True)
     _cache_put(_MONTE_CARLO_CACHE, (*mc_prefix, *post_mc_stamp), result)
     return result
+
+
+def _build_mc_p90_strategies(
+    db: Session,
+    ctx: ViewerContext,
+    scope: ScopeType,
+    *,
+    sim: dict[str, Any],
+    p_summary: dict[str, Any],
+    p_holdings: list[dict[str, Any]],
+    eff_reinvest: bool,
+    horizon: int,
+    p90_spread_minor: int,
+) -> list[dict[str, str]]:
+    """Build 3-4 household-grounded strategies to optimize long-horizon compounding toward P90."""
+    strategies: list[dict[str, str]] = []
+    hist_10y = sim.get("historical_10y_model") or {}
+    div_yield_bps = max(0, int(hist_10y.get("weighted_dividend_yield_bps") or 0))
+    reinvested_div_minor = max(0, int(sim.get("projected_reinvested_dividends_minor") or 0))
+    assump = sim.get("assumptions_summary") or {}
+    eff_monthly_sav = max(0, int(assump.get("effective_monthly_savings_minor") or 0))
+
+    # 1. DRIP Compounding
+    if not eff_reinvest:
+        yield_pct = f"{div_yield_bps / 100:.2f}%" if div_yield_bps > 0 else "1.5%+"
+        strategies.append(
+            {
+                "id": "enable-drip",
+                "title": "Enable Dividend Reinvestment (DRIP)",
+                "category": "compounding",
+                "impact_label": f"+{yield_pct}/yr compounding",
+                "rationale": f"DRIP is currently OFF, creating a {yield_pct}/yr compounding drag over {horizon} years. Turning DRIP on captures automatic dividend reinvestment toward P90.",
+                "advisor_prompt": f"How much additional {horizon}-year net worth upside do I capture by enabling DRIP across my taxable and retirement accounts?",
+            }
+        )
+    else:
+        div_lbl = _fmt_mc_usd(reinvested_div_minor) if reinvested_div_minor > 0 else f"+{div_yield_bps / 100:.2f}%/yr"
+        strategies.append(
+            {
+                "id": "sustain-drip",
+                "title": "Sustain Automatic Dividend Reinvestment",
+                "category": "compounding",
+                "impact_label": f"{div_lbl} DRIP tailwind",
+                "rationale": f"Reinvesting dividends adds {div_lbl} in compounded growth over {horizon} years; keep DRIP enabled in tax-advantaged accounts and route taxable dividends to underweight assets.",
+                "advisor_prompt": "How can I optimize dividend reinvestment and asset location across my taxable vs. tax-advantaged accounts?",
+            }
+        )
+
+    # 2. Cash drag / equity tilt
+    allocs = p_summary.get("allocation_by_asset_type") or []
+    total_mv = max(0, int(p_summary.get("total_value_minor") or p_summary.get("total_market_value_minor") or 0))
+    cash_mv = sum(
+        int(a.get("value_minor") or a.get("market_value_minor") or 0)
+        for a in allocs
+        if (a.get("key") or a.get("asset_type")) in ("cash", "money_market")
+    )
+    eq_mv = sum(
+        int(a.get("value_minor") or a.get("market_value_minor") or 0)
+        for a in allocs
+        if (a.get("key") or a.get("asset_type")) in ("us_etfs", "us_stocks", "us_equity", "intl_equity", "crypto")
+    )
+    cash_pct = (cash_mv * 100.0 / total_mv) if total_mv > 0 else 0.0
+    eq_pct = (eq_mv * 100.0 / total_mv) if total_mv > 0 else 70.0
+    if total_mv > 0 and (cash_pct > 10.0 or eq_pct < 80.0):
+        strategies.append(
+            {
+                "id": "reduce-cash-drag",
+                "title": "Deploy Excess Cash & Tilt Toward Broad Equities",
+                "category": "allocation",
+                "impact_label": f"{cash_pct:.0f}% cash / {eq_pct:.0f}% equity",
+                "rationale": f"Your portfolio holds {cash_pct:.1f}% cash and {eq_pct:.1f}% equities. Deploying excess cash above a 6-month reserve into low-cost index ETFs shifts the distribution rightward.",
+                "advisor_prompt": "Analyze my current cash vs. equity allocation and suggest a disciplined plan to reduce cash drag.",
+            }
+        )
+
+    # 3. Tax-advantaged capacity or Asset Location & TLH
+    remaining_tax_adv = 0
+    try:
+        from app.services.tax_service import compute_tax_estimate
+
+        tx = compute_tax_estimate(db, ctx, tax_year=date.today().year, scope=scope)
+        util = tx.get("tax_advantaged_utilization") or {}
+        for pu in util.get("per_partner") or []:
+            remaining_tax_adv += max(0, int(pu.get("ee_401k_remaining_minor") or 0))
+            remaining_tax_adv += max(0, int(pu.get("remaining_415c_minor") or 0))
+        hh_hsa = util.get("household_hsa") or {}
+        remaining_tax_adv += max(0, int(hh_hsa.get("hsa_remaining_minor") or 0))
+    except Exception:
+        remaining_tax_adv = 0
+
+    if remaining_tax_adv > 0:
+        strategies.append(
+            {
+                "id": "max-tax-advantaged",
+                "title": "Fill Remaining Tax-Advantaged Capacity",
+                "category": "tax_efficiency",
+                "impact_label": f"{_fmt_mc_usd(remaining_tax_adv)} room left",
+                "rationale": f"You still have {_fmt_mc_usd(remaining_tax_adv)} in unused 401(k)/415(c)/HSA capacity this year. Sheltering growth from annual tax drag directly lifts P90 outcomes.",
+                "advisor_prompt": "Show me my remaining 401(k), Mega Backdoor 415(c), and HSA contribution room and how to max it out this year.",
+            }
+        )
+    else:
+        strategies.append(
+            {
+                "id": "asset-location-tlh",
+                "title": "Optimize Asset Location & Tax-Loss Harvesting",
+                "category": "tax_efficiency",
+                "impact_label": "+30-60 bps after-tax",
+                "rationale": "With core tax-advantaged buckets utilized, placing high-yield/bond holdings in tax-deferred accounts and harvesting taxable losses compounds after-tax returns.",
+                "advisor_prompt": "Review my taxable vs. retirement accounts for asset location improvements and tax-loss harvesting opportunities.",
+            }
+        )
+
+    # 4. Single-position concentration (> 15%)
+    if total_mv > 0 and p_holdings:
+        top_h = max(p_holdings, key=lambda h: int(h.get("market_value_minor") or 0))
+        top_mv = int(top_h.get("market_value_minor") or 0)
+        top_pct = top_mv * 100.0 / total_mv
+        if top_pct > 15.0:
+            sym = str(top_h.get("symbol") or "Top Position")
+            strategies.append(
+                {
+                    "id": "diversify-concentration",
+                    "title": f"Diversify {sym} Concentration ({top_pct:.1f}%)",
+                    "category": "risk",
+                    "impact_label": f"{top_pct:.0f}% single position",
+                    "rationale": f"{sym} represents {top_pct:.1f}% of your portfolio. Single-stock concentration widens P10 downside without improving risk-adjusted P90 compounding.",
+                    "advisor_prompt": f"Build a tax-aware diversification plan to trim my {sym} concentration ({top_pct:.1f}% of portfolio).",
+                }
+            )
+
+    # 5. Savings-rate accelerator (+10% monthly savings)
+    if len(strategies) < 4:
+        delta_mo = max(25_000, int(round(eff_monthly_sav * 0.10))) if eff_monthly_sav > 0 else 50_000
+        delta_horizon = delta_mo * 12 * horizon
+        strategies.append(
+            {
+                "id": "savings-rate-accelerator",
+                "title": "Boost Monthly Savings Rate by 10%",
+                "category": "savings_rate",
+                "impact_label": f"+{_fmt_mc_usd(delta_mo)}/mo",
+                "rationale": f"Adding {_fmt_mc_usd(delta_mo)}/mo injects {_fmt_mc_usd(delta_horizon)} of principal over {horizon} years before compounding, steadily closing the {_fmt_mc_usd(p90_spread_minor)} P50-to-P90 spread.",
+                "advisor_prompt": f"Where in my cashflow can I unlock an extra {_fmt_mc_usd(delta_mo)}/mo to accelerate my {horizon}-year compounding?",
+            }
+        )
+
+    return strategies[:4]
 
 
 simulate_monte_carlo = compute_monte_carlo_forecast

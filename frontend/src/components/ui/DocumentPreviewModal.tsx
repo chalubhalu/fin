@@ -76,6 +76,287 @@ function isNumericCell(value: string): boolean {
   return trimmed.length > 0 && NUMERIC_CELL_RE.test(trimmed);
 }
 
+function toColLetter(idx: number): string {
+  let n = idx + 1;
+  let out = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
+function parseSortableNumber(raw: string): number | null {
+  const cleaned = raw.trim().replace(/[$,%\s]/g, '');
+  if (!cleaned || !/^[+-]?\d+(?:\.\d+)?$/.test(cleaned)) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+function ExcelSheetGrid({
+  headers,
+  bodyRows,
+  totalRows,
+  colCount,
+  filter,
+  onFilterChange,
+  banners,
+  tableTestId,
+}: {
+  headers: string[];
+  bodyRows: string[][];
+  totalRows?: number;
+  colCount: number;
+  filter: string;
+  onFilterChange: (v: string) => void;
+  banners?: string[] | undefined;
+  tableTestId: string;
+}) {
+  const [sortState, setSortState] = useState<{ col: number; dir: 'asc' | 'desc' } | null>(null);
+  const [activeCell, setActiveCell] = useState<{ row: number; col: number; value: string }>(() => ({
+    row: 1,
+    col: 0,
+    value: headers[0] ?? '',
+  }));
+  const [copied, setCopied] = useState(false);
+
+  const normalizedFilter = filter.trim().toLowerCase();
+  const filtered = useMemo(
+    () =>
+      normalizedFilter
+        ? bodyRows.filter((row) => row.some((cell) => cell.toLowerCase().includes(normalizedFilter)))
+        : bodyRows,
+    [bodyRows, normalizedFilter],
+  );
+
+  const sortedRows = useMemo(() => {
+    if (!sortState) return filtered;
+    const { col, dir } = sortState;
+    const mult = dir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      const av = a[col] ?? '';
+      const bv = b[col] ?? '';
+      const an = parseSortableNumber(av);
+      const bn = parseSortableNumber(bv);
+      if (an !== null && bn !== null) return (an - bn) * mult;
+      return av.localeCompare(bv, undefined, { numeric: true, sensitivity: 'base' }) * mult;
+    });
+  }, [filtered, sortState]);
+
+  const handleCopyCsv = async () => {
+    const csvLines = [headers, ...sortedRows].map((r) =>
+      Array.from({ length: colCount }, (_, c) => {
+        const val = r[c] ?? '';
+        return /[",\n\r]/.test(val) ? `"${val.replace(/"/g, '""')}"` : val;
+      }).join(','),
+    );
+    const csvText = csvLines.join('\n');
+    try {
+      await navigator.clipboard?.writeText(csvText);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2.5">
+      {banners && banners.length > 0 && (
+        <div
+          data-testid="excel-modal-banners"
+          className="rounded-lg border px-3 py-1.5 text-xs font-medium bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          {banners.join(' · ')}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span
+          className="inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-medium tabular-nums"
+          style={{
+            backgroundColor: 'var(--bg-surface-subtle)',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          {sortedRows.length} {sortedRows.length === 1 ? 'row' : 'rows'}
+          {totalRows && totalRows > bodyRows.length + 1
+            ? ` (250 of ${totalRows} shown)`
+            : normalizedFilter
+              ? ` (of ${bodyRows.length})`
+              : ''}{' '}
+          · {colCount} {colCount === 1 ? 'column' : 'columns'}
+        </span>
+        <div className="flex items-center gap-2 w-full sm:w-auto">
+          <div className="relative flex-1 sm:w-56">
+            <Search
+              className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              style={{ color: 'var(--text-muted)' }}
+            />
+            <input
+              type="search"
+              value={filter}
+              onChange={(e) => onFilterChange(e.target.value)}
+              placeholder="Filter rows…"
+              aria-label="Filter rows"
+              className="w-full rounded-lg border pl-8 pr-3 py-1.5 text-xs outline-none"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            />
+          </div>
+          <button
+            type="button"
+            data-testid="copy-csv-btn"
+            onClick={() => void handleCopyCsv()}
+            className="rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              backgroundColor: 'var(--bg-surface)',
+              color: copied ? '#1D6F42' : 'var(--text-primary)',
+            }}
+          >
+            {copied ? 'Copied!' : 'Copy CSV'}
+          </button>
+        </div>
+      </div>
+
+      <div
+        data-testid="excel-formula-bar"
+        className="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
+        style={{
+          borderColor: 'var(--border-subtle)',
+          backgroundColor: 'var(--bg-surface-subtle)',
+        }}
+      >
+        <span
+          className="rounded px-1.5 py-0.5 font-mono text-[11px] font-bold"
+          style={{ backgroundColor: '#1D6F42', color: '#ffffff' }}
+        >
+          {toColLetter(activeCell.col)}
+          {activeCell.row}
+        </span>
+        <span className="font-mono text-xs truncate" style={{ color: 'var(--text-primary)' }}>
+          {activeCell.value || '—'}
+        </span>
+      </div>
+
+      <div
+        className="max-h-[56vh] overflow-auto rounded-xl border"
+        style={{
+          borderColor: 'var(--border-subtle)',
+          backgroundColor: 'var(--bg-surface)',
+        }}
+      >
+        <table className="w-full border-collapse text-xs" data-testid={tableTestId}>
+          <thead className="sticky top-0 z-10">
+            <tr className="bg-slate-100 dark:bg-slate-800">
+              <th className="sticky left-0 z-20 w-9 px-2 py-1 text-center font-mono text-[10px] font-semibold text-slate-400 bg-slate-100 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700">
+                #
+              </th>
+              {Array.from({ length: colCount }, (_, colIdx) => (
+                <th
+                  key={colIdx}
+                  className="px-3 py-1 text-center font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400 border-b border-r border-slate-200 dark:border-slate-700"
+                >
+                  {toColLetter(colIdx)}
+                </th>
+              ))}
+            </tr>
+            <tr style={{ backgroundColor: 'rgba(29, 111, 66, 0.08)' }}>
+              <th className="sticky left-0 z-20 px-2 py-2 text-center font-mono text-[11px] text-slate-400 bg-slate-50 dark:bg-slate-800/90 border-b border-r border-slate-200 dark:border-slate-700">
+                1
+              </th>
+              {Array.from({ length: colCount }, (_, colIdx) => {
+                const label = headers[colIdx] || `Column ${colIdx + 1}`;
+                const isSorted = sortState?.col === colIdx;
+                return (
+                  <th
+                    key={colIdx}
+                    className="px-3 py-2 text-left font-semibold whitespace-nowrap border-b border-r border-slate-200 dark:border-slate-700"
+                    style={{ color: '#1D6F42' }}
+                  >
+                    <button
+                      type="button"
+                      data-testid={`excel-sort-col-${colIdx}`}
+                      onClick={() => {
+                        setActiveCell({ row: 1, col: colIdx, value: label });
+                        setSortState((prev) =>
+                          prev?.col === colIdx
+                            ? prev.dir === 'asc'
+                              ? { col: colIdx, dir: 'desc' }
+                              : null
+                            : { col: colIdx, dir: 'asc' },
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 cursor-pointer hover:underline"
+                    >
+                      <span>{label}</span>
+                      {isSorted && <span>{sortState.dir === 'asc' ? '↑' : '↓'}</span>}
+                    </button>
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {sortedRows.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={Math.max(colCount + 1, 1)}
+                  className="px-3 py-6 text-center text-xs"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  No rows match “{filter}”.
+                </td>
+              </tr>
+            ) : (
+              sortedRows.map((row, rowIdx) => (
+                <tr
+                  key={rowIdx}
+                  style={{
+                    backgroundColor: rowIdx % 2 === 1 ? 'var(--bg-surface-subtle)' : 'transparent',
+                  }}
+                >
+                  <td className="sticky left-0 z-10 px-2 py-1.5 text-center font-mono text-[11px] text-slate-400 bg-slate-50 dark:bg-slate-800/80 border-b border-r border-slate-200 dark:border-slate-700">
+                    {rowIdx + 2}
+                  </td>
+                  {Array.from({ length: colCount }, (_, colIdx) => {
+                    const rawCell = row[colIdx] ?? '';
+                    const isEmpty = rawCell.trim() === '';
+                    const numeric = isNumericCell(rawCell);
+                    const isSelected = activeCell.row === rowIdx + 2 && activeCell.col === colIdx;
+                    return (
+                      <td
+                        key={colIdx}
+                        onClick={() =>
+                          setActiveCell({ row: rowIdx + 2, col: colIdx, value: rawCell })
+                        }
+                        className={`px-3 py-1.5 whitespace-nowrap border-b border-r border-slate-200 dark:border-slate-700 cursor-pointer ${
+                          numeric ? 'text-right tabular-nums font-mono' : 'text-left'
+                        } ${isSelected ? 'ring-2 ring-inset ring-emerald-600' : ''}`}
+                        style={{
+                          color: isEmpty ? 'var(--text-muted)' : 'var(--text-primary)',
+                        }}
+                      >
+                        {isEmpty ? '—' : rawCell}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 export function DocumentPreviewModal({
   documentId,
   onClose,
@@ -511,116 +792,16 @@ export function DocumentPreviewModal({
                           </div>
                         )}
 
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span
-                            className="inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-medium tabular-nums"
-                            style={{
-                              backgroundColor: 'var(--bg-surface-subtle)',
-                              color: 'var(--text-secondary)',
-                            }}
-                          >
-                            {filtered.length} {filtered.length === 1 ? 'row' : 'rows'}
-                            {sheet.total_rows > sheet.rows.length
-                              ? ` (250 of ${sheet.total_rows} shown)`
-                              : ''}{' '}
-                            · {colCount} {colCount === 1 ? 'column' : 'columns'}
-                          </span>
-                          <div className="relative w-full sm:w-64">
-                            <Search
-                              className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                              style={{ color: 'var(--text-muted)' }}
-                            />
-                            <input
-                              type="search"
-                              value={csvFilter}
-                              onChange={(e) => setCsvFilter(e.target.value)}
-                              placeholder="Filter rows…"
-                              aria-label="Filter rows"
-                              className="w-full rounded-lg border pl-8 pr-3 py-1.5 text-xs outline-none"
-                              style={{
-                                backgroundColor: 'var(--bg-surface)',
-                                borderColor: 'var(--border-subtle)',
-                                color: 'var(--text-primary)',
-                              }}
-                            />
-                          </div>
-                        </div>
-
-                        <div
-                          className="max-h-[60vh] overflow-auto rounded-xl border"
-                          style={{
-                            borderColor: 'var(--border-subtle)',
-                            backgroundColor: 'var(--bg-surface)',
-                          }}
-                        >
-                          <table
-                            className="w-full border-collapse text-xs"
-                            data-testid="xlsx-preview-table"
-                          >
-                            <thead
-                              className="sticky top-0 z-10"
-                              style={{ backgroundColor: 'var(--bg-surface-subtle)' }}
-                            >
-                              <tr>
-                                {Array.from({ length: colCount }, (_, colIdx) => (
-                                  <th
-                                    key={colIdx}
-                                    className="px-3 py-2 text-left font-semibold whitespace-nowrap border-b"
-                                    style={{
-                                      borderColor: 'var(--border-subtle)',
-                                      color: 'var(--text-primary)',
-                                    }}
-                                  >
-                                    {headers[colIdx] || `Column ${colIdx + 1}`}
-                                  </th>
-                                ))}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {filtered.length === 0 ? (
-                                <tr>
-                                  <td
-                                    colSpan={Math.max(1, colCount)}
-                                    className="px-3 py-6 text-center text-xs"
-                                    style={{ color: 'var(--text-muted)' }}
-                                  >
-                                    No rows match “{csvFilter}”.
-                                  </td>
-                                </tr>
-                              ) : (
-                                filtered.map((row, rowIdx) => (
-                                  <tr
-                                    key={rowIdx}
-                                    style={{
-                                      backgroundColor:
-                                        rowIdx % 2 === 1 ? 'var(--bg-surface-subtle)' : 'transparent',
-                                    }}
-                                  >
-                                    {Array.from({ length: colCount }, (_, colIdx) => {
-                                      const rawCell = row[colIdx] ?? '';
-                                      const isEmpty = rawCell.trim() === '';
-                                      const numeric = isNumericCell(rawCell);
-                                      return (
-                                        <td
-                                          key={colIdx}
-                                          className={`px-3 py-1.5 whitespace-nowrap border-b ${
-                                            numeric ? 'text-right tabular-nums font-mono' : 'text-left'
-                                          }`}
-                                          style={{
-                                            borderColor: 'var(--border-subtle)',
-                                            color: isEmpty ? 'var(--text-muted)' : 'var(--text-primary)',
-                                          }}
-                                        >
-                                          {isEmpty ? '—' : rawCell}
-                                        </td>
-                                      );
-                                    })}
-                                  </tr>
-                                ))
-                              )}
-                            </tbody>
-                          </table>
-                        </div>
+                        <ExcelSheetGrid
+                          headers={headers}
+                          bodyRows={bodyRows}
+                          totalRows={sheet.total_rows}
+                          colCount={colCount}
+                          filter={csvFilter}
+                          onFilterChange={setCsvFilter}
+                          banners={sheet.banners}
+                          tableTestId="xlsx-preview-table"
+                        />
                       </div>
                     );
                   })()
@@ -792,116 +973,14 @@ export function DocumentPreviewModal({
                       No tabular rows found in CSV.
                     </div>
                   ) : (
-                    <div className="space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span
-                          className="inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-medium tabular-nums"
-                          style={{
-                            backgroundColor: 'var(--bg-surface-subtle)',
-                            color: 'var(--text-secondary)',
-                          }}
-                        >
-                          {filteredCsvRows.length} {filteredCsvRows.length === 1 ? 'row' : 'rows'}
-                          {normalizedFilter ? ` (of ${csvBodyRows.length})` : ''} · {csvColCount}{' '}
-                          {csvColCount === 1 ? 'column' : 'columns'}
-                        </span>
-                        <div className="relative w-full sm:w-64">
-                          <Search
-                            className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                            style={{ color: 'var(--text-muted)' }}
-                          />
-                          <input
-                            type="search"
-                            value={csvFilter}
-                            onChange={(e) => setCsvFilter(e.target.value)}
-                            placeholder="Filter rows…"
-                            aria-label="Filter rows"
-                            className="w-full rounded-lg border pl-8 pr-3 py-1.5 text-xs outline-none"
-                            style={{
-                              backgroundColor: 'var(--bg-surface)',
-                              borderColor: 'var(--border-subtle)',
-                              color: 'var(--text-primary)',
-                            }}
-                          />
-                        </div>
-                      </div>
-
-                      <div
-                        className="max-h-[60vh] overflow-auto rounded-xl border"
-                        style={{
-                          borderColor: 'var(--border-subtle)',
-                          backgroundColor: 'var(--bg-surface)',
-                        }}
-                      >
-                        <table
-                          className="w-full border-collapse text-xs"
-                          data-testid="csv-preview-table"
-                        >
-                          <thead
-                            className="sticky top-0 z-10"
-                            style={{ backgroundColor: 'var(--bg-surface-subtle)' }}
-                          >
-                            <tr>
-                              {Array.from({ length: csvColCount }, (_, colIdx) => (
-                                <th
-                                  key={colIdx}
-                                  className="px-3 py-2 text-left font-semibold whitespace-nowrap border-b"
-                                  style={{
-                                    borderColor: 'var(--border-subtle)',
-                                    color: 'var(--text-primary)',
-                                  }}
-                                >
-                                  {csvHeaders[colIdx] || `Column ${colIdx + 1}`}
-                                </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {filteredCsvRows.length === 0 ? (
-                              <tr>
-                                <td
-                                  colSpan={csvColCount}
-                                  className="px-3 py-6 text-center text-xs"
-                                  style={{ color: 'var(--text-muted)' }}
-                                >
-                                  No rows match “{csvFilter}”.
-                                </td>
-                              </tr>
-                            ) : (
-                              filteredCsvRows.map((row, rowIdx) => (
-                                <tr
-                                  key={rowIdx}
-                                  style={{
-                                    backgroundColor:
-                                      rowIdx % 2 === 1 ? 'var(--bg-surface-subtle)' : 'transparent',
-                                  }}
-                                >
-                                  {Array.from({ length: csvColCount }, (_, colIdx) => {
-                                    const rawCell = row[colIdx] ?? '';
-                                    const isEmpty = rawCell.trim() === '';
-                                    const numeric = isNumericCell(rawCell);
-                                    return (
-                                      <td
-                                        key={colIdx}
-                                        className={`px-3 py-1.5 whitespace-nowrap border-b ${
-                                          numeric ? 'text-right tabular-nums font-mono' : 'text-left'
-                                        }`}
-                                        style={{
-                                          borderColor: 'var(--border-subtle)',
-                                          color: isEmpty ? 'var(--text-muted)' : 'var(--text-primary)',
-                                        }}
-                                      >
-                                        {isEmpty ? '—' : rawCell}
-                                      </td>
-                                    );
-                                  })}
-                                </tr>
-                              ))
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
+                    <ExcelSheetGrid
+                      headers={csvHeaders}
+                      bodyRows={csvBodyRows}
+                      colCount={csvColCount}
+                      filter={csvFilter}
+                      onFilterChange={setCsvFilter}
+                      tableTestId="csv-preview-table"
+                    />
                   )
                 ) : isHtml ? (
                   <iframe

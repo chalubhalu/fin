@@ -127,7 +127,11 @@ describe('v2.31.0 ForecastPage Monte Carlo Simulation Card', () => {
 
       const mcCard = await screen.findByTestId('monte-carlo-card');
       expect(mcCard).toHaveTextContent('Monte Carlo Probabilistic Simulation (P10 / P50 / P90)');
-      expect(screen.getByTestId('mc-success-prob')).toHaveTextContent('91.40% Success Probability');
+      expect(screen.queryByTestId('mc-success-prob')).toBeNull();
+      expect(mcCard).not.toHaveTextContent('Success Probability');
+      expect(screen.getByTestId('mc-p90-spread')).toHaveTextContent('Upside (P50 → P90): +$3,500,000');
+      expect(screen.getByTestId('mc-p90-strategies')).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: /Explore with Advisor/i }).length).toBeGreaterThanOrEqual(2);
       expect(screen.getByTestId('mc-final-p10')).toHaveTextContent('$3,200,000');
       expect(screen.getByTestId('mc-final-p50')).toHaveTextContent('$5,400,000');
       expect(screen.getByTestId('mc-final-p90')).toHaveTextContent('$8,900,000');

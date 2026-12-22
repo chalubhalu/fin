@@ -165,16 +165,52 @@ def suggest_category(description: str, amount_minor: int) -> str:
     return canonical_category_name("Income" if amount_minor > 0 else "Other")
 
 
+_INSTITUTION_REGEX_RULES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bmy529\b", re.IGNORECASE), "my529"),
+    (re.compile(r"\butah\s+educational\b", re.IGNORECASE), "my529"),
+    (re.compile(r"\buesp\b", re.IGNORECASE), "my529"),
+    (re.compile(r"\bhealthequity\b", re.IGNORECASE), "healthequity"),
+    (re.compile(r"\bchase\b", re.IGNORECASE), "chase"),
+    (re.compile(r"\bjpmorgan\b", re.IGNORECASE), "chase"),
+    (re.compile(r"\bsapphire\b", re.IGNORECASE), "chase"),
+    (re.compile(r"\bfreedom\b", re.IGNORECASE), "chase"),
+    (re.compile(r"\bunited\s+explorer\b", re.IGNORECASE), "chase"),
+    (re.compile(r"\bmarriott\s+bonvoy\b", re.IGNORECASE), "chase"),
+    (re.compile(r"\bink\s+business\b", re.IGNORECASE), "chase"),
+    (re.compile(r"\bamerican\s+express\b", re.IGNORECASE), "amex"),
+    (re.compile(r"\bamex\b", re.IGNORECASE), "amex"),
+    (re.compile(r"\bbank\s+of\s+america\b", re.IGNORECASE), "bofa"),
+    (re.compile(r"\bbofa\b", re.IGNORECASE), "bofa"),
+    (re.compile(r"\bwells\s+fargo\b", re.IGNORECASE), "wells_fargo"),
+    (re.compile(r"\bcitibank\b", re.IGNORECASE), "citi"),
+    (re.compile(r"\bciti\b", re.IGNORECASE), "citi"),
+    (re.compile(r"\bcapital\s+one\b", re.IGNORECASE), "capital_one"),
+    (re.compile(r"\bdiscover\b", re.IGNORECASE), "discover"),
+    (re.compile(r"\bapple\s+card\b", re.IGNORECASE), "apple_card"),
+    (re.compile(r"\bbilt\b", re.IGNORECASE), "bilt"),
+    (re.compile(r"\bsofi\b", re.IGNORECASE), "sofi"),
+    (re.compile(r"\bally\s+(?:bank|invest|financial|auto)\b", re.IGNORECASE), "ally"),
+    (re.compile(r"\bfidelity\b", re.IGNORECASE), "fidelity"),
+    (re.compile(r"\bcharles\s+schwab\b", re.IGNORECASE), "schwab"),
+    (re.compile(r"\bschwab\b", re.IGNORECASE), "schwab"),
+    (re.compile(r"\bvanguard\b", re.IGNORECASE), "vanguard"),
+    (re.compile(r"\brobinhood\b", re.IGNORECASE), "robinhood"),
+    (re.compile(r"\bstanford\s+federal\s+credit\s+union\b", re.IGNORECASE), "stanford_fcu"),
+    (re.compile(r"\bstanford\s+fcu\b", re.IGNORECASE), "stanford_fcu"),
+    (re.compile(r"\bsan\s+francisco\s+fire\b", re.IGNORECASE), "sf_fire"),
+]
+
+
 def detect_institution(text: str) -> str | None:
     low = text.lower()
     for kw, inst_id in _CUSTODIAN_PRIORITY_KEYWORDS:
-        if kw in low:
+        if re.search(rf"\b{re.escape(kw)}\b", low):
             return inst_id
     best: tuple[int, int, int, str] | None = None
-    for idx, (kw, inst_id) in enumerate(_INSTITUTION_KEYWORDS):
-        pos = low.find(kw)
-        if pos != -1:
-            cand = (pos, -len(kw), idx, inst_id)
+    for idx, (pat, inst_id) in enumerate(_INSTITUTION_REGEX_RULES):
+        m = pat.search(text)
+        if m is not None:
+            cand = (m.start(), -(m.end() - m.start()), idx, inst_id)
             if best is None or cand < best:
                 best = cand
     return best[3] if best is not None else None

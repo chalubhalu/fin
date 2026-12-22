@@ -274,4 +274,60 @@ describe('v3.3.1 DocumentPreviewModal non-PDF document preview', () => {
       qc.clear();
     }
   });
+
+  it('renders Excel-native modal with banners, formula bar on cell click, column sorting, and Copy CSV', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/preview')) {
+        return new Response(
+          JSON.stringify(
+            makePreviewDoc({
+              id: 'doc-xlsx-native',
+              title: 'Holdings Workbook',
+              filename: 'holdings.xlsx',
+              file_ext: '.xlsx',
+              mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              sheets: [
+                {
+                  name: 'Holdings',
+                  banners: ['Schwab Joint · 2026'],
+                  rows: [
+                    ['Symbol', 'Value'],
+                    ['VXUS', '$70,400'],
+                    ['VTI', '$251,600'],
+                  ],
+                  total_rows: 3,
+                  col_count: 2,
+                },
+              ],
+            }),
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('', { status: 200 });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <DocumentPreviewModal documentId="doc-xlsx-native" onClose={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByTestId('excel-modal-banners')).toHaveTextContent('Schwab Joint · 2026');
+      expect(screen.getByTestId('excel-formula-bar')).toHaveTextContent('A1');
+
+      fireEvent.click(screen.getByText('$70,400'));
+      expect(screen.getByTestId('excel-formula-bar')).toHaveTextContent('B2');
+      expect(screen.getByTestId('excel-formula-bar')).toHaveTextContent('$70,400');
+
+      fireEvent.click(screen.getByTestId('excel-sort-col-1'));
+      expect(screen.getByTestId('excel-sort-col-1')).toHaveTextContent('↑');
+      expect(screen.getByTestId('copy-csv-btn')).toBeInTheDocument();
+    } finally {
+      qc.clear();
+    }
+  });
 });

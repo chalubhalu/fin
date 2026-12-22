@@ -874,6 +874,9 @@ def _compute_net_worth_history_uncached(
         "points": points,
         "projected_points": projected_points,
     }
+    from app.services.finance_invariants import log_invariant_violations, validate_historical_series_invariants
+
+    log_invariant_violations("history", validate_historical_series_invariants(result))
     if cache_key is not None:
         with _HISTORY_CACHE_LOCK:
             _HISTORY_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))

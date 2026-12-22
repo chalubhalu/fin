@@ -82,7 +82,7 @@ export function SettingsPage({
             <div style={{ color: 'var(--text-muted)' }}>Transport &amp; Version</div>
             <div className="font-medium mt-0.5">
               {dep?.tls_active ? 'HTTPS / TLS Active' : 'Localhost HTTP'} · v
-              {dep?.version ?? '3.19.0'}
+              {dep?.version ?? '3.21.0'}
             </div>
           </div>
         </div>

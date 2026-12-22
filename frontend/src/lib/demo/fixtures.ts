@@ -1017,6 +1017,36 @@ function makeDemoSvgThumb(badge: string, heading: string, line1: string, line2: 
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
+export const INITIAL_VAULT_FOLDERS: {
+  id: string;
+  name: string;
+  parent_id: string | null;
+  color: string;
+  visibility: 'household' | 'private';
+}[] = [
+  {
+    id: 'demo-folder-tax',
+    name: 'Tax Returns',
+    parent_id: null,
+    color: '#2563eb',
+    visibility: 'household' as const,
+  },
+  {
+    id: 'demo-folder-portfolio',
+    name: 'Portfolio & Brokerage',
+    parent_id: null,
+    color: '#1D6F42',
+    visibility: 'household' as const,
+  },
+  {
+    id: 'demo-folder-paystubs',
+    name: 'Paystubs',
+    parent_id: null,
+    color: '#d97706',
+    visibility: 'household' as const,
+  },
+];
+
 export const INITIAL_DOCUMENTS: VaultDocumentDTO[] = [
   {
     id: 'demo-doc-tax-2025',
@@ -1026,6 +1056,7 @@ export const INITIAL_DOCUMENTS: VaultDocumentDTO[] = [
     series_key: 'tax-2025-packet',
     title: '2025 Chen Household Tax Return Packet',
     category: 'tax_returns',
+    folder_id: 'demo-folder-tax',
     document_date: '2026-04-08',
     version_number: 1,
     filename: '2025-chen-household-tax-packet.pdf',
@@ -1072,6 +1103,7 @@ export const INITIAL_DOCUMENTS: VaultDocumentDTO[] = [
     series_key: 'paystub-northstar',
     title: 'Northstar Systems YTD Paystub — Alex Chen',
     category: 'paystubs_w2',
+    folder_id: 'demo-folder-paystubs',
     document_date: isoDateOffset(-5),
     version_number: 1,
     filename: 'northstar-paystub-ytd-alex.pdf',
@@ -1103,6 +1135,7 @@ export const INITIAL_DOCUMENTS: VaultDocumentDTO[] = [
     series_key: 'stmt-schwab-joint',
     title: 'Charles Schwab Joint Brokerage Monthly Statement',
     category: 'portfolio_statements',
+    folder_id: 'demo-folder-portfolio',
     document_date: isoDateOffset(-12),
     version_number: 1,
     filename: 'schwab-joint-brokerage-statement.pdf',
@@ -1132,6 +1165,7 @@ export const INITIAL_DOCUMENTS: VaultDocumentDTO[] = [
     series_key: 'holdings-schwab-xlsx',
     title: '2026 Schwab Portfolio Holdings Export',
     category: 'portfolio_statements',
+    folder_id: 'demo-folder-portfolio',
     document_date: isoDateOffset(-3),
     version_number: 1,
     filename: '2026-schwab-holdings-export.xlsx',
@@ -1143,6 +1177,7 @@ export const INITIAL_DOCUMENTS: VaultDocumentDTO[] = [
       linked_account_id: 'demo-acc-taxable',
       holdings_count: 8,
     },
+    preview_banner: 'Charles Schwab Joint Brokerage · Tax-Year 2026 Holdings Export',
     preview_snippet: 'Symbol | Shares | Market Value | Gain % — VTI 820 ($251,600), VXUS 1100 ($70,400), SGOV 420 ($42,000)',
     preview_rows: [
       ['Symbol', 'Shares', 'Value', 'Gain %'],
@@ -1439,7 +1474,7 @@ export const INITIAL_VAULT_BACKUPS: VaultBackupEntry[] = [
     created_at: new Date(Date.now() - 86_400_000).toISOString(),
     size_bytes: 1_245_184,
     db_sha256: '7f4c9a1e2b8d5f0a3c6e9b1d4f7a2c5e8b0d3f6a9c2e5b8d1f4a7c0e3b6d9f2a',
-    app_version: '3.20.0',
+    app_version: '3.21.0',
     encrypted_verified: true,
   },
 ];

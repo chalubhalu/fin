@@ -166,6 +166,9 @@ def list_filed_tax_returns(
         has_nonzero = any(int(actuals.get(k) or 0) != 0 for k in _FILED_RETURN_NONZERO_KEYS)
         if not has_nonzero:
             continue
+        from app.services.finance_invariants import validate_filed_tax_return_invariants
+
+        val_warnings = validate_filed_tax_return_invariants(actuals, tax_year=yr)
         entry = {
             "document_id": tdoc.id,
             "document_title": tdoc.title,
@@ -175,6 +178,7 @@ def list_filed_tax_returns(
             "actuals": actuals,
             "sub_documents": sub_docs,
             "insights": pkt.get("insights", []),
+            "validation_warnings": val_warnings,
         }
         prev = by_year.get(yr)
         if prev is None or (has_nonzero and not prev[0]):

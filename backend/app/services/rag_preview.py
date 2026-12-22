@@ -349,17 +349,18 @@ def get_document_preview(db: Session, ctx: ViewerContext, doc_id: str) -> dict[s
     sheets: list[dict[str, Any]] = []
     if (doc.file_ext or "").lower() == ".xlsx" and doc.raw_content is not None:
         try:
-            from app.services.xlsx_parser import parse_xlsx_sheets
+            from app.services.xlsx_parser import extract_xlsx_structured_sheets
 
-            parsed_sheets = parse_xlsx_sheets(bytes(doc.raw_content))
+            structured_sheets = extract_xlsx_structured_sheets(bytes(doc.raw_content))
             sheets = [
                 {
-                    "name": sname,
-                    "rows": srows[:250],
-                    "total_rows": len(srows),
-                    "col_count": max((len(r) for r in srows[:250]), default=0),
+                    "name": str(s["name"]),
+                    "banners": list(s.get("banners") or []),
+                    "rows": list(s.get("rows") or [])[:250],
+                    "total_rows": int(s.get("total_rows") or 0),
+                    "col_count": int(s.get("col_count") or 0),
                 }
-                for sname, srows in parsed_sheets
+                for s in structured_sheets
             ]
         except Exception:
             sheets = []
@@ -566,6 +567,9 @@ def reanalyze_documents(
         )
     )
     db.commit()
+    from app.services.finance_invariants import log_invariant_violations, validate_vault_document_invariants
+
+    log_invariant_violations("vault", validate_vault_document_invariants(db, ctx, scope=scope))
     return {
         "scanned": len(docs),
         "updated": updated,

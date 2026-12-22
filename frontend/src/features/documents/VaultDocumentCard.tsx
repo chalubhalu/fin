@@ -19,6 +19,7 @@ import {
   type DocumentCategory,
   type TaxFiledReturn,
   type VaultDocumentDTO,
+  type VaultFolderDTO,
 } from '../../types/api';
 import { Button } from '../../components/ui/Button';
 import { Select } from '../../components/ui/Select';
@@ -98,6 +99,9 @@ interface VaultDocumentCardProps {
   createAndLinkDocId: string | undefined;
   onLinkAccount: (docId: string, accountId: string) => void;
   linkAccountPending: boolean;
+  folders?: VaultFolderDTO[];
+  folderLabel?: string | null;
+  onMoveToFolder?: (docId: string, folderId: string | null) => void;
 }
 
 export function VaultDocumentCard({
@@ -121,6 +125,9 @@ export function VaultDocumentCard({
   createAndLinkDocId,
   onLinkAccount,
   linkAccountPending,
+  folders = [],
+  folderLabel = null,
+  onMoveToFolder,
 }: VaultDocumentCardProps) {
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
@@ -153,6 +160,10 @@ export function VaultDocumentCard({
   const holdingsCount = latest.structured_summary?.['holdings_count'];
   const taxYearSummary = latest.structured_summary?.['tax_year'];
 
+  const activeClarifications = (latest.pending_clarifications ?? []).filter(
+    (c) => !(linkedAccount !== null && /could not match/i.test(c)),
+  );
+
   const submitNote = () => {
     const trimmed = noteDraft.trim();
     if (!trimmed || addNotePending) return;
@@ -163,6 +174,11 @@ export function VaultDocumentCard({
   return (
     <article
       data-testid={`doc-series-${seriesKey}`}
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData('text/fin-doc-id', latest.id);
+        e.dataTransfer.effectAllowed = 'move';
+      }}
       className="rounded-[14px] border flex flex-col overflow-hidden"
       style={{
         backgroundColor: 'var(--bg-surface)',
@@ -201,39 +217,68 @@ export function VaultDocumentCard({
             className="w-full h-full object-cover object-top bg-white"
           />
         ) : isSpreadsheet && hasPreviewRows ? (
-          <div className="h-full w-full p-3 flex flex-col justify-between gap-2 bg-white dark:bg-slate-900/40">
-            <div className="flex items-center justify-between gap-2">
-              <span
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
-                style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-primary)' }}
-              >
-                <FileSpreadsheet className="h-3 w-3" style={{ color: 'var(--brand-primary)' }} />
+          <div className="h-full w-full flex flex-col bg-white dark:bg-slate-900/60">
+            <div
+              className="px-2.5 py-1.5 flex items-center justify-between gap-2 border-b"
+              style={{ backgroundColor: '#1D6F42', borderColor: '#155432' }}
+            >
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-white tracking-wide">
+                <FileSpreadsheet className="h-3 w-3 text-white" />
                 {ext.toUpperCase()}
               </span>
-              <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+              <span className="text-[10px] tabular-nums text-emerald-100">
                 {formatByteSize(latest.byte_size)}
               </span>
             </div>
-            <div className="flex-1 overflow-hidden rounded-lg border" style={{ borderColor: 'var(--border-subtle)' }}>
+            {latest.preview_banner && (
+              <div
+                data-testid="card-excel-banner"
+                className="px-2.5 py-1 text-[10px] font-medium truncate border-b bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                {latest.preview_banner}
+              </div>
+            )}
+            <div className="flex-1 overflow-x-auto overflow-y-hidden">
               <table className="w-full text-[10px] border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 dark:bg-slate-800/80">
+                    <th className="w-5 px-1 py-0.5 text-center font-semibold text-slate-400 border-b border-r border-slate-200 dark:border-slate-700">
+                      #
+                    </th>
+                    {Array.from(
+                      { length: Math.min(4, Math.max(...latest.preview_rows!.slice(0, 4).map((r) => r.length), 1)) },
+                      (_, cIdx) => (
+                        <th
+                          key={cIdx}
+                          className="px-1.5 py-0.5 text-center font-semibold text-slate-500 dark:text-slate-400 border-b border-r border-slate-200 dark:border-slate-700"
+                        >
+                          {String.fromCharCode(65 + cIdx)}
+                        </th>
+                      ),
+                    )}
+                  </tr>
+                </thead>
                 <tbody>
                   {latest.preview_rows!.slice(0, 4).map((row, rIdx) => (
                     <tr
                       key={rIdx}
                       style={{
-                        backgroundColor: rIdx === 0 ? 'var(--bg-surface-subtle)' : 'transparent',
+                        backgroundColor: rIdx === 0 ? 'rgba(29, 111, 66, 0.08)' : 'transparent',
                         fontWeight: rIdx === 0 ? 600 : 400,
                       }}
                     >
+                      <td className="px-1 py-0.5 text-center tabular-nums text-slate-400 bg-slate-50 dark:bg-slate-800/50 border-b border-r border-slate-200 dark:border-slate-700">
+                        {rIdx + 1}
+                      </td>
                       {row.slice(0, 4).map((cell, cIdx) => (
                         <td
                           key={cIdx}
-                          className={`px-1.5 py-1 truncate max-w-[72px] border-b ${
+                          className={`px-1.5 py-0.5 truncate max-w-[78px] border-b border-r border-slate-200 dark:border-slate-700 ${
                             cIdx > 0 && /^[\d$+\-.,%]+$/.test(cell.trim()) ? 'text-right tabular-nums' : 'text-left'
                           }`}
                           style={{
-                            borderColor: 'var(--border-subtle)',
-                            color: rIdx === 0 ? 'var(--text-secondary)' : 'var(--text-primary)',
+                            color: rIdx === 0 ? '#1D6F42' : 'var(--text-primary)',
                           }}
                         >
                           {cell || '—'}
@@ -462,12 +507,12 @@ export function VaultDocumentCard({
           </div>
         )}
 
-        {(latest.pending_clarifications?.length ?? 0) > 0 && (
+        {activeClarifications.length > 0 && (
           <div
             className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
             style={{ backgroundColor: 'var(--status-stale-bg)', color: 'var(--status-stale)' }}
           >
-            Clarification needed: {latest.pending_clarifications.join(' ')}
+            Clarification needed: {activeClarifications.join(' ')}
           </div>
         )}
 
@@ -527,11 +572,10 @@ export function VaultDocumentCard({
             );
           }
 
-          const showLinkControls =
-            editingLink ||
-            (latest.pending_clarifications?.length ?? 0) > 0 ||
+          const isStatementCategory =
             latest.category === 'bank_credit_statements' ||
             latest.category === 'portfolio_statements';
+          const showLinkControls = editingLink || isStatementCategory;
 
           if (!showLinkControls) return null;
 
@@ -627,6 +671,45 @@ export function VaultDocumentCard({
             </div>
           );
         })()}
+
+        {(folderLabel || onMoveToFolder) && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t text-[11px]"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            {folderLabel ? (
+              <span
+                className="rounded-full px-2 py-0.5 font-medium truncate max-w-[140px]"
+                style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
+              >
+                {folderLabel}
+              </span>
+            ) : (
+              <span />
+            )}
+            {onMoveToFolder && (
+              <select
+                aria-label={`Move ${latest.title} to folder`}
+                data-testid={`doc-move-select-${latest.id}`}
+                value={latest.folder_id ?? ''}
+                onChange={(e) => onMoveToFolder(latest.id, e.target.value || null)}
+                className="rounded-md border px-2 py-0.5 text-[11px] max-w-[150px]"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-surface)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <option value="">Move: My Vault (Root)</option>
+                {folders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    Move: {f.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
 
         {/* Collapsible Tax Packet Sub-Documents & Insights Drawer */}
         {taxPacket && (

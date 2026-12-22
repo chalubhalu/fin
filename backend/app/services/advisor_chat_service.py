@@ -594,7 +594,7 @@ def build_financial_context_snapshot(
                     sh_110_st = int(round(c_tax * 1.10))
                     yr_line = (
                         f"TY {yr} ({fr.get('document_title')}, {fs_label}): "
-                        f"Fed Wages {_fmt_usd(f_wages)}, Fed AGI {_fmt_usd(f_agi)}, "
+                        f"Fed W-2 Box 1 Wages (Form 1040 Line 1z, post-pretax) {_fmt_usd(f_wages)}, Fed AGI {_fmt_usd(f_agi)}, "
                         f"Fed Taxable {_fmt_usd(f_taxable)}, Fed Total Tax {_fmt_usd(f_tax)} ({f_eff}% eff), "
                         f"Fed Withheld {_fmt_usd(f_wh)}, Fed Refund {_fmt_usd(f_ref)} / Owed {_fmt_usd(f_owed)}; "
                         f"State AGI {_fmt_usd(c_agi)}, State Taxable {_fmt_usd(c_taxable)}, "
@@ -602,6 +602,10 @@ def build_financial_context_snapshot(
                         f"State Refund {_fmt_usd(c_ref)} / Owed {_fmt_usd(c_owed)}; "
                         f"110% Safe Harbor Target for {yr + 1}: Fed {_fmt_usd(sh_110_fed)}, State {_fmt_usd(sh_110_st)}"
                     )
+                    val_warns = fr.get("validation_warnings") or []
+                    if val_warns:
+                        warn_txt = "; ".join(f"{w.get('code')}: {w.get('message')}" for w in val_warns[:3])
+                        yr_line += f" [VALIDATION WARNING: {warn_txt}]"
                     if yr < tax_year and (cur_agi > 0 or cur_tot_tax > 0):
                         prior_tot_tax = f_tax + c_tax
                         agi_delta = cur_agi - f_agi
@@ -898,14 +902,46 @@ def build_financial_context_snapshot(
     except Exception as exc:
         logger.warning("Advisor context slice '%s' failed: %s", "documents", exc, exc_info=True)
 
+    # 9. Runtime RSI Invariant Guardrails (included in ALL presets)
+    try:
+        from app.services.finance_invariants import collect_runtime_rsi_warnings
+
+        rsi_warnings = collect_runtime_rsi_warnings(
+            db,
+            ctx,
+            scope,
+            tax_est=metrics.get("tax"),
+            filed_hist=metrics.get("filed_tax_history"),
+            forecast=metrics.get("forecast"),
+        )
+        metrics["rsi_warnings"] = rsi_warnings
+        if rsi_warnings:
+            warn_lines = [
+                f"[{w.get('pillar')}/{w.get('code')}] {w.get('message')}"
+                for w in rsi_warnings[:10]
+            ]
+            rsi_detail = (
+                "CRITICAL RSI GUARDRAIL — Flag these active invariant warnings to the user BEFORE citing affected numbers: "
+                + " | ".join(warn_lines)
+            )
+            rsi_snippet = f"{len(rsi_warnings)} active RSI warning(s): " + "; ".join(
+                f"[{w.get('pillar')}/{w.get('code')}]" for w in rsi_warnings[:4]
+            )
+        else:
+            rsi_snippet = "All runtime RSI checks passed (0 active invariant violations)."
+            rsi_detail = "All runtime RSI checks passed across Past, Vault, Present, and Future."
+        _make_ledger_slice("rsi_guardrails", "RSI Guardrails", "runtime verification", rsi_snippet, rsi_detail, "/settings")
+    except Exception as exc:
+        logger.warning("Advisor context slice '%s' failed: %s", "rsi_guardrails", exc, exc_info=True)
+
     # Order sources so the focused pillar is ALWAYS Source [1]
     order_by_preset: dict[str, list[str]] = {
-        "tax": ["tax", "filed_tax_history", "tax_advantaged", "cashflow_model", "net_worth", "portfolio", "cashflow", "forecast", "vault_catalog", "vault_intelligence", "advisor"],
-        "portfolio": ["portfolio", "net_worth", "tax", "filed_tax_history", "tax_advantaged", "cashflow_model", "cashflow", "forecast", "vault_catalog", "vault_intelligence", "advisor"],
-        "cashflow": ["cashflow", "cashflow_model", "net_worth", "tax", "filed_tax_history", "tax_advantaged", "portfolio", "forecast", "vault_catalog", "vault_intelligence", "advisor"],
-        "retirement": ["forecast", "portfolio", "net_worth", "cashflow_model", "cashflow", "tax", "filed_tax_history", "tax_advantaged", "vault_catalog", "vault_intelligence", "advisor"],
-        "documents": ["vault_catalog", "vault_intelligence", "tax", "filed_tax_history", "net_worth", "tax_advantaged", "portfolio", "cashflow", "cashflow_model", "forecast", "advisor"],
-        "all": ["net_worth", "portfolio", "cashflow", "cashflow_model", "tax", "filed_tax_history", "tax_advantaged", "forecast", "vault_catalog", "vault_intelligence", "advisor"],
+        "tax": ["tax", "filed_tax_history", "tax_advantaged", "rsi_guardrails", "cashflow_model", "net_worth", "portfolio", "cashflow", "forecast", "vault_catalog", "vault_intelligence", "advisor"],
+        "portfolio": ["portfolio", "net_worth", "rsi_guardrails", "tax", "filed_tax_history", "tax_advantaged", "cashflow_model", "cashflow", "forecast", "vault_catalog", "vault_intelligence", "advisor"],
+        "cashflow": ["cashflow", "cashflow_model", "rsi_guardrails", "net_worth", "tax", "filed_tax_history", "tax_advantaged", "portfolio", "forecast", "vault_catalog", "vault_intelligence", "advisor"],
+        "retirement": ["forecast", "portfolio", "rsi_guardrails", "net_worth", "cashflow_model", "cashflow", "tax", "filed_tax_history", "tax_advantaged", "vault_catalog", "vault_intelligence", "advisor"],
+        "documents": ["vault_catalog", "vault_intelligence", "rsi_guardrails", "tax", "filed_tax_history", "net_worth", "tax_advantaged", "portfolio", "cashflow", "cashflow_model", "forecast", "advisor"],
+        "all": ["net_worth", "portfolio", "cashflow", "cashflow_model", "tax", "filed_tax_history", "tax_advantaged", "forecast", "vault_catalog", "vault_intelligence", "advisor", "rsi_guardrails"],
     }
     ordered_keys = order_by_preset.get(preset, order_by_preset["all"])
 

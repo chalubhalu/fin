@@ -66,11 +66,13 @@ describe('v3.19.0 Audit Fixes', () => {
       '/api/v1/projections/monte-carlo?scope=household&years=20',
     )) as {
       basis: string;
-      target_label: string;
+      p90_spread_minor: number;
+      p90_strategies: { id: string }[];
       reinvest_dividends: boolean;
     };
     expect(mc.basis).toBe('real');
-    expect(mc.target_label).toBe('Financial Independence Target');
+    expect(mc.p90_spread_minor).toBeGreaterThan(0);
+    expect(mc.p90_strategies.length).toBe(4);
     expect(mc.reinvest_dividends).toBe(true);
 
     const audit = (await handleDemoApiRequest(
@@ -78,12 +80,12 @@ describe('v3.19.0 Audit Fixes', () => {
     )) as {
       checks: unknown[];
     };
-    expect(audit.checks.length).toBe(20);
+    expect(audit.checks.length).toBe(26);
 
     const dep = (await handleDemoApiRequest('/api/v1/system/deployment-status')) as {
       version: string;
     };
-    expect(dep.version).toBe('3.20.0');
+    expect(dep.version).toBe('3.21.0');
 
     const perf = (await handleDemoApiRequest(
       '/api/v1/portfolio/performance?scope=household',

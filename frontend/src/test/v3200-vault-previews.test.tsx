@@ -72,30 +72,83 @@ describe('v3.20.0 Vault Previews', () => {
     expect(screen.getByText('Form 1040 AGI $421,500 synthetic excerpt.')).toBeInTheDocument();
   });
 
-  it('VaultDocumentCard renders compact mini-table for XLSX preview_rows', () => {
+  it('VaultDocumentCard renders Excel-native column letters, banner, and suppresses stale clarification when linked', () => {
     const doc = makeDoc({
       id: 'doc-xlsx-1',
       title: 'Holdings Workbook',
+      category: 'portfolio_statements',
       filename: 'holdings.xlsx',
       file_ext: '.xlsx',
+      preview_banner: 'Charles Schwab Joint Brokerage · Tax-Year 2026',
       preview_rows: [
         ['Symbol', 'Shares', 'Value'],
         ['VTI', '100', '$30,000'],
       ],
+      structured_summary: { linked_account_id: 'acc-1' },
+      pending_clarifications: ['Could not match account automatically.'],
     });
-    const { container } = renderCard(doc);
+    const { container } = render(
+      <VaultDocumentCard
+        seriesKey={doc.series_key}
+        latest={doc}
+        versions={[doc]}
+        currentUserId="u-1"
+        isHighlighted={false}
+        householdAccounts={[
+          {
+            id: 'acc-1',
+            name: 'Schwab Joint',
+            account_class: 'investment',
+            account_subtype: 'taxable',
+            currency: 'USD',
+            current_balance_minor: 3_000_000,
+            is_liability: false,
+            is_hidden: false,
+            owner_user_id: 'u-1',
+            ownership_type: 'joint',
+            source_type: 'manual',
+            stale_warning: false,
+          } as never,
+        ]}
+        onPreview={vi.fn()}
+        onRename={vi.fn()}
+        renamePending={false}
+        onDelete={vi.fn()}
+        onReanalyze={vi.fn()}
+        reanalyzePending={false}
+        onAddNote={vi.fn()}
+        addNotePending={false}
+        onDeleteNote={vi.fn()}
+        onCreateAndLink={vi.fn()}
+        createAndLinkPending={false}
+        createAndLinkDocId={undefined}
+        onLinkAccount={vi.fn()}
+        linkAccountPending={false}
+      />,
+    );
 
     expect(container.querySelector('iframe')).toBeNull();
+    expect(screen.getByTestId('card-excel-banner')).toHaveTextContent(
+      'Charles Schwab Joint Brokerage · Tax-Year 2026',
+    );
+    expect(screen.getByText('A')).toBeInTheDocument();
+    expect(screen.getByText('B')).toBeInTheDocument();
     expect(screen.getByText('Symbol')).toBeInTheDocument();
     expect(screen.getByText('VTI')).toBeInTheDocument();
-    expect(screen.getByText('$30,000')).toBeInTheDocument();
+    expect(screen.getAllByText('$30,000').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/Clarification needed/i)).toBeNull();
   });
 
-  it('Demo Mode exposes v3.20.0 version and synthetic XLSX holdings preview', async () => {
+  it('Demo Mode exposes v3.21.0 version, folders CRUD, and synthetic XLSX holdings preview', async () => {
     const dep = (await handleDemoApiRequest('/api/v1/system/deployment-status')) as {
       version: string;
     };
-    expect(dep.version).toBe('3.20.0');
+    expect(dep.version).toBe('3.21.0');
+
+    const foldersRes = (await handleDemoApiRequest(
+      '/api/v1/documents/folders?scope=household',
+    )) as { folders: { id: string; name: string }[] };
+    expect(foldersRes.folders.length).toBeGreaterThanOrEqual(3);
 
     const docs = (await handleDemoApiRequest('/api/v1/documents?scope=household')) as {
       documents: VaultDocumentDTO[];
@@ -107,8 +160,9 @@ describe('v3.20.0 Vault Previews', () => {
     const preview = (await handleDemoApiRequest(
       '/api/v1/documents/demo-doc-holdings-xlsx/preview',
     )) as {
-      sheets?: { name: string; rows: string[][] }[];
+      sheets?: { name: string; rows: string[][]; banners?: string[] }[];
     };
     expect(preview.sheets?.[0]?.name).toBe('Holdings');
+    expect(preview.sheets?.[0]?.banners?.length).toBe(1);
   });
 });

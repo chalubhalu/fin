@@ -20,6 +20,8 @@ import {
   type ForecastPoint,
   type ForecastResponse,
   type MonteCarloBand,
+  type MonteCarloP90Strategy,
+  type MonteCarloResponse,
 } from '../../types/api';
 import { useUiStore } from '../../stores/ui-store';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
@@ -72,6 +74,71 @@ export function formatOrdinal(n: number): string {
     default:
       return `${n}th`;
   }
+}
+
+const P90_CATEGORY_LABELS: Record<string, string> = {
+  compounding: 'Compounding',
+  tax_efficiency: 'Tax Efficiency',
+  allocation: 'Allocation',
+  savings_rate: 'Savings Rate',
+  risk: 'Risk Guardrail',
+};
+
+function buildFallbackP90Strategies(mc: MonteCarloResponse): MonteCarloP90Strategy[] {
+  const dripOff = mc.reinvest_dividends === false;
+  return [
+    dripOff
+      ? {
+          id: 'p90-enable-drip',
+          title: 'Enable Dividend Reinvestment (DRIP)',
+          category: 'compounding',
+          impact_label: '+1.50%/yr compounding',
+          rationale:
+            'Reinvesting dividends rather than taking cash payouts keeps full equity exposure compounding across market cycles.',
+          advisor_prompt:
+            'How much does enabling DRIP across my taxable and retirement accounts add to my 25-year P50 and P90 net worth?',
+        }
+      : {
+          id: 'p90-mega-backdoor',
+          title: 'Maximize Tax-Advantaged Mega Backdoor Roth',
+          category: 'tax_efficiency',
+          impact_label: '+Tax-free growth',
+          rationale:
+            'Sheltering surplus savings inside after-tax 401(k) → Roth conversions eliminates annual dividend tax drag on long-horizon compounding.',
+          advisor_prompt:
+            'Evaluate whether my household can capture additional after-tax 401(k) Mega Backdoor Roth space to push toward P90 outcomes.',
+        },
+    {
+      id: 'p90-equity-tilt',
+      title: 'Maintain Disciplined Equity Growth Tilt & Rebalance',
+      category: 'allocation',
+      impact_label: 'Capture upside tail',
+      rationale:
+        'Staying invested in low-cost broad equities while rebalancing into drawdowns captures right-tail P90 compounding without market timing.',
+      advisor_prompt:
+        'Review my current asset allocation and cash drag — what rebalancing adjustments improve my expected long-term return without excessive downside?',
+    },
+    {
+      id: 'p90-savings-rate',
+      title: 'Direct Bonus & RSU Vests to Automated Investments',
+      category: 'savings_rate',
+      impact_label: '+Savings velocity',
+      rationale:
+        'Routing supplemental income and tax refunds straight into diversified index ETFs accelerates early-decade principal accumulation.',
+      advisor_prompt:
+        'Model how investing an extra $1,000/month from RSU vests or bonuses shifts my P50 and P90 trajectory.',
+    },
+    {
+      id: 'p90-sequence-risk',
+      title: 'Hold 3–6 Months Cash Buffer to Prevent Forced Selling',
+      category: 'risk',
+      impact_label: 'Protect downside',
+      rationale:
+        'A dedicated HYSA/T-bill liquidity buffer lets equities recover during recessions instead of locking in P10 losses.',
+      advisor_prompt:
+        'Check if my current checking and HYSA liquidity buffer is right-sized to protect my portfolio from sequence-of-returns risk.',
+    },
+  ];
 }
 
 export function ForecastPage({
@@ -1003,47 +1070,35 @@ export function ForecastPage({
                   Monte Carlo Probabilistic Simulation (P10 / P50 / P90)
                 </h3>
                 <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                  {monteCarloQuery.data.simulations} stochastic market paths over {monteCarloQuery.data.years} years
-                  {monteCarloQuery.data.target_label && monteCarloQuery.data.target_net_worth_minor > 0 && (
-                    <>
-                      {' · Goal: '}
-                      <strong>{monteCarloQuery.data.target_label}</strong> (
-                      <SensitiveValue
-                        kind="money"
-                        amountMinor={monteCarloQuery.data.target_net_worth_minor}
-                        showCents={false}
-                      />
-                      )
-                    </>
-                  )}
+                  {monteCarloQuery.data.simulations} stochastic market paths over {monteCarloQuery.data.years} years{' '}
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    ({monteCarloQuery.data.basis === 'nominal' ? 'nominal' : "today's dollars"})
+                  </span>
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-1.5">
               <span
-                data-testid="mc-success-prob"
+                data-testid="mc-p90-spread"
                 className="rounded-full px-3 py-0.5 text-xs font-semibold tabular-nums"
                 style={{
-                  backgroundColor:
-                    monteCarloQuery.data.probability_of_success_bps >= 7500
-                      ? 'var(--status-fresh-bg)'
-                      : 'var(--status-stale-bg)',
-                  color:
-                    monteCarloQuery.data.probability_of_success_bps >= 7500
-                      ? 'var(--status-fresh)'
-                      : 'var(--status-stale)',
+                  backgroundColor: 'var(--fin-gain-bg)',
+                  color: 'var(--fin-gain)',
                 }}
               >
-                {formatBpsPercent(monteCarloQuery.data.probability_of_success_bps)} Success Probability
-              </span>
-              {monteCarloQuery.data.success_criterion && (
-                <InfoTooltip
-                  label="Monte Carlo success criterion"
-                  content={monteCarloQuery.data.success_criterion}
-                  align="right"
-                  testId="mc-success-criterion-info"
+                Upside (P50 → P90): +
+                <SensitiveValue
+                  kind="money"
+                  amountMinor={
+                    monteCarloQuery.data.p90_spread_minor ??
+                    Math.max(
+                      0,
+                      monteCarloQuery.data.final_p90_minor - monteCarloQuery.data.final_p50_minor,
+                    )
+                  }
+                  showCents={false}
                 />
-              )}
+              </span>
             </div>
           </div>
 
@@ -1166,6 +1221,83 @@ export function ForecastPage({
                 />
               </AreaChart>
             </ResponsiveContainer>
+          </div>
+
+          <div
+            data-testid="mc-p90-strategies"
+            className="pt-3 border-t space-y-3"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                Strategies to Optimize Toward P90
+              </h4>
+              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                Actionable levers to shift outcomes toward the upper distribution
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {(monteCarloQuery.data.p90_strategies?.length
+                ? monteCarloQuery.data.p90_strategies
+                : buildFallbackP90Strategies(monteCarloQuery.data)
+              ).map((strategy) => (
+                <div
+                  key={strategy.id}
+                  data-testid={`p90-strategy-${strategy.id}`}
+                  className="rounded-xl border p-3.5 flex flex-col justify-between gap-2.5"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: 'var(--bg-surface-subtle)',
+                  }}
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--brand-subtle)',
+                          color: 'var(--brand-primary)',
+                        }}
+                      >
+                        {P90_CATEGORY_LABELS[strategy.category] ?? strategy.category}
+                      </span>
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--fin-gain-bg)',
+                          color: 'var(--fin-gain)',
+                        }}
+                      >
+                        {strategy.impact_label}
+                      </span>
+                    </div>
+                    <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {strategy.title}
+                    </div>
+                    <p className="text-[11px] leading-relaxed line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
+                      {strategy.rationale}
+                    </p>
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        useUiStore.getState().setPendingAdvisorPrompt(strategy.advisor_prompt);
+                        if (onNavigate) {
+                          onNavigate('advisor');
+                        } else {
+                          setPlanTab('advisor');
+                        }
+                      }}
+                      className="text-[11px] font-semibold cursor-pointer hover:underline"
+                      style={{ color: 'var(--brand-primary)' }}
+                    >
+                      Explore with Advisor →
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </section>
       )}

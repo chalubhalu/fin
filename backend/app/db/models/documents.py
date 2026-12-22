@@ -46,12 +46,27 @@ class InboxItem(Base):
     scanned_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
 
 
+class VaultFolder(Base):
+    __tablename__ = "vault_folders"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    household_id: Mapped[str] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"), nullable=False, index=True)
+    parent_id: Mapped[str | None] = mapped_column(ForeignKey("vault_folders.id", ondelete="SET NULL"), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    color: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    owner_user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    visibility: Mapped[str] = mapped_column(String(24), nullable=False, default="household")
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
+    updated_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
+
+
 class VaultDocument(Base):
     __tablename__ = "vault_documents"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     household_id: Mapped[str] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"), nullable=False, index=True)
     owner_user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    folder_id: Mapped[str | None] = mapped_column(ForeignKey("vault_folders.id", ondelete="SET NULL"), nullable=True, index=True)
     series_key: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
     title: Mapped[str] = mapped_column(String(240), nullable=False)
     category: Mapped[str] = mapped_column(String(48), nullable=False, index=True)

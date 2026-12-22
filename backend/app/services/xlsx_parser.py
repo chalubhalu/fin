@@ -14,9 +14,27 @@ from app.errors import ApiError
 MAX_XLSX_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_XLSX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB zip-bomb cap
 
-_CELL_REF_RE = re.compile(r"^([A-Z]+)\d+$", re.IGNORECASE)
+_CELL_REF_RE = re.compile(r"^([A-Z]+)(\d+)$", re.IGNORECASE)
+_MERGE_REF_RE = re.compile(r"^([A-Z]+)(\d+):([A-Z]+)(\d+)$", re.IGNORECASE)
 _BUILTIN_DATE_FMT_IDS = set(range(14, 23)) | {45, 46, 47}
 _EXCEL_EPOCH = date(1899, 12, 30)
+
+
+def _tidy_numeric_str(raw: str) -> str:
+    """Format Excel numeric text cleanly, eliminating binary float noise like 123.45000000000002."""
+    s = raw.strip()
+    if not s:
+        return s
+    try:
+        if "." in s or "e" in s.lower():
+            num = float(s)
+            if num == int(num) and abs(num) < 1e15:
+                return str(int(num))
+            formatted = f"{num:.8f}".rstrip("0").rstrip(".")
+            return formatted
+    except ValueError:
+        pass
+    return s
 
 
 def _col_letters_to_index(letters: str) -> int:
@@ -202,7 +220,7 @@ def parse_xlsx_sheets(content: bytes) -> list[tuple[str, list[list[str]]]]:
                             except ValueError:
                                 val_str = v_text
                         else:
-                            val_str = v_text
+                            val_str = _tidy_numeric_str(v_text)
 
                     row_cells[col_idx] = val_str
 
@@ -230,6 +248,147 @@ def xlsx_to_csv_bytes(content: bytes) -> bytes:
     best_name, best_rows = max(sheets, key=lambda item: len(item[1]))
     _ = best_name
     return _rows_to_csv_str(best_rows).encode("utf-8")
+
+
+def _extract_merge_ranges(root: ET.Element) -> list[tuple[int, int, int, int]]:
+    """Return list of (start_row, start_col, end_row, end_col) using 1-based row numbers & 0-based col indices."""
+    merges: list[tuple[int, int, int, int]] = []
+    for elem in root.iter():
+        if _local_tag(elem.tag) == "mergeCell":
+            ref = elem.attrib.get("ref", "")
+            m = _MERGE_REF_RE.match(ref.strip())
+            if m:
+                c1 = _col_letters_to_index(m.group(1))
+                r1 = int(m.group(2))
+                c2 = _col_letters_to_index(m.group(3))
+                r2 = int(m.group(4))
+                merges.append((r1, c1, r2, c2))
+    return merges
+
+
+def _is_banner_row(row: list[str], row_num: int, merges: list[tuple[int, int, int, int]]) -> str | None:
+    """Detect merged or repeated full-width title/banner rows; return collapsed banner text or None."""
+    non_empty = [c.strip() for c in row if c.strip()]
+    if not non_empty:
+        return None
+    # Case 1: Single non-empty cell spanning a horizontal merge range (c2 > c1)
+    if len(non_empty) == 1:
+        for r1, c1, r2, c2 in merges:
+            if r1 <= row_num <= r2 and c2 > c1:
+                return non_empty[0]
+        if len(row) >= 3 and len(non_empty[0]) >= 12:
+            return non_empty[0]
+    # Case 2: Repeated identical non-empty cells across >= 2 columns (Excel merged-cell export artifact)
+    if len(non_empty) >= 2 and len(set(non_empty)) == 1:
+        return non_empty[0]
+    return None
+
+
+def extract_xlsx_structured_sheets(content: bytes) -> list[dict[str, object]]:
+    """Parse XLSX into structured sheets with collapsed banners, detected table header row, and tidy rows."""
+    validate_xlsx_bytes(content)
+    out: list[dict[str, object]] = []
+    with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        shared_strings = _parse_shared_strings(zf)
+        date_styles = _parse_date_style_indices(zf)
+        sheet_specs = _ordered_sheet_paths(zf)
+
+        for sheet_name, sheet_path in sheet_specs:
+            root = ET.fromstring(zf.read(sheet_path))
+            merges = _extract_merge_ranges(root)
+            numbered_rows: list[tuple[int, list[str]]] = []
+            auto_row = 0
+            for elem in root.iter():
+                if _local_tag(elem.tag) != "row":
+                    continue
+                r_attr = elem.attrib.get("r")
+                row_num = int(r_attr) if r_attr and r_attr.isdigit() else (auto_row + 1)
+                auto_row = row_num
+                row_cells: dict[int, str] = {}
+                next_col = 0
+                for c in elem:
+                    if _local_tag(c.tag) != "c":
+                        continue
+                    ref = c.attrib.get("r", "")
+                    m = _CELL_REF_RE.match(ref)
+                    col_idx = _col_letters_to_index(m.group(1)) if m else next_col
+                    next_col = col_idx + 1
+
+                    ctype = c.attrib.get("t", "")
+                    s_attr = c.attrib.get("s")
+                    style_idx = int(s_attr) if s_attr and s_attr.isdigit() else -1
+
+                    v_text: str | None = None
+                    inline_parts: list[str] = []
+                    for child in c:
+                        lt = _local_tag(child.tag)
+                        if lt == "v" and child.text is not None:
+                            v_text = child.text
+                        elif lt == "is":
+                            for t_el in child.iter():
+                                if _local_tag(t_el.tag) == "t" and t_el.text is not None:
+                                    inline_parts.append(t_el.text)
+
+                    val_str = ""
+                    if ctype == "s" and v_text is not None:
+                        s_idx = int(v_text) if v_text.isdigit() else -1
+                        val_str = shared_strings[s_idx] if 0 <= s_idx < len(shared_strings) else ""
+                    elif ctype == "inlineStr":
+                        val_str = "".join(inline_parts)
+                    elif ctype == "b" and v_text is not None:
+                        val_str = "TRUE" if v_text == "1" else "FALSE"
+                    elif ctype == "str" and v_text is not None:
+                        val_str = v_text
+                    elif v_text is not None:
+                        if style_idx in date_styles:
+                            try:
+                                num = float(v_text)
+                                if 0 < num < 2958466:
+                                    val_str = (_EXCEL_EPOCH + timedelta(days=int(num))).isoformat()
+                                else:
+                                    val_str = _tidy_numeric_str(v_text)
+                            except ValueError:
+                                val_str = _tidy_numeric_str(v_text)
+                        else:
+                            val_str = _tidy_numeric_str(v_text)
+
+                    row_cells[col_idx] = val_str
+
+                if row_cells:
+                    max_col = max(row_cells.keys())
+                    row_list = [row_cells.get(i, "") for i in range(max_col + 1)]
+                    if any(cell.strip() for cell in row_list):
+                        numbered_rows.append((row_num, row_list))
+
+            banners: list[str] = []
+            header_idx = 0
+            for idx, (rnum, rlist) in enumerate(numbered_rows):
+                btext = _is_banner_row(rlist, rnum, merges)
+                if btext is not None and idx < 6:
+                    if btext not in banners:
+                        banners.append(btext)
+                    header_idx = idx + 1
+                else:
+                    header_idx = idx
+                    break
+
+            table_rows = [rlist for _rnum, rlist in numbered_rows[header_idx:]]
+            if not table_rows and numbered_rows:
+                table_rows = [rlist for _rnum, rlist in numbered_rows]
+                header_idx = 0
+
+            col_count = max((len(r) for r in table_rows[:250]), default=0)
+            out.append(
+                {
+                    "name": sheet_name,
+                    "banners": banners,
+                    "header_row_index": header_idx,
+                    "rows": table_rows,
+                    "total_rows": len(table_rows),
+                    "col_count": col_count,
+                }
+            )
+    return out
 
 
 def extract_xlsx_text(content: bytes) -> str:

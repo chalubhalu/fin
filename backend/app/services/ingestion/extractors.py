@@ -321,7 +321,11 @@ def infer_account_from_document(filename: str, extracted_text: str, category: st
     low = haystack.lower()
     if category == "portfolio_statements":
         acc_class = "investment"
-        acc_type = "retirement" if any(k in low for k in ("401k", "401(k)", "ira", "roth")) else "brokerage"
+        acc_type = (
+            "retirement"
+            if re.search(r"\b401\(?k\)?\b|\bira\b|\broth(?:\s+ira)?\b", low)
+            else "brokerage"
+        )
         fallback_label = "Account"
     elif (
         detect_statement_kind(extracted_text) == "credit_card"

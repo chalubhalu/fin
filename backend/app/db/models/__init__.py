@@ -21,6 +21,7 @@ from app.db.models.documents import (
     InboxConfig,
     InboxItem,
     VaultDocument,
+    VaultFolder,
 )
 from app.db.models.ledger import (
     AccountLiabilityDetail,
@@ -110,6 +111,7 @@ __all__ = [
     "Transaction",
     "User",
     "VaultDocument",
+    "VaultFolder",
     "new_uuid",
     "utc_now_iso",
 ]

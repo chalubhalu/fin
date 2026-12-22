@@ -316,7 +316,7 @@ def compute_portfolio_performance(db: Session, ctx: ViewerContext, scope: ScopeT
     with_ug = [h for h in holdings if h["unrealized_gain_minor"] is not None]
     gainers = sorted([h for h in with_ug if (h["unrealized_gain_minor"] or 0) > 0], key=lambda h: h["unrealized_gain_minor"] or 0, reverse=True)[:5]
     losers = sorted([h for h in with_ug if (h["unrealized_gain_minor"] or 0) < 0], key=lambda h: h["unrealized_gain_minor"] or 0)[:5]
-    return {
+    result = {
         "scope": scope,
         "total_market_value_minor": summary["total_value_minor"],
         "total_cost_basis_minor": summary["total_cost_basis_minor"],
@@ -329,3 +329,7 @@ def compute_portfolio_performance(db: Session, ctx: ViewerContext, scope: ScopeT
         "top_gainers": gainers,
         "top_losers": losers,
     }
+    from app.services.finance_invariants import log_invariant_violations, validate_historical_series_invariants
+
+    log_invariant_violations("portfolio", validate_historical_series_invariants(performance=result))
+    return result

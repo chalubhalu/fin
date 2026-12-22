@@ -18,18 +18,22 @@ from app.services.rag_service import (
     add_document_note,
     ask_documents,
     create_and_link_account,
+    create_vault_folder,
     delete_document,
     delete_document_note,
+    delete_vault_folder,
     get_document_content,
     get_document_preview,
     get_document_sub_documents,
     link_document_account,
     list_documents,
+    list_vault_folders,
     reanalyze_documents,
     register_vault_document,
     register_vault_documents_batch,
     search_documents,
     update_document_metadata,
+    update_vault_folder,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["documents"])
@@ -42,6 +46,21 @@ class DocumentUpdateRequest(BaseModel):
     document_date: str | None = Field(default=None, min_length=8, max_length=32)
     visibility: str | None = Field(default=None, min_length=1, max_length=24)
     series_key: str | None = Field(default=None, min_length=1, max_length=120)
+    folder_id: str | None = None
+
+
+class FolderCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    parent_id: str | None = None
+    color: str | None = Field(default=None, max_length=24)
+    visibility: Literal["household", "private"] = "household"
+
+
+class FolderUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    parent_id: str | None = None
+    color: str | None = Field(default=None, max_length=24)
+    visibility: Literal["household", "private"] | None = None
 
 
 class NoteCreateRequest(BaseModel):
@@ -75,10 +94,65 @@ def get_documents(
     scope: str = Query(default="household"),
     category: str | None = Query(default=None),
     q: str | None = Query(default=None),
+    folder_id: str | None = Query(default=None),
     ctx: ViewerContext = Depends(get_viewer_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return list_documents(db, ctx, scope=validate_scope(scope), category=category, q=q)
+    return list_documents(db, ctx, scope=validate_scope(scope), category=category, q=q, folder_id=folder_id)
+
+
+@router.get("/documents/folders")
+def get_document_folders(
+    scope: str = Query(default="household"),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return list_vault_folders(db, ctx, scope=validate_scope(scope))
+
+
+@router.post("/documents/folders", status_code=201)
+def post_document_folder(
+    payload: FolderCreateRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return create_vault_folder(
+        db,
+        ctx,
+        name=payload.name,
+        parent_id=payload.parent_id,
+        color=payload.color,
+        visibility=payload.visibility,
+    )
+
+
+@router.patch("/documents/folders/{folder_id}")
+def patch_document_folder(
+    folder_id: str,
+    payload: FolderUpdateRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return update_vault_folder(
+        db,
+        ctx,
+        folder_id,
+        name=payload.name,
+        parent_id=payload.parent_id,
+        update_parent_id="parent_id" in payload.model_fields_set,
+        color=payload.color,
+        update_color="color" in payload.model_fields_set,
+        visibility=payload.visibility,
+    )
+
+
+@router.delete("/documents/folders/{folder_id}")
+def delete_document_folder(
+    folder_id: str,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return delete_vault_folder(db, ctx, folder_id)
 
 
 @router.get("/documents/insights")
@@ -104,6 +178,7 @@ async def post_documents_upload(
     note_text: str | None = Form(default=None),
     directive_tag: str = Form(default="general"),
     allow_new_version: bool = Form(default=False),
+    folder_id: str | None = Form(default=None),
     ctx: ViewerContext = Depends(get_viewer_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -124,6 +199,7 @@ async def post_documents_upload(
         directive_tag=directive_tag,
         auto_route=True,
         allow_new_version=allow_new_version,
+        folder_id=folder_id,
     )
     await request.app.state.sse_broker.publish_to_user(
         ctx.user_id,
@@ -143,6 +219,7 @@ async def post_documents_upload_batch(
     note_text: str | None = Form(default=None),
     directive_tag: str = Form(default="general"),
     allow_new_version: bool = Form(default=False),
+    folder_id: str | None = Form(default=None),
     ctx: ViewerContext = Depends(get_viewer_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -166,6 +243,7 @@ async def post_documents_upload_batch(
         note_text=note_text,
         directive_tag=directive_tag,
         allow_new_version=allow_new_version,
+        folder_id=folder_id,
     )
     await request.app.state.sse_broker.publish_to_user(
         ctx.user_id,
@@ -327,6 +405,8 @@ def patch_document_endpoint(
         document_date=payload.document_date,
         visibility=payload.visibility,
         series_key=payload.series_key,
+        folder_id=payload.folder_id,
+        update_folder_id="folder_id" in payload.model_fields_set,
     )
 
 

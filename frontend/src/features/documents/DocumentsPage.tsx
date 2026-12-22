@@ -1,7 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { DatePicker } from '../../components/ui/DatePicker';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { RefreshCw, Search, SlidersHorizontal, Sparkles } from 'lucide-react';
+import {
+  ChevronRight,
+  Folder,
+  FolderPlus,
+  LayoutGrid,
+  List,
+  MoreVertical,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+} from 'lucide-react';
 import { apiRequest, ApiError } from '../../lib/api-client';
 import {
   AccountsListResponseSchema,
@@ -10,11 +21,14 @@ import {
   DocumentsListResponseSchema,
   ReanalyzeDocumentsResponseSchema,
   VaultDocumentDTOSchema,
+  VaultFolderDTOSchema,
+  VaultFoldersListResponseSchema,
   VaultInsightsResponseSchema,
   type BatchDocumentUploadResponse,
   type DocumentCategory,
   type ReanalyzeDocumentsResponse,
   type VaultDocumentDTO,
+  type VaultFolderDTO,
 } from '../../types/api';
 import type { NavRoute } from '../../components/layout/AppShell';
 import { useUiStore } from '../../stores/ui-store';
@@ -44,6 +58,30 @@ export function DocumentsPage({
   const [searchQ, setSearchQ] = useState('');
   const [highlightedDocId, setHighlightedDocId] = useState<string | null>(null);
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => {
+    try {
+      const saved = localStorage.getItem('fin:vault:viewMode');
+      return saved === 'list' ? 'list' : 'grid';
+    } catch {
+      return 'grid';
+    }
+  });
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [newFolderColor, setNewFolderColor] = useState('#2563eb');
+  const [folderMenuId, setFolderMenuId] = useState<string | null>(null);
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [renameFolderDraft, setRenameFolderDraft] = useState('');
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('fin:vault:viewMode', viewMode);
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }, [viewMode]);
 
   useEffect(() => {
     if (!focusDocumentId) return;
@@ -92,6 +130,14 @@ export function DocumentsPage({
       }),
   });
 
+  const foldersQuery = useQuery({
+    queryKey: ['documents', 'folders', scope],
+    queryFn: () =>
+      apiRequest(`/api/v1/documents/folders?scope=${scope}`, {
+        schema: VaultFoldersListResponseSchema,
+      }),
+  });
+
   const invalidateDocs = () => {
     void queryClient.invalidateQueries({ queryKey: ['documents'] });
     void queryClient.invalidateQueries({ queryKey: ['advisor'] });
@@ -125,6 +171,7 @@ export function DocumentsPage({
         fd.append('visibility', uploadVisibility);
         if (uploadTitle.trim()) fd.append('title', uploadTitle.trim());
         if (uploadSeriesKey.trim()) fd.append('series_key', uploadSeriesKey.trim());
+        if (activeFolderId) fd.append('folder_id', activeFolderId);
 
         const created = await apiRequest('/api/v1/documents/upload', {
           method: 'POST',
@@ -141,6 +188,7 @@ export function DocumentsPage({
       fd.append('category', uploadCategory);
       fd.append('visibility', uploadVisibility);
       fd.append('document_date', uploadDate);
+      if (activeFolderId) fd.append('folder_id', activeFolderId);
 
       const batch = await apiRequest('/api/v1/documents/upload-batch', {
         method: 'POST',
@@ -281,8 +329,85 @@ export function DocumentsPage({
       setError(err instanceof ApiError ? err.message : 'Failed to create and link account.'),
   });
 
+  const createFolderMutation = useMutation({
+    mutationFn: ({ name, color }: { name: string; color: string }) =>
+      apiRequest('/api/v1/documents/folders', {
+        method: 'POST',
+        body: { name, parent_id: activeFolderId, color },
+        schema: VaultFolderDTOSchema,
+      }),
+    onSuccess: () => {
+      setNewFolderName('');
+      setNewFolderOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['documents', 'folders'] });
+    },
+    onError: (err) => setError(err instanceof ApiError ? err.message : 'Failed to create folder.'),
+  });
+
+  const renameFolderMutation = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) =>
+      apiRequest(`/api/v1/documents/folders/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: { name },
+      }),
+    onSuccess: () => {
+      setRenamingFolderId(null);
+      setFolderMenuId(null);
+      void queryClient.invalidateQueries({ queryKey: ['documents', 'folders'] });
+    },
+    onError: (err) => setError(err instanceof ApiError ? err.message : 'Failed to rename folder.'),
+  });
+
+  const deleteFolderMutation = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest(`/api/v1/documents/folders/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: (_res, id) => {
+      if (activeFolderId === id) setActiveFolderId(null);
+      setFolderMenuId(null);
+      invalidateDocs();
+    },
+    onError: (err) => setError(err instanceof ApiError ? err.message : 'Failed to delete folder.'),
+  });
+
+  const moveDocMutation = useMutation({
+    mutationFn: ({ docId, folderId }: { docId: string; folderId: string | null }) =>
+      apiRequest(`/api/v1/documents/${encodeURIComponent(docId)}`, {
+        method: 'PATCH',
+        body: { folder_id: folderId },
+      }),
+    onSuccess: () => {
+      invalidateDocs();
+    },
+    onError: (err) => setError(err instanceof ApiError ? err.message : 'Failed to move document.'),
+  });
+
   const householdAccounts = accountsQuery.data?.accounts ?? [];
   const allDocs = docsQuery.data?.documents ?? [];
+  const allFolders: VaultFolderDTO[] = foldersQuery.data?.folders ?? [];
+  const folderMap = useMemo(() => new Map(allFolders.map((f) => [f.id, f])), [allFolders]);
+  const isCrossFolderSearch = Boolean(searchQ.trim()) || categoryFilter !== 'all';
+
+  const breadcrumbTrail = useMemo(() => {
+    const trail: VaultFolderDTO[] = [];
+    let cursor = activeFolderId ? folderMap.get(activeFolderId) ?? null : null;
+    const seen = new Set<string>();
+    while (cursor && !seen.has(cursor.id)) {
+      seen.add(cursor.id);
+      trail.unshift(cursor);
+      cursor = cursor.parent_id ? folderMap.get(cursor.parent_id) ?? null : null;
+    }
+    return trail;
+  }, [activeFolderId, folderMap]);
+
+  const childFolders = useMemo(
+    () =>
+      isCrossFolderSearch
+        ? []
+        : allFolders.filter((f) => (f.parent_id ?? null) === activeFolderId),
+    [allFolders, activeFolderId, isCrossFolderSearch],
+  );
 
   const unroutedDocs = useMemo(
     () =>
@@ -694,45 +819,414 @@ export function DocumentsPage({
         </div>
       </div>
 
-      {/* Visual File Previews Gallery */}
-      {groupedSeries.length > 0 ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {groupedSeries.map(({ seriesKey, latest, versions }) => (
-            <VaultDocumentCard
-              key={seriesKey}
-              seriesKey={seriesKey}
-              latest={latest}
-              versions={versions}
-              currentUserId={currentUserId}
-              isHighlighted={versions.some((v) => v.id === highlightedDocId)}
-              householdAccounts={householdAccounts}
-              onPreview={(id) => setPreviewDocId(id)}
-              onRename={(docId, title) => renameDoc.mutate({ docId, title })}
-              renamePending={renameDoc.isPending}
-              onDelete={(docId) => deleteDoc.mutate(docId)}
-              onReanalyze={(docId) => reanalyzeOne.mutate(docId)}
-              reanalyzePending={reanalyzeOne.isPending}
-              onAddNote={(docId, text) => addNote.mutate({ docId, text })}
-              addNotePending={addNote.isPending}
-              onDeleteNote={(docId, noteId) => deleteNote.mutate({ docId, noteId })}
-              onCreateAndLink={(docId) => createAndLinkMutation.mutate(docId)}
-              createAndLinkPending={createAndLinkMutation.isPending}
-              createAndLinkDocId={createAndLinkMutation.variables}
-              onLinkAccount={(docId, accountId) => linkAccountMutation.mutate({ docId, accountId })}
-              linkAccountPending={linkAccountMutation.isPending}
-            />
-          ))}
-        </div>
-      ) : (
-        !docsQuery.isLoading && (
-          <div
-            className="rounded-[14px] border border-dashed p-8 text-center text-xs"
-            style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
-          >
-            No documents yet. Drop a PDF, CSV, or statement above to add it to your vault.
+      {/* Google Drive-style Folder & View Toolbar */}
+      <div
+        className="rounded-[14px] border p-3.5 space-y-3"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <nav aria-label="Vault folder breadcrumbs" className="flex flex-wrap items-center gap-1 text-xs">
+            <button
+              type="button"
+              data-testid="vault-breadcrumb-root"
+              onClick={() => setActiveFolderId(null)}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOverTarget('root');
+              }}
+              onDragLeave={() => setDragOverTarget(null)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOverTarget(null);
+                const docId = e.dataTransfer.getData('text/fin-doc-id');
+                if (docId) moveDocMutation.mutate({ docId, folderId: null });
+              }}
+              className={`rounded-md px-2 py-1 font-semibold cursor-pointer transition-colors ${
+                dragOverTarget === 'root' ? 'ring-2 ring-blue-500' : ''
+              }`}
+              style={{
+                backgroundColor: activeFolderId === null ? 'var(--brand-subtle)' : 'transparent',
+                color: activeFolderId === null ? 'var(--brand-primary)' : 'var(--text-primary)',
+              }}
+            >
+              My Vault
+            </button>
+            {breadcrumbTrail.map((crumb) => (
+              <span key={crumb.id} className="inline-flex items-center gap-1">
+                <ChevronRight className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
+                <button
+                  type="button"
+                  onClick={() => setActiveFolderId(crumb.id)}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOverTarget(crumb.id);
+                  }}
+                  onDragLeave={() => setDragOverTarget(null)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOverTarget(null);
+                    const docId = e.dataTransfer.getData('text/fin-doc-id');
+                    if (docId) moveDocMutation.mutate({ docId, folderId: crumb.id });
+                  }}
+                  className={`rounded-md px-2 py-1 font-semibold cursor-pointer ${
+                    dragOverTarget === crumb.id ? 'ring-2 ring-blue-500' : ''
+                  }`}
+                  style={{
+                    backgroundColor: activeFolderId === crumb.id ? 'var(--brand-subtle)' : 'transparent',
+                    color: activeFolderId === crumb.id ? 'var(--brand-primary)' : 'var(--text-primary)',
+                  }}
+                >
+                  {crumb.name}
+                </button>
+              </span>
+            ))}
+          </nav>
+
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="new-folder-btn"
+              onClick={() => setNewFolderOpen((v) => !v)}
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              <span>+ New Folder</span>
+            </Button>
+            <div
+              className="inline-flex rounded-lg border p-0.5"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+            >
+              <button
+                type="button"
+                data-testid="vault-view-grid"
+                aria-label="Grid view"
+                onClick={() => setViewMode('grid')}
+                className="rounded-md p-1.5 cursor-pointer"
+                style={{
+                  backgroundColor: viewMode === 'grid' ? 'var(--bg-surface)' : 'transparent',
+                  color: viewMode === 'grid' ? 'var(--brand-primary)' : 'var(--text-muted)',
+                }}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="vault-view-list"
+                aria-label="List view"
+                onClick={() => setViewMode('list')}
+                className="rounded-md p-1.5 cursor-pointer"
+                style={{
+                  backgroundColor: viewMode === 'list' ? 'var(--bg-surface)' : 'transparent',
+                  color: viewMode === 'list' ? 'var(--brand-primary)' : 'var(--text-muted)',
+                }}
+              >
+                <List className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
-        )
-      )}
+        </div>
+
+        {newFolderOpen && (
+          <form
+            data-testid="new-folder-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!newFolderName.trim()) return;
+              createFolderMutation.mutate({ name: newFolderName.trim(), color: newFolderColor });
+            }}
+            className="flex flex-wrap items-center gap-2 pt-2 border-t text-xs"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <input
+              type="text"
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder="Folder name (e.g. 2026 Taxes)"
+              aria-label="New folder name"
+              className="rounded-lg border px-2.5 py-1.5 text-xs flex-1 min-w-[160px]"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+            />
+            <div className="flex items-center gap-1">
+              {['#2563eb', '#1D6F42', '#d97706', '#7c3aed', '#64748b'].map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  aria-label={`Color ${c}`}
+                  onClick={() => setNewFolderColor(c)}
+                  className={`h-5 w-5 rounded-full cursor-pointer ${
+                    newFolderColor === c ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white' : ''
+                  }`}
+                  style={{ backgroundColor: c }}
+                />
+              ))}
+            </div>
+            <Button type="submit" size="sm" loading={createFolderMutation.isPending} data-testid="create-folder-submit">
+              Create
+            </Button>
+          </form>
+        )}
+
+        {childFolders.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1" data-testid="vault-folders-grid">
+            {childFolders.map((folder) => {
+              const count =
+                folder.doc_count ??
+                allDocs.filter((d) => (d.folder_id ?? null) === folder.id).length;
+              return (
+                <div
+                  key={folder.id}
+                  data-testid={`vault-folder-tile-${folder.id}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOverTarget(folder.id);
+                  }}
+                  onDragLeave={() => setDragOverTarget(null)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOverTarget(null);
+                    const docId = e.dataTransfer.getData('text/fin-doc-id');
+                    if (docId) moveDocMutation.mutate({ docId, folderId: folder.id });
+                  }}
+                  className={`relative rounded-xl border p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                    dragOverTarget === folder.id ? 'ring-2 ring-blue-500 bg-blue-50/40 dark:bg-blue-950/30' : ''
+                  }`}
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: 'var(--bg-surface-subtle)',
+                  }}
+                >
+                  {renamingFolderId === folder.id ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (renameFolderDraft.trim()) {
+                          renameFolderMutation.mutate({ id: folder.id, name: renameFolderDraft.trim() });
+                        }
+                      }}
+                      className="flex items-center gap-1 flex-1"
+                    >
+                      <input
+                        type="text"
+                        value={renameFolderDraft}
+                        onChange={(e) => setRenameFolderDraft(e.target.value)}
+                        className="rounded border px-1.5 py-0.5 text-xs flex-1 min-w-0"
+                        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                      <button type="submit" className="text-[11px] font-semibold cursor-pointer" style={{ color: 'var(--brand-primary)' }}>
+                        Save
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setActiveFolderId(folder.id)}
+                      className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <Folder className="h-4 w-4 shrink-0" style={{ color: folder.color ?? 'var(--brand-primary)' }} />
+                      <span className="text-xs font-semibold truncate">{folder.name}</span>
+                      <span
+                        className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums shrink-0"
+                        style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-muted)' }}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`Folder actions for ${folder.name}`}
+                    onClick={() => setFolderMenuId((prev) => (prev === folder.id ? null : folder.id))}
+                    className="p-1 rounded cursor-pointer shrink-0"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <MoreVertical className="h-3.5 w-3.5" />
+                  </button>
+                  {folderMenuId === folder.id && (
+                    <div
+                      className="absolute right-2 top-10 z-20 rounded-lg border py-1 text-xs shadow-md min-w-[110px]"
+                      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenamingFolderId(folder.id);
+                          setRenameFolderDraft(folder.name);
+                          setFolderMenuId(null);
+                        }}
+                        className="block w-full text-left px-3 py-1 hover:bg-black/5 cursor-pointer"
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteFolderMutation.mutate(folder.id)}
+                        className="block w-full text-left px-3 py-1 hover:bg-black/5 cursor-pointer"
+                        style={{ color: 'var(--status-error)' }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Visual File Previews Gallery or List View */}
+      {(() => {
+        const visibleSeries = isCrossFolderSearch
+          ? groupedSeries
+          : groupedSeries.filter(
+              ({ latest }) =>
+                (latest.folder_id ?? null) === activeFolderId ||
+                (activeFolderId === null && latest.folder_id != null && !folderMap.has(latest.folder_id)),
+            );
+
+        if (visibleSeries.length === 0) {
+          return !docsQuery.isLoading ? (
+            <div
+              className="rounded-[14px] border border-dashed p-8 text-center text-xs"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+            >
+              {activeFolderId
+                ? 'This folder is empty. Upload files here or move existing documents into this folder.'
+                : 'No documents yet. Drop a PDF, CSV, or statement above to add it to your vault.'}
+            </div>
+          ) : null;
+        }
+
+        if (viewMode === 'list') {
+          return (
+            <div
+              data-testid="vault-list-view"
+              className="rounded-[14px] border overflow-x-auto"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            >
+              <table className="w-full text-xs">
+                <thead>
+                  <tr
+                    className="border-b text-left"
+                    style={{
+                      backgroundColor: 'var(--bg-surface-subtle)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <th className="px-3 py-2 font-semibold">Name</th>
+                    <th className="px-3 py-2 font-semibold">Category</th>
+                    <th className="px-3 py-2 font-semibold">Date</th>
+                    <th className="px-3 py-2 font-semibold text-right">Size</th>
+                    <th className="px-3 py-2 font-semibold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                  {visibleSeries.map(({ seriesKey, latest }) => (
+                    <tr key={seriesKey}>
+                      <td className="px-3 py-2.5 font-medium max-w-[220px] truncate">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDocId(latest.id)}
+                          className="hover:underline text-left cursor-pointer truncate max-w-full"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {latest.title}
+                        </button>
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
+                        {VAULT_CATEGORIES.find((c) => c.value === latest.category)?.label ?? latest.category}
+                      </td>
+                      <td className="px-3 py-2.5 tabular-nums whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
+                        {latest.document_date}
+                      </td>
+                      <td className="px-3 py-2.5 tabular-nums text-right whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
+                        {Math.max(1, Math.round(latest.byte_size / 1024))} KB
+                      </td>
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDocId(latest.id)}
+                            className="font-semibold cursor-pointer"
+                            style={{ color: 'var(--brand-primary)' }}
+                          >
+                            Open
+                          </button>
+                          <select
+                            aria-label={`Move ${latest.title}`}
+                            value={latest.folder_id ?? ''}
+                            onChange={(e) =>
+                              moveDocMutation.mutate({
+                                docId: latest.id,
+                                folderId: e.target.value || null,
+                              })
+                            }
+                            className="rounded border px-1.5 py-0.5 text-[11px] max-w-[110px]"
+                            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                          >
+                            <option value="">Root</option>
+                            {allFolders.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.name}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => deleteDoc.mutate(latest.id)}
+                            className="font-medium cursor-pointer"
+                            style={{ color: 'var(--status-error)' }}
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {visibleSeries.map(({ seriesKey, latest, versions }) => {
+              const fName = latest.folder_id ? folderMap.get(latest.folder_id)?.name ?? null : null;
+              return (
+                <VaultDocumentCard
+                  key={seriesKey}
+                  seriesKey={seriesKey}
+                  latest={latest}
+                  versions={versions}
+                  currentUserId={currentUserId}
+                  isHighlighted={versions.some((v) => v.id === highlightedDocId)}
+                  householdAccounts={householdAccounts}
+                  folders={allFolders}
+                  folderLabel={isCrossFolderSearch ? fName : null}
+                  onMoveToFolder={(docId, folderId) => moveDocMutation.mutate({ docId, folderId })}
+                  onPreview={(id) => setPreviewDocId(id)}
+                  onRename={(docId, title) => renameDoc.mutate({ docId, title })}
+                  renamePending={renameDoc.isPending}
+                  onDelete={(docId) => deleteDoc.mutate(docId)}
+                  onReanalyze={(docId) => reanalyzeOne.mutate(docId)}
+                  reanalyzePending={reanalyzeOne.isPending}
+                  onAddNote={(docId, text) => addNote.mutate({ docId, text })}
+                  addNotePending={addNote.isPending}
+                  onDeleteNote={(docId, noteId) => deleteNote.mutate({ docId, noteId })}
+                  onCreateAndLink={(docId) => createAndLinkMutation.mutate(docId)}
+                  createAndLinkPending={createAndLinkMutation.isPending}
+                  createAndLinkDocId={createAndLinkMutation.variables}
+                  onLinkAccount={(docId, accountId) => linkAccountMutation.mutate({ docId, accountId })}
+                  linkAccountPending={linkAccountMutation.isPending}
+                />
+              );
+            })}
+          </div>
+        );
+      })()}
 
       <DocumentPreviewModal
         documentId={previewDocId}

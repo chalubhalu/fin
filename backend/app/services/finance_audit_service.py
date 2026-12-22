@@ -56,7 +56,7 @@ def run_first_principles_audit(
     scope: ScopeType = "household",
     month: str | None = None,
 ) -> dict[str, Any]:
-    """Run all 20 deterministic first-principles financial checks across Net Worth, Portfolio, Cashflow, Tax, Forecast, and Goals."""
+    """Run all 26 deterministic first-principles financial checks across Net Worth, Portfolio, Cashflow, Tax, Forecast, Goals, Vault, Ledger, and Advisor."""
     if scope not in ("household", "mine", "partner"):
         raise ApiError("VALIDATION_ERROR", "Invalid scope, expected household, mine, or partner.", status_code=422)
 
@@ -468,13 +468,14 @@ def run_first_principles_audit(
     from app.db.models import PaystubSnapshot, ProjectionMilestone, User
     from app.services.finance_invariants import (
         validate_cashflow_summary_invariants,
+        validate_filed_tax_return_invariants,
         validate_forecast_invariants,
         validate_monte_carlo_invariants,
         validate_paystub_sanity,
         validate_tax_estimate_invariants,
     )
     from app.services.projection_service import compute_monte_carlo_forecast, simulate_forecast
-    from app.services.tax_service import compute_tax_estimate
+    from app.services.tax_service import compute_tax_estimate, list_filed_tax_returns
 
     tx_est = compute_tax_estimate(db, ctx, tax_year=today.year, scope=scope)
     tax_viols = validate_tax_estimate_invariants(tx_est)
@@ -678,6 +679,249 @@ def run_first_principles_audit(
             expected_minor=0,
             actual_minor=len(mc_viols),
             remediation="Inspect _compute_monte_carlo_forecast_uncached in projection_service.py." if mc_viols else "",
+        )
+    )
+
+    # 21. filed_tax_returns_invariants
+    filed_returns_all = list_filed_tax_returns(db, ctx, scope=scope)
+    fr_viols: list[dict[str, Any]] = []
+    for fr_item in filed_returns_all:
+        fr_viols.extend(
+            validate_filed_tax_return_invariants(
+                fr_item.get("actuals") or {},
+                tax_year=int(fr_item.get("tax_year") or 0) or None,
+            )
+        )
+    checks.append(
+        _check_dto(
+            check_id="filed_tax_returns_invariants",
+            pillar="tax",
+            title="Filed Tax Returns RSI Invariants",
+            status="pass" if not fr_viols else "fail",
+            detail=(
+                f"All {len(filed_returns_all)} filed tax return(s) passed RSI wage/AGI, hierarchy, effective-rate, refund/owed, and safe-harbor invariants."
+                if not fr_viols
+                else f"Filed tax return invariant violations: {[v['code'] for v in fr_viols]}"
+            ),
+            expected_minor=0,
+            actual_minor=len(fr_viols),
+            remediation="Re-parse filed tax return packets via tax_packet_parser.py (v3+ deduplicates multi-copy packets)."
+            if fr_viols
+            else "",
+        )
+    )
+
+    # 22. historical_nw_and_growth_invariants
+    from app.db.models import PortfolioStatement, TaxProfile
+    from app.services.advisor_chat_service import build_financial_context_snapshot
+    from app.services.analytics.portfolio import compute_portfolio_performance
+    from app.services.finance_invariants import (
+        collect_runtime_rsi_warnings,
+        validate_future_projection_coherence,
+        validate_historical_series_invariants,
+        validate_ledger_and_credit_invariants,
+        validate_vault_document_invariants,
+    )
+    from app.db.repository import get_account_split_bps
+    from app.services.portfolio_math import attribute_minor
+
+    port_perf = compute_portfolio_performance(db, ctx, scope)
+    acc_map_for_gi = {a.id: a for a in accounts}
+    gi_stmts = (
+        list(
+            db.scalars(
+                sa_select(PortfolioStatement)
+                .where(PortfolioStatement.account_id.in_(acc_ids))
+                .order_by(PortfolioStatement.period_end.desc())
+            )
+        )
+        if acc_ids
+        else []
+    )
+    gi_beg = gi_contrib = gi_growth = gi_end = 0
+    gi_dtos: list[dict[str, Any]] = []
+    for st in gi_stmts:
+        acc_obj = acc_map_for_gi[st.account_id]
+        sbps = get_account_split_bps(db, acc_obj, ctx.user_id, scope)
+        b_m = attribute_minor(st.beginning_value_minor, sbps)
+        e_m = attribute_minor(st.ending_value_minor, sbps)
+        c_m = attribute_minor(st.net_contributions_minor, sbps)
+        g_m = e_m - b_m - c_m
+        gi_beg += b_m
+        gi_contrib += c_m
+        gi_growth += g_m
+        gi_end += e_m
+        gi_dtos.append(
+            {
+                "id": st.id,
+                "beginning_value_minor": st.beginning_value_minor,
+                "net_contributions_minor": st.net_contributions_minor,
+                "organic_growth_minor": st.organic_growth_minor,
+                "ending_value_minor": st.ending_value_minor,
+            }
+        )
+    growth_inflows_dto = {
+        "total_beginning_value_minor": gi_beg,
+        "total_net_contributions_minor": gi_contrib,
+        "total_organic_growth_minor": gi_growth,
+        "total_ending_value_minor": gi_end,
+        "statements": gi_dtos,
+    }
+    hist_viols = validate_historical_series_invariants(
+        nw_history,
+        growth_inflows=growth_inflows_dto,
+        performance=port_perf,
+    )
+    checks.append(
+        _check_dto(
+            check_id="historical_nw_and_growth_invariants",
+            pillar="net_worth",
+            title="Historical Net Worth & Portfolio Growth Invariants",
+            status="pass" if not hist_viols else "fail",
+            detail=(
+                f"Historical NW series ({len(hist_pts)} pts), portfolio growth-inflows ({len(gi_stmts)} stmts), and performance bounds passed."
+                if not hist_viols
+                else f"Historical series invariant violations: {[v['code'] for v in hist_viols]}"
+            ),
+            expected_minor=0,
+            actual_minor=len(hist_viols),
+            remediation="Inspect net_worth.py history series and portfolio growth-inflows/performance bounds."
+            if hist_viols
+            else "",
+        )
+    )
+
+    # 23. vault_document_integrity_invariants
+    vault_viols = validate_vault_document_invariants(db, ctx, scope=scope)
+    vault_errors = [v for v in vault_viols if v.get("severity") != "warn"]
+    vault_warns = [v for v in vault_viols if v.get("severity") == "warn"]
+    vault_status = "fail" if vault_errors else ("warn" if vault_warns else "pass")
+    checks.append(
+        _check_dto(
+            check_id="vault_document_integrity_invariants",
+            pillar="vault",
+            title="Vault Document Extraction, Chunking & Routing Integrity",
+            status=vault_status,
+            detail=(
+                "All visible Vault documents are extracted, chunked, properly linked, and free of duplicate SHA-256 uploads."
+                if not vault_viols
+                else f"Vault integrity findings: {[v['code'] for v in vault_viols]}"
+            ),
+            expected_minor=0,
+            actual_minor=len(vault_viols),
+            remediation="Re-analyze unindexed vault documents, fix orphan account links, or deduplicate identical uploads."
+            if vault_viols
+            else "",
+        )
+    )
+
+    # 24. ledger_transactions_and_credit_invariants
+    lc_viols = validate_ledger_and_credit_invariants(db, ctx, scope=scope)
+    checks.append(
+        _check_dto(
+            check_id="ledger_transactions_and_credit_invariants",
+            pillar="ledger",
+            title="Ledger Split Conservation, Dates & Credit/Liability Bounds",
+            status="pass" if not lc_viols else "fail",
+            detail=(
+                "All split transactions conserve parent amounts, posted dates are valid, and credit/liability bounds hold."
+                if not lc_viols
+                else f"Ledger/credit invariant violations: {[v['code'] for v in lc_viols]}"
+            ),
+            expected_minor=0,
+            actual_minor=len(lc_viols),
+            remediation="Repair split transaction sums, future posted dates, or out-of-range credit scores / liability APRs."
+            if lc_viols
+            else "",
+        )
+    )
+
+    # 25. future_projection_coherence_invariants
+    fc_horizon = int(fc_drip_on.get("horizon_years") or 20)
+    mc_coherence = mc_res if int(mc_res.get("years") or 0) == fc_horizon else compute_monte_carlo_forecast(
+        db, ctx, scope, years=fc_horizon
+    )
+    tax_prof_cur = db.scalar(
+        sa_select(TaxProfile).where(
+            sa_and(TaxProfile.household_id == ctx.household_id, TaxProfile.tax_year == today.year)
+        )
+    )
+    prior_fr = next(
+        (fr for fr in filed_returns_all if int(fr.get("tax_year") or 0) == today.year - 1),
+        None,
+    )
+    fut_viols = validate_future_projection_coherence(
+        fc_drip_on,
+        mc=mc_coherence,
+        annual_goals=goals_res,
+        tax_profile=tax_prof_cur,
+        prior_filed_return=prior_fr,
+    )
+    checks.append(
+        _check_dto(
+            check_id="future_projection_coherence_invariants",
+            pillar="forecast",
+            title="Future Forecast, Monte Carlo, Goals & Safe-Harbor Coherence",
+            status="pass" if not fut_viols else "fail",
+            detail=(
+                "Forecast years, real/nominal discounting, Monte Carlo band alignment, milestones, annual goals, and multi-year safe harbor are coherent."
+                if not fut_viols
+                else f"Future projection coherence violations: {[v['code'] for v in fut_viols]}"
+            ),
+            expected_minor=0,
+            actual_minor=len(fut_viols),
+            remediation="Verify forecast/MC alignment, milestone hit years, annual goal remaining_minor, and prior-year tax safe harbor."
+            if fut_viols
+            else "",
+        )
+    )
+
+    # 26. advisor_grounding_and_cross_year_invariants
+    runtime_warns = collect_runtime_rsi_warnings(
+        db,
+        ctx,
+        scope=scope,
+        tax_est=tx_est,
+        filed_hist=filed_returns_all,
+        forecast=fc_drip_on,
+        mc=mc_coherence,
+    )
+    ctx_text, _ctx_tags, _ctx_sources, _ctx_metrics = build_financial_context_snapshot(
+        db,
+        ctx,
+        scope=scope,
+        context_preset="all",
+        query="financial health overview",
+    )
+    has_rsi_slice = "RSI Guardrails" in ctx_text
+    adv_errors = [w for w in runtime_warns if w.get("severity") != "warn"]
+    adv_warns = [w for w in runtime_warns if w.get("severity") == "warn"]
+    if not has_rsi_slice or adv_errors:
+        adv_status = "fail"
+    elif adv_warns:
+        adv_status = "warn"
+    else:
+        adv_status = "pass"
+    checks.append(
+        _check_dto(
+            check_id="advisor_grounding_and_cross_year_invariants",
+            pillar="advisor",
+            title="Advisor Grounding & Runtime RSI Warning Gate",
+            status=adv_status,
+            detail=(
+                "Advisor context includes RSI Guardrails slice with zero active invariant violations."
+                if adv_status == "pass"
+                else (
+                    "Advisor context is missing the RSI Guardrails slice."
+                    if not has_rsi_slice
+                    else f"Advisor RSI guardrail flagged {len(runtime_warns)} active warning(s): {[w['code'] for w in runtime_warns[:6]]}"
+                )
+            ),
+            expected_minor=0,
+            actual_minor=len(runtime_warns) + (0 if has_rsi_slice else 1),
+            remediation="Resolve active RSI invariant warnings before relying on affected Advisor metrics."
+            if adv_status != "pass"
+            else "",
         )
     )
 

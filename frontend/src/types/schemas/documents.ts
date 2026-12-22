@@ -54,7 +54,9 @@ export const VaultDocumentDTOSchema = z.object({
   routed_targets: z.array(z.string()).default([]),
   pending_clarifications: z.array(z.string()).default([]),
   has_raw_file: z.boolean().optional(),
+  folder_id: z.string().nullable().optional(),
   preview_snippet: z.string().nullable().optional(),
+  preview_banner: z.string().nullable().optional(),
   preview_rows: z.array(z.array(z.string())).nullable().optional(),
   preview_thumbnail_data_url: z.string().nullable().optional(),
   duplicate: z.boolean().optional(),
@@ -63,6 +65,29 @@ export const VaultDocumentDTOSchema = z.object({
   created_at: z.string(),
 });
 export type VaultDocumentDTO = z.infer<typeof VaultDocumentDTOSchema>;
+
+export const VaultFolderDTOSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    parent_id: z.string().nullable().optional(),
+    color: z.string().nullable().optional(),
+    visibility: z.enum(['household', 'private']).optional(),
+    doc_count: z.number().int().optional(),
+    subfolder_count: z.number().int().optional(),
+    created_at: z.string().optional(),
+    updated_at: z.string().optional(),
+  })
+  .passthrough();
+export type VaultFolderDTO = z.infer<typeof VaultFolderDTOSchema>;
+
+export const VaultFoldersListResponseSchema = z
+  .object({
+    scope: ViewScopeSchema.optional(),
+    folders: z.array(VaultFolderDTOSchema).default([]),
+  })
+  .passthrough();
+export type VaultFoldersListResponse = z.infer<typeof VaultFoldersListResponseSchema>;
 
 export const DocumentsListResponseSchema = z.object({
   scope: ViewScopeSchema,
@@ -116,6 +141,7 @@ export const XlsxSheetPreviewSchema = z.object({
   rows: z.array(z.array(z.string())),
   total_rows: z.number().int(),
   col_count: z.number().int(),
+  banners: z.array(z.string()).optional(),
 });
 export type XlsxSheetPreview = z.infer<typeof XlsxSheetPreviewSchema>;
 

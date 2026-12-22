@@ -407,8 +407,9 @@ def route_uploaded_document(
             summary.pop("suggested_account", None)
             summary.update({"account_id": acc.id, "ending_value_minor": end, "holdings_count": len(holdings)})
         elif acc is None:
-            summary["suggested_account"] = infer_account_from_document(filename, extracted_text, category)
-            clarifications.append(f"Could not match '{filename}' to an investment account. Link it under Accounts / Portfolio.")
+            if not effective_link_id:
+                summary["suggested_account"] = infer_account_from_document(filename, extracted_text, category)
+                clarifications.append(f"Could not match '{filename}' to an investment account. Link it under Accounts / Portfolio.")
         else:
             clarifications.append(f"No ending balance detected in '{filename}'. Confirm statement values in Portfolio.")
 

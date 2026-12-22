@@ -411,8 +411,77 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
     return buildCreditSummary(scope);
   }
 
+  if (pathname === '/api/v1/documents/folders') {
+    if (method === 'POST') {
+      const body = (options?.body ?? {}) as {
+        name?: string;
+        parent_id?: string | null;
+        color?: string | null;
+      };
+      const created = {
+        id: `demo-folder-${Date.now()}`,
+        name: body.name?.trim() || 'New Folder',
+        parent_id: body.parent_id ?? null,
+        color: body.color ?? '#2563eb',
+        visibility: 'household' as const,
+      };
+      demoState.vaultFolders.push(created);
+      return created;
+    }
+    const foldersWithCounts = demoState.vaultFolders.map((f) => ({
+      ...f,
+      doc_count: demoState.documents.filter((d) => (d.folder_id ?? null) === f.id).length,
+      subfolder_count: demoState.vaultFolders.filter((sub) => (sub.parent_id ?? null) === f.id).length,
+    }));
+    return { scope, folders: foldersWithCounts };
+  }
+
+  if (pathname.startsWith('/api/v1/documents/folders/')) {
+    const folderId = decodeURIComponent(pathname.split('/')[5] ?? '');
+    if (method === 'PATCH') {
+      const body = (options?.body ?? {}) as { name?: string; color?: string | null };
+      const target = demoState.vaultFolders.find((f) => f.id === folderId);
+      if (target) {
+        if (body.name?.trim()) target.name = body.name.trim();
+        if (body.color !== undefined && body.color !== null) target.color = body.color;
+      }
+      return target ?? { id: folderId, name: 'Folder' };
+    }
+    if (method === 'DELETE') {
+      demoState.vaultFolders = demoState.vaultFolders.filter((f) => f.id !== folderId);
+      for (const d of demoState.documents) {
+        if (d.folder_id === folderId) d.folder_id = null;
+      }
+      return { deleted: true };
+    }
+  }
+
   if (pathname === '/api/v1/documents') {
     return { scope, documents: demoState.documents };
+  }
+
+  if (
+    pathname.startsWith('/api/v1/documents/') &&
+    method === 'PATCH' &&
+    pathname.split('/').length === 5
+  ) {
+    const docId = decodeURIComponent(pathname.split('/')[4] ?? '');
+    const body = (options?.body ?? {}) as {
+      title?: string;
+      category?: (typeof demoState.documents)[number]['category'];
+      document_date?: string;
+      visibility?: 'household' | 'private';
+      folder_id?: string | null;
+    };
+    const target = demoState.documents.find((d) => d.id === docId);
+    if (target) {
+      if (body.title !== undefined) target.title = body.title;
+      if (body.category !== undefined) target.category = body.category;
+      if (body.document_date !== undefined) target.document_date = body.document_date;
+      if (body.visibility !== undefined) target.visibility = body.visibility;
+      if ('folder_id' in body) target.folder_id = body.folder_id ?? null;
+    }
+    return target ?? demoState.documents[0]!;
   }
 
   if (pathname === '/api/v1/documents/ask') {
@@ -469,6 +538,7 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
                 rows: doc.preview_rows,
                 total_rows: doc.preview_rows.length,
                 col_count: doc.preview_rows[0]?.length ?? 4,
+                ...(doc.preview_banner ? { banners: [doc.preview_banner] } : {}),
               },
             ],
           }
@@ -592,24 +662,75 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
     } else {
       probSuccessBps = 500;
     }
+    const p90SpreadMinor = Math.max(0, last.p90_minor - last.p50_minor);
     const res: MonteCarloResponse = {
       scope,
       years,
       simulations: 500,
       starting_net_worth_minor: nw,
-      target_net_worth_minor: targetNw,
-      target_label: 'Financial Independence Target',
-      target_year: baseYear + years,
-      success_criterion: 'Reach $4,800,000 target net worth without depleting to $0',
+      final_p10_minor: last.p10_minor,
+      final_p50_minor: last.p50_minor,
+      final_p90_minor: last.p90_minor,
+      p90_spread_minor: p90SpreadMinor,
+      p90_strategies: [
+        !reinvestDividends
+          ? {
+              id: 'demo-p90-drip',
+              title: 'Enable Dividend Reinvestment (DRIP)',
+              category: 'compounding',
+              impact_label: '+1.50%/yr compounding',
+              rationale:
+                'Turning DRIP back on eliminates the 150 bps annual dividend drag and restores full compounding toward P90.',
+              advisor_prompt:
+                'Quantify how enabling DRIP across our Schwab and 401(k) accounts improves our 25-year P50 and P90 net worth.',
+            }
+          : {
+              id: 'demo-p90-mega-backdoor',
+              title: 'Capture After-Tax 401(k) Mega Backdoor Roth',
+              category: 'tax_efficiency',
+              impact_label: '+$18,500/yr tax-free',
+              rationale:
+                'Northstar Systems 401(k) allows in-plan Roth conversions up to the $70,000 415(c) limit, removing future dividend tax drag.',
+              advisor_prompt:
+                'How much does routing $18,500/yr into Mega Backdoor Roth increase our 25-year P90 after-tax wealth?',
+            },
+        {
+          id: 'demo-p90-cash-deployment',
+          title: 'Deploy Excess Checking Cash into VXUS / SGOV',
+          category: 'allocation',
+          impact_label: '+4.45%–7.00% yield',
+          rationale:
+            'Moving $20,000 above our 3-month liquidity floor out of 0.05% checking into productive assets boosts long-term compounding.',
+          advisor_prompt:
+            'Model moving $20,000 from Stanford FCU Checking into VXUS and SGOV on our P50 and P90 projection.',
+        },
+        {
+          id: 'demo-p90-rsu-automation',
+          title: 'Auto-Invest Quarterly RSU Vests & Tax Refunds',
+          category: 'savings_rate',
+          impact_label: '+$1,200/mo pace',
+          rationale:
+            'Automating RSU vest proceeds into Schwab Joint Brokerage prevents lifestyle creep and compounds early-career principal.',
+          advisor_prompt:
+            'What happens to our P50 and P90 net worth if we automatically invest $1,200/mo more from RSU vests?',
+        },
+        {
+          id: 'demo-p90-tlh-rebalance',
+          title: 'Harvest VXUS Tax Loss & Rebalance Drift',
+          category: 'risk',
+          impact_label: '+$588 tax alpha',
+          rationale:
+            'Harvesting the $2,450 unrealized loss in VXUS while maintaining 70/20/10 target weights keeps risk-adjusted returns on track.',
+          advisor_prompt:
+            'Walk through harvesting our $2,450 VXUS loss without triggering a 30-day wash sale in Jordan’s 401(k).',
+        },
+      ],
       basis: inflationBps > 0 ? 'real' : 'nominal',
       effective_return_bps: effectiveReturnBps,
       inflation_bps: inflationBps,
       volatility_bps: 1450,
       reinvest_dividends: reinvestDividends,
       probability_of_success_bps: probSuccessBps,
-      final_p10_minor: last.p10_minor,
-      final_p50_minor: last.p50_minor,
-      final_p90_minor: last.p90_minor,
       bands,
     };
     return res;
