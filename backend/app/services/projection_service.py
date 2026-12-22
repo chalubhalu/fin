@@ -784,6 +784,9 @@ def _simulate_forecast_uncached(
     cf_low = int(cf_summary["projected_monthly_savings_low_minor"])
     cf_typical = int(cf_summary["projected_monthly_savings_typical_minor"])
     cf_high = int(cf_summary["projected_monthly_savings_high_minor"])
+    if cf_low == cf_typical == cf_high and cf_typical > 0:
+        cf_low = int((Decimal(cf_typical) * Decimal("0.85")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        cf_high = int((Decimal(cf_typical) * Decimal("1.15")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
     ev_key = (
         "monthly_everyday_high_minor"
         if cashflow_scenario == "low"
@@ -1131,6 +1134,7 @@ def _simulate_forecast_uncached(
             "cashflow_monthly_savings_high_minor": cf_high,
             "use_unified_return": use_unified_return,
             "unified_return_bps": unified_return_bps,
+            "effective_compounding_return_bps": pool_eff_bps,
             "inflation_bps": inflation_bps,
             "horizon_years": horizon_years,
         },

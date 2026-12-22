@@ -2,6 +2,15 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.16.3] - 2026-12-21
+
+### Fixed
+- **Plan Modeler `Low` / `Typical` / `High` Scenarios (`backend/app/services/projection_service.py`, `frontend/src/features/forecast/ForecastPage.tsx`):**
+  - Added a `±15%` savings spread fallback (`0.85×` / `1.15×`) when Cashflow Modeler everyday spending bounds are flat (`cf_low == cf_typical == cf_high and cf_typical > 0`) so all three scenarios always produce distinct savings and net worth curves.
+  - Wired `Low` / `Typical` / `High` to also adjust `Annual Growth Rate` (`-2.0%` min `3%`, `10Y Mix` base, `+1.5%` max `14%`) and scale optimistic preview savings for instant 60fps feedback.
+- **Visible Effective Growth Rate When DRIP Is Off (`projection_service.py`, `planning.ts`, `ForecastPage.tsx`):**
+  - Exposed `effective_compounding_return_bps` inside `assumptions_summary` and updated the `Annual Growth Rate` readout (`effective-growth-rate-value`) to subtract weighted dividend yield immediately when DRIP is turned off, with an inline `(excl. X.XX% div · DRIP off)` label.
+
 ## [3.16.2] - 2026-12-21
 
 ### Added

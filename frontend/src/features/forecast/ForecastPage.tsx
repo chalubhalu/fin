@@ -263,19 +263,40 @@ export function ForecastPage({
   const forecast = simulatedForecast ?? forecastQuery.data;
   const historical10yModel =
     forecast?.historical_10y_model ?? assumptionsQuery.data?.historical_10y_model ?? null;
+  const baseRet = historical10yModel
+    ? Number(
+        (
+          Math.max(300, Math.min(1400, historical10yModel.weighted_return_10y_bps)) / 100
+        ).toFixed(2),
+      )
+    : 7.0;
+  const divYieldPct = (historical10yModel?.weighted_dividend_yield_bps ?? 150) / 100;
+  const effectiveGrowthPct = reinvestDividends
+    ? unifiedReturnPct
+    : Math.max(0, unifiedReturnPct - divYieldPct);
 
   const optimisticPoints = useMemo<ForecastPoint[] | null>(() => {
     if (!isOptimisticPreview || !forecast) return null;
     const baseYear = forecast.base_year;
     const horizon = Math.max(1, Math.min(60, Number(horizonYears) || forecast.horizon_years));
-    const divYieldPct = (historical10yModel?.weighted_dividend_yield_bps ?? 150) / 100;
     const nominalPct = reinvestDividends
       ? unifiedReturnPct
       : Math.max(0, unifiedReturnPct - divYieldPct);
     const rNom = nominalPct / 100;
     const rInf = Math.max(0, Number(inflationPct) || 0) / 100;
     const rReal = (1 + rNom) / (1 + rInf) - 1;
-    const annualSavings = (forecast.assumptions_summary?.effective_monthly_savings_minor ?? 0) * 12;
+    const scenarioSavingsFactor =
+      cashflowScenario === (forecast.assumptions_summary?.cashflow_scenario ?? 'typical')
+        ? 1
+        : cashflowScenario === 'low'
+          ? 0.85
+          : cashflowScenario === 'high'
+            ? 1.15
+            : 1;
+    const annualSavings =
+      (forecast.assumptions_summary?.effective_monthly_savings_minor ?? 0) *
+      12 *
+      scenarioSavingsFactor;
 
     let nwNom = forecast.starting_net_worth_minor;
     let nwReal = forecast.starting_net_worth_minor;
@@ -316,7 +337,8 @@ export function ForecastPage({
     unifiedReturnPct,
     inflationPct,
     reinvestDividends,
-    historical10yModel?.weighted_dividend_yield_bps,
+    divYieldPct,
+    cashflowScenario,
   ]);
 
   const points = optimisticPoints ?? forecast?.points ?? [];
@@ -688,9 +710,22 @@ export function ForecastPage({
                     ariaLabel="Cashflow savings scenario"
                     value={cashflowScenario}
                     onChange={(val) => {
+                      const nextRet =
+                        val === 'low'
+                          ? Math.max(3, Number((baseRet - 2.0).toFixed(2)))
+                          : val === 'high'
+                            ? Math.min(14, Number((baseRet + 1.5).toFixed(2)))
+                            : baseRet;
                       setCashflowScenario(val);
                       setUseCashflowSavings(true);
-                      triggerSimulate({ cashflowScenario: val, useCashflowSavings: true });
+                      setUnifiedReturnPct(nextRet);
+                      setUseUnifiedReturn(true);
+                      triggerSimulate({
+                        cashflowScenario: val,
+                        useCashflowSavings: true,
+                        unifiedReturnPct: nextRet,
+                        useUnifiedReturn: true,
+                      });
                     }}
                     options={[
                       { value: 'low', label: 'Low' },
@@ -733,9 +768,21 @@ export function ForecastPage({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
                 <label className="space-y-1.5">
-                  <div className="flex justify-between font-medium">
+                  <div className="flex justify-between items-baseline gap-2 font-medium">
                     <span>Annual Growth Rate</span>
-                    <span className="tabular-nums font-semibold">{unifiedReturnPct.toFixed(2)}%</span>
+                    <span className="tabular-nums font-semibold text-right">
+                      <span data-testid="effective-growth-rate-value">
+                        {effectiveGrowthPct.toFixed(2)}%
+                      </span>
+                      {!reinvestDividends && (
+                        <span
+                          className="block text-[10px] font-normal"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          (excl. {divYieldPct.toFixed(2)}% div · DRIP off)
+                        </span>
+                      )}
+                    </span>
                   </div>
                   <input
                     type="range"

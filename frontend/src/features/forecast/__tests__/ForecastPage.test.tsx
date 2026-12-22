@@ -566,4 +566,169 @@ describe('v2.31.0 ForecastPage Monte Carlo Simulation Card', () => {
       qc.clear();
     }
   });
+
+  it('v3.16.3: Low/Typical/High scenario toggles adjust growth rate & simulate, and DRIP off shows effective compounding rate', async () => {
+    const simulatePayloads: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'test-csrf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/projections/simulate')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        simulatePayloads.push(body);
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            base_year: 2026,
+            horizon_years: 20,
+            inflation_bps: 250,
+            starting_net_worth_minor: 150_000_000,
+            ending_nominal_net_worth_minor: 520_000_000,
+            ending_real_net_worth_minor: 360_000_000,
+            effective_unified_return_bps: Number(body['unified_return_bps'] ?? 1120),
+            reinvest_dividends: Boolean(body['reinvest_dividends'] ?? true),
+            points: [
+              {
+                year: 2026,
+                nominal_net_worth_minor: 150_000_000,
+                real_net_worth_minor: 150_000_000,
+                partner_ages: [],
+                dependent_ages: [],
+                milestones_hit: [],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/projections/assumptions')) {
+        return new Response(
+          JSON.stringify({
+            use_cashflow_savings: true,
+            cashflow_scenario: 'typical',
+            use_unified_return: true,
+            unified_return_bps: 1120,
+            effective_unified_return_bps: 1120,
+            using_10y_mix_default: true,
+            inflation_bps: 250,
+            horizon_years: 20,
+            account_assumptions: [],
+            historical_10y_model: {
+              basis: '10y_weighted_asset_mix',
+              period_label: '2016–2025',
+              source_citation: 'Trailing 10Y ETF proxies',
+              weighted_return_10y_bps: 1120,
+              weighted_price_return_bps: 970,
+              weighted_dividend_yield_bps: 150,
+              historical_cagr_bps: 1080,
+              total_assets_minor: 150_000_000,
+              buckets: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/projections/forecast')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            base_year: 2026,
+            horizon_years: 20,
+            inflation_bps: 250,
+            starting_net_worth_minor: 150_000_000,
+            ending_nominal_net_worth_minor: 520_000_000,
+            ending_real_net_worth_minor: 360_000_000,
+            effective_unified_return_bps: 1120,
+            using_10y_mix_default: true,
+            reinvest_dividends: true,
+            points: [
+              {
+                year: 2026,
+                nominal_net_worth_minor: 150_000_000,
+                real_net_worth_minor: 150_000_000,
+                partner_ages: [],
+                dependent_ages: [],
+                milestones_hit: [],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/projections/milestones')) {
+        return new Response(JSON.stringify({ milestones: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/projections/monte-carlo')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            simulations: 500,
+            years: 20,
+            starting_net_worth_minor: 150_000_000,
+            final_p10_minor: 320_000_000,
+            final_p50_minor: 540_000_000,
+            final_p90_minor: 890_000_000,
+            probability_of_success_bps: 9140,
+            bands: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <ForecastPage />
+        </QueryClientProvider>,
+      );
+
+      const toggle = await screen.findByTestId('forecast-assumptions-toggle');
+      fireEvent.click(toggle);
+
+      const rateVal = await screen.findByTestId('effective-growth-rate-value');
+      expect(rateVal).toHaveTextContent('11.20%');
+
+      // Clicking Low lowers effective growth rate by 2.0% (11.20 -> 9.20)
+      fireEvent.click(screen.getByRole('radio', { name: 'Low' }));
+      expect(rateVal).toHaveTextContent('9.20%');
+      await waitFor(() => {
+        expect(
+          simulatePayloads.some(
+            (p) => p['cashflow_scenario'] === 'low' && p['unified_return_bps'] === 920,
+          ),
+        ).toBe(true);
+      });
+
+      // Clicking High raises effective growth rate by 1.5% above baseRet (11.20 -> 12.70)
+      fireEvent.click(screen.getByRole('radio', { name: 'High' }));
+      expect(rateVal).toHaveTextContent('12.70%');
+      await waitFor(() => {
+        expect(
+          simulatePayloads.some(
+            (p) => p['cashflow_scenario'] === 'high' && p['unified_return_bps'] === 1270,
+          ),
+        ).toBe(true);
+      });
+
+      // Toggling DRIP Off immediately reduces effective growth rate by 1.50% (12.70 -> 11.20)
+      fireEvent.click(screen.getByTestId('forecast-drip-toggle'));
+      expect(rateVal).toHaveTextContent('11.20%');
+      expect(screen.getByText(/excl\. 1\.50% div · DRIP off/)).toBeInTheDocument();
+      await waitFor(() => {
+        expect(simulatePayloads.some((p) => p['reinvest_dividends'] === false)).toBe(true);
+      });
+    } finally {
+      qc.clear();
+    }
+  });
 });

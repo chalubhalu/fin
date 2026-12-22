@@ -108,6 +108,7 @@ export const ForecastAssumptionsSummarySchema = z.object({
   cashflow_monthly_savings_high_minor: z.number().int(),
   use_unified_return: z.boolean(),
   unified_return_bps: z.number().int(),
+  effective_compounding_return_bps: z.number().int().optional(),
   inflation_bps: z.number().int(),
   horizon_years: z.number().int(),
 });
