@@ -2,6 +2,14 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.15.1] - 2026-12-21
+
+### Fixed
+- **Orphaned Duplicate Holding Rows on `Holdings` ↔ `Asset Type` Toggle (`frontend/src/components/charts/SemiCircleGauge.tsx`):**
+  - Aggregated positive holdings by normalized ticker symbol (`holding:${sym}`) and trimmed name fallback (`holding-name:${idx}`) in `buildHoldingsGaugeBuckets()` so positions held across multiple accounts combine cleanly into a single row with unique keys.
+  - Switched SVG arc and legend row React keys in `SemiCircleGaugeImpl` to composite unique keys (`${key}-${idx}`) so toggling `Holdings` ↔ `Asset Type` can never orphan stale DOM nodes.
+  - Added regression tests (`frontend/src/components/charts/__tests__/SemiCircleGauge.test.tsx`).
+
 ## [3.15.0] - 2026-12-21
 
 ### Added

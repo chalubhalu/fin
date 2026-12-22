@@ -80,11 +80,11 @@ function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId, headerRight }
                 strokeWidth="18"
                 strokeLinecap="round"
               />
-              {arcs.map((a) => {
+              {arcs.map((a, idx) => {
                 const dimmed = hoveredKey !== null && hoveredKey !== a.key;
                 return (
                   <path
-                    key={a.key}
+                    key={`${a.key}-${idx}`}
                     d={a.path}
                     fill="none"
                     stroke={a.color}
@@ -138,12 +138,12 @@ function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId, headerRight }
           </div>
 
           <div className="space-y-2.5 text-xs">
-            {nonZero.map((b) => {
+            {nonZero.map((b, idx) => {
               const dimmed = hoveredKey !== null && hoveredKey !== b.key;
               const barPct = Math.max(2, Math.min(100, Math.round(b.pct_bps / 100)));
               return (
                 <div
-                  key={b.key}
+                  key={`${b.key}-${idx}`}
                   onMouseEnter={() => setHoveredKey(b.key)}
                   onMouseLeave={() => setHoveredKey(null)}
                   className="space-y-1 cursor-pointer"
@@ -195,25 +195,62 @@ const HOLDING_GAUGE_COLORS = [
 export function buildHoldingsGaugeBuckets(
   holdings: Array<{ symbol: string; name?: string; market_value_minor: number }>,
 ): { buckets: GaugeAllocationBucket[]; totalMinor: number } {
-  const positive = [...holdings]
-    .filter((h) => h.market_value_minor > 0)
-    .sort((a, b) => b.market_value_minor - a.market_value_minor);
-  const totalMinor = positive.reduce((sum, h) => sum + h.market_value_minor, 0);
+  const aggregated = new Map<
+    string,
+    { key: string; label: string; isSymbol: boolean; market_value_minor: number }
+  >();
+  let totalMinor = 0;
+
+  for (const h of holdings) {
+    if (h.market_value_minor <= 0) continue;
+    totalMinor += h.market_value_minor;
+    const sym = h.symbol?.trim().toUpperCase();
+    if (sym) {
+      const mapKey = `sym:${sym}`;
+      const existing = aggregated.get(mapKey);
+      if (existing) {
+        existing.market_value_minor += h.market_value_minor;
+      } else {
+        aggregated.set(mapKey, {
+          key: `holding:${sym}`,
+          label: sym,
+          isSymbol: true,
+          market_value_minor: h.market_value_minor,
+        });
+      }
+    } else {
+      const rawName = h.name?.trim() || 'Holding';
+      const mapKey = `name:${rawName.toLowerCase()}`;
+      const existing = aggregated.get(mapKey);
+      if (existing) {
+        existing.market_value_minor += h.market_value_minor;
+      } else {
+        const shortName = rawName.length > 18 ? `${rawName.slice(0, 17)}…` : rawName;
+        aggregated.set(mapKey, {
+          key: `holding-name:${aggregated.size}`,
+          label: shortName,
+          isSymbol: false,
+          market_value_minor: h.market_value_minor,
+        });
+      }
+    }
+  }
+
   if (totalMinor <= 0) return { buckets: [], totalMinor: 0 };
 
-  const top7 = positive.slice(0, 7);
-  const rest = positive.slice(7);
-  const buckets: GaugeAllocationBucket[] = top7.map((h, idx) => {
-    const sym = h.symbol?.trim();
-    const shortName = h.name ? (h.name.length > 18 ? `${h.name.slice(0, 17)}…` : h.name) : 'Holding';
-    return {
-      key: sym || `holding-${idx}`,
-      label: sym || shortName,
-      value_minor: h.market_value_minor,
-      pct_bps: Math.round((h.market_value_minor / totalMinor) * 10000),
-      color: HOLDING_GAUGE_COLORS[idx % HOLDING_GAUGE_COLORS.length]!,
-    };
-  });
+  const sorted = [...aggregated.values()].sort(
+    (a, b) => b.market_value_minor - a.market_value_minor,
+  );
+  const top7 = sorted.slice(0, 7);
+  const rest = sorted.slice(7);
+
+  const buckets: GaugeAllocationBucket[] = top7.map((item, idx) => ({
+    key: item.isSymbol ? item.key : `holding-name:${idx}`,
+    label: item.label,
+    value_minor: item.market_value_minor,
+    pct_bps: Math.round((item.market_value_minor / totalMinor) * 10000),
+    color: HOLDING_GAUGE_COLORS[idx % HOLDING_GAUGE_COLORS.length]!,
+  }));
 
   if (rest.length > 0) {
     const restMinor = rest.reduce((sum, h) => sum + h.market_value_minor, 0);
