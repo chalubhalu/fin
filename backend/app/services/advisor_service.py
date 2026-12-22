@@ -43,6 +43,25 @@ def generate_recommendations(
     include_dismissed: bool = False,
 ) -> dict[str, Any]:
     """Evaluate local SQLCipher vault state across 5 Health Pillars and generate quantified advice."""
+    from app.services.read_cache import cached_call
+
+    return cached_call(
+        "advisor_recommendations",
+        ctx,
+        scope,
+        (id(db.get_bind()), include_dismissed),
+        lambda: _generate_recommendations_uncached(db, ctx, scope, include_dismissed=include_dismissed),
+    )
+
+
+def _generate_recommendations_uncached(
+    db: Session,
+    ctx: ViewerContext,
+    scope: ScopeType,
+    *,
+    include_dismissed: bool = False,
+) -> dict[str, Any]:
+    """Evaluate local SQLCipher vault state across 5 Health Pillars and generate quantified advice."""
     dismissed_ids = set(
         db.scalars(
             select(AdvisorDismissal.rec_id).where(

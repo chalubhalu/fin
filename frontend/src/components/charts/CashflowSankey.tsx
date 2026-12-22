@@ -1,7 +1,6 @@
 import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { sankeyLinkHorizontal } from 'd3-sankey';
 import { QueryClientContext } from '@tanstack/react-query';
-import { Table } from 'lucide-react';
 import {
   type CashflowSummary,
   type ViewScope,
@@ -57,7 +56,7 @@ function CashflowSankeyImpl({
       ? window.matchMedia('(max-width: 639px)').matches
       : false,
   );
-  const [mobileDisplay, setMobileDisplay] = useState<'list' | 'chart' | 'table'>(() =>
+  const [mobileDisplay, setMobileDisplay] = useState<'list' | 'chart'>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(max-width: 639px)').matches
         ? 'list'
@@ -642,23 +641,15 @@ function CashflowSankeyImpl({
               [
                 { id: 'list', label: 'Flow List' },
                 { id: 'chart', label: 'Chart' },
-                { id: 'table', label: 'Table' },
               ] as const
             ).map((opt) => {
-              const active = (viewMode === 'table' ? 'table' : mobileDisplay) === opt.id;
+              const active = mobileDisplay === opt.id;
               return (
                 <button
                   key={opt.id}
                   type="button"
                   data-testid={`sankey-mobile-tab-${opt.id}`}
-                  onClick={() => {
-                    setMobileDisplay(opt.id);
-                    if (opt.id === 'table') {
-                      setViewMode('table');
-                    } else if (viewMode === 'table') {
-                      setViewMode('groups');
-                    }
-                  }}
+                  onClick={() => setMobileDisplay(opt.id)}
                   className="min-h-[36px] sm:min-h-0 px-2.5 py-1 rounded-md font-medium cursor-pointer shrink-0 whitespace-nowrap"
                   style={{
                     backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
@@ -670,7 +661,7 @@ function CashflowSankeyImpl({
               );
             })}
           </div>
-          {viewMode !== 'table' && mobileDisplay === 'chart' && (
+          {mobileDisplay === 'chart' && (
             <div
               className="inline-flex items-center rounded-lg border p-0.5 text-xs shrink-0"
               style={{
@@ -772,25 +763,6 @@ function CashflowSankeyImpl({
               Account Flow
             </button>
           )}
-          <button
-            type="button"
-            data-testid="sankey-mode-table"
-            onClick={() => {
-              setViewMode((m) => {
-                const next = m === 'table' ? 'groups' : 'table';
-                setMobileDisplay(next === 'table' ? 'table' : 'list');
-                return next;
-              });
-            }}
-            className="inline-flex items-center gap-1 min-h-[36px] sm:min-h-0 shrink-0 whitespace-nowrap px-2 py-0.5 rounded-md font-medium cursor-pointer"
-            style={{
-              backgroundColor: viewMode === 'table' ? 'var(--bg-surface)' : 'transparent',
-              color: viewMode === 'table' ? 'var(--text-primary)' : 'var(--text-secondary)',
-            }}
-          >
-            <Table className="h-3 w-3" />
-            <span>Table</span>
-          </button>
           </div>
         </div>
       </div>
@@ -823,55 +795,7 @@ function CashflowSankeyImpl({
         </div>
       )}
 
-      {viewMode === 'table' || mobileDisplay === 'table' ? (
-        <div
-          className="overflow-x-auto rounded-lg border"
-          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
-        >
-        <table className="w-full text-xs tabular-nums">
-          <thead style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}>
-            <tr>
-              <th className="text-left px-3 py-2 font-medium whitespace-nowrap">From</th>
-              <th className="text-left px-3 py-2 font-medium whitespace-nowrap">To</th>
-              <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Source</th>
-              <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Amount</th>
-            </tr>
-          </thead>
-          <tbody>
-            {layout.links.map((l, idx) => {
-              const sourceNode = l.source as unknown as SankeyNodeDatum | number;
-              const targetNode = l.target as unknown as SankeyNodeDatum | number;
-              const sourceObj =
-                typeof sourceNode === 'object' && sourceNode !== null ? sourceNode : null;
-              const targetObj =
-                typeof targetNode === 'object' && targetNode !== null ? targetNode : null;
-              const sourceName = sourceObj?.name ?? '';
-              const targetName = targetObj?.name ?? '';
-              const linkProvenance =
-                targetObj?.raw?.provenance ??
-                sourceObj?.raw?.provenance ??
-                (summary.data_source === 'plan' ? 'model' : null);
-              return (
-                <tr key={idx} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <td className="px-3 py-1.5 whitespace-nowrap">{sourceName}</td>
-                  <td className="px-3 py-1.5 whitespace-nowrap">{targetName}</td>
-                  <td className="px-3 py-1.5 whitespace-nowrap">
-                    {linkProvenance ? (
-                      <ProvenanceBadge provenance={linkProvenance} />
-                    ) : (
-                      <span style={{ color: 'var(--text-muted)' }}>—</span>
-                    )}
-                  </td>
-                  <td className="px-3 py-1.5 text-right whitespace-nowrap">
-                    {privacyMode ? '$•••,•••' : formatMinorMoney(l.value)}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        </div>
-      ) : mobileDisplay === 'list' ? (
+      {mobileDisplay === 'list' ? (
         <div data-testid="sankey-mobile-flow" className="space-y-3">
           {(() => {
             const maxNodeValue = Math.max(
@@ -1051,13 +975,7 @@ function CashflowSankeyImpl({
                 >
                   <button
                     type="button"
-                    onClick={() => {
-                      if (isMobile) {
-                        setMobileDisplay('list');
-                      } else {
-                        setViewMode('table');
-                      }
-                    }}
+                    onClick={() => setMobileDisplay('list')}
                     className="rounded-full border px-2 py-0.5 text-[10px] font-medium cursor-pointer"
                     style={{
                       borderColor: 'var(--border-subtle)',

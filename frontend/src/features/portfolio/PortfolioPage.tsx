@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileUp, History, RefreshCw } from 'lucide-react';
 import { apiRequest, ApiError } from '../../lib/api-client';
 import {
@@ -17,7 +17,7 @@ import {
 import { useUiStore } from '../../stores/ui-store';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
 import { AllocationChart } from '../../components/charts/AllocationChart';
-import { SemiCircleGauge } from '../../components/charts/SemiCircleGauge';
+import { SemiCircleGauge, buildHoldingsGaugeBuckets } from '../../components/charts/SemiCircleGauge';
 import { Button } from '../../components/ui/Button';
 import { Select } from '../../components/ui/Select';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
@@ -41,6 +41,7 @@ export function PortfolioPage() {
   const scope = useUiStore((s) => s.scope);
   const queryClient = useQueryClient();
   const [lens, setLens] = useState<'asset_class' | 'account_class'>('asset_class');
+  const [gaugeLens, setGaugeLens] = useState<'asset' | 'holdings'>('asset');
   const [viewMode, setViewMode] = useState<'overview' | 'accounts'>('overview');
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const [selectedBucket, setSelectedBucket] = useState<string | null>(null);
@@ -49,24 +50,28 @@ export function PortfolioPage() {
 
   const summaryQuery = useQuery({
     queryKey: ['portfolio', 'summary', scope],
+    placeholderData: keepPreviousData,
     queryFn: () =>
       apiRequest(`/api/v1/portfolio/summary?scope=${scope}`, { schema: PortfolioSummarySchema }),
   });
 
   const holdingsQuery = useQuery({
     queryKey: ['portfolio', 'holdings', scope],
+    placeholderData: keepPreviousData,
     queryFn: () =>
       apiRequest(`/api/v1/portfolio/holdings?scope=${scope}`, { schema: HoldingsListSchema }),
   });
 
   const accountsQuery = useQuery({
     queryKey: ['accounts', scope],
+    placeholderData: keepPreviousData,
     queryFn: () =>
       apiRequest(`/api/v1/accounts?scope=${scope}`, { schema: AccountsListResponseSchema }),
   });
 
   const performanceQuery = useQuery({
     queryKey: ['portfolio', 'performance', scope],
+    placeholderData: keepPreviousData,
     queryFn: () =>
       apiRequest(`/api/v1/portfolio/performance?scope=${scope}`, {
         schema: PortfolioPerformanceResponseSchema,
@@ -484,17 +489,65 @@ export function PortfolioPage() {
         </div>
       )}
 
-      {/* Twin 180° Semi-Circle Arc Allocation Gauges (v1.0.0) */}
-      {summaryQuery.data?.allocation_by_asset_type?.length ? (
-        <div className="grid grid-cols-1 gap-4">
-          <SemiCircleGauge
-            title="Allocation by Asset type"
-            buckets={summaryQuery.data?.allocation_by_asset_type ?? []}
-            totalMinor={summaryQuery.data?.total_value_minor ?? 0}
-            testId="portfolio-gauge-asset-type"
-          />
-        </div>
-      ) : null}
+      {/* Allocation Gauge (Asset Type | Holdings) */}
+      {(summaryQuery.data?.allocation_by_asset_type?.length ||
+        holdingsQuery.data?.holdings?.length) ? (() => {
+        const isHoldings = gaugeLens === 'holdings';
+        const { buckets: holdingsBuckets, totalMinor: holdingsTotalMinor } =
+          buildHoldingsGaugeBuckets(holdingsQuery.data?.holdings ?? []);
+        return (
+          <div className="grid grid-cols-1 gap-4">
+            <SemiCircleGauge
+              title={isHoldings ? 'Allocation by Holdings' : 'Allocation by Asset type'}
+              buckets={
+                isHoldings
+                  ? holdingsBuckets
+                  : (summaryQuery.data?.allocation_by_asset_type ?? [])
+              }
+              totalMinor={
+                isHoldings
+                  ? holdingsTotalMinor
+                  : (summaryQuery.data?.total_value_minor ?? 0)
+              }
+              testId="portfolio-gauge-asset-type"
+              headerRight={
+                <div
+                  data-testid="allocation-lens-toggle"
+                  className="inline-flex rounded-lg p-0.5 border text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--bg-surface-subtle)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  {(
+                    [
+                      { id: 'asset', label: 'Asset Type' },
+                      { id: 'holdings', label: 'Holdings' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setGaugeLens(opt.id)}
+                      className="px-2 py-0.5 rounded-md font-medium cursor-pointer"
+                      style={
+                        gaugeLens === opt.id
+                          ? {
+                              backgroundColor: 'var(--bg-surface)',
+                              color: 'var(--text-primary)',
+                            }
+                          : { color: 'var(--text-secondary)' }
+                      }
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              }
+            />
+          </div>
+        );
+      })() : null}
 
       {/* Top Gainers / Top Losers Strip */}
       {((performanceQuery.data?.top_gainers.length ?? 0) > 0 ||

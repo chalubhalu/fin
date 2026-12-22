@@ -104,7 +104,7 @@ def _default_effective_tax_bps(db: Session, ctx: ViewerContext, scope: str) -> i
     try:
         from app.services.tax_service import compute_tax_estimate
 
-        est = compute_tax_estimate(db, ctx, datetime.now(UTC).year, scope=scope)  # type: ignore[arg-type]
+        est = compute_tax_estimate(db, ctx, datetime.now(UTC).year, scope=scope, _include_reconciliation=False)  # type: ignore[arg-type]
         gross = int(est.get("annualized_gross_minor", 0))
         if gross > 0:
             total_tax = int(est.get("total_liability_minor", 0)) + int(est.get("fica_total_liability_minor", 0))

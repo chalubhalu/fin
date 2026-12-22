@@ -1,6 +1,5 @@
 import { memo, useState } from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts';
-import { Table } from 'lucide-react';
 import type { AllocationBucket } from '../../types/api';
 import { useUiStore } from '../../stores/ui-store';
 import { formatBpsPercent, formatMinorMoney } from '../../lib/money';
@@ -62,7 +61,6 @@ function AllocationChartImpl({
   selectedKey,
   onSelectKey,
 }: AllocationChartProps) {
-  const [tableView, setTableView] = useState(false);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const privacyMode = useUiStore((s) => s.privacyMode);
 
@@ -98,41 +96,7 @@ function AllocationChartImpl({
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-end">
-        <button
-          type="button"
-          onClick={() => setTableView((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 rounded-md cursor-pointer"
-          style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-surface-subtle)' }}
-        >
-          <Table className="h-3.5 w-3.5" />
-          <span>{tableView ? 'Chart view' : 'Table view'}</span>
-        </button>
-      </div>
-
-      {tableView ? (
-        <table className="w-full text-xs tabular-nums">
-          <thead style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}>
-            <tr>
-              <th className="text-left px-3 py-2 font-medium">Category</th>
-              <th className="text-right px-3 py-2 font-medium">Weight</th>
-              <th className="text-right px-3 py-2 font-medium">Value</th>
-            </tr>
-          </thead>
-          <tbody>
-            {displayBuckets.map((b) => (
-              <tr key={b.key} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                <td className="px-3 py-2 font-medium">{b.displayLabel}</td>
-                <td className="px-3 py-2 text-right">{formatBpsPercent(b.percentage_bps)}</td>
-                <td className="px-3 py-2 text-right">
-                  {privacyMode ? '$•••,•••' : formatMinorMoney(b.value_minor)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
           <div
             role="img"
             aria-label={privacyMode ? 'Portfolio allocation donut chart (values hidden)' : 'Portfolio allocation donut chart'}
@@ -250,7 +214,6 @@ function AllocationChartImpl({
             })}
           </div>
         </div>
-      )}
     </div>
   );
 }

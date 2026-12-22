@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useRef } from 'react';
 import {
   Area,
   AreaChart,
@@ -8,7 +8,6 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Table } from 'lucide-react';
 import type { NetWorthPoint } from '../../types/api';
 import { useUiStore } from '../../stores/ui-store';
 import { formatMinorCompact, formatMinorMoney } from '../../lib/money';
@@ -96,8 +95,6 @@ interface NetWorthChartProps {
   displayMode?: 'currency' | 'percent';
   showAssetsDebt: boolean;
   minimal?: boolean;
-  tableView?: boolean;
-  onTableViewChange?: (v: boolean) => void;
   onHoverPoint?: (point: NetWorthPoint | null) => void;
   onSelectPoint?: ((point: NetWorthPoint) => void) | undefined;
   onSelectDate?: ((date: string) => void) | undefined;
@@ -110,22 +107,10 @@ function NetWorthChartImpl({
   displayMode = 'currency',
   showAssetsDebt,
   minimal = false,
-  tableView: controlledTableView,
-  onTableViewChange,
   onHoverPoint,
   onSelectPoint,
   onSelectDate,
 }: NetWorthChartProps) {
-  const [internalTableView, setInternalTableView] = useState(false);
-  const tableView = controlledTableView ?? internalTableView;
-  const setTableView = (next: boolean | ((prev: boolean) => boolean)) => {
-    const resolved = typeof next === 'function' ? next(tableView) : next;
-    if (onTableViewChange) {
-      onTableViewChange(resolved);
-    } else {
-      setInternalTableView(resolved);
-    }
-  };
   const lastHoveredDateRef = useRef<string | null>(null);
   const privacyMode = useUiStore((s) => s.privacyMode);
   const strictPrivacyCharts = useUiStore((s) => s.strictPrivacyCharts);
@@ -216,57 +201,11 @@ function NetWorthChartImpl({
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => setTableView((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 min-h-[36px] sm:min-h-0 rounded-md cursor-pointer"
-            style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-surface-subtle)' }}
-          >
-            <Table className="h-3.5 w-3.5" />
-            <span>{tableView ? 'Chart view' : 'Table view'}</span>
-          </button>
         </div>
       )}
 
-      {tableView ? (
-        <div className="max-h-[220px] overflow-auto rounded-lg border" style={{ borderColor: 'var(--border-subtle)' }}>
-          <table className="w-full text-xs tabular-nums">
-            <thead style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}>
-              <tr>
-                <th className="text-left px-3 py-2 font-medium">Date</th>
-                <th className="text-right px-3 py-2 font-medium">Assets</th>
-                <th className="text-right px-3 py-2 font-medium">Liabilities</th>
-                <th className="text-right px-3 py-2 font-medium">Net Worth</th>
-              </tr>
-            </thead>
-            <tbody>
-              {points.map((pt) => (
-                <tr
-                  key={pt.date}
-                  onClick={() => emitPointSelect(pt)}
-                  className={onSelectPoint || onSelectDate ? 'border-t cursor-pointer hover:opacity-80' : 'border-t'}
-                  style={{ borderColor: 'var(--border-subtle)' }}
-                >
-                  <td className="px-3 py-1.5">
-                    {pt.date.includes('T') ? formatNetWorthTooltipDate(pt.date) : pt.date}
-                  </td>
-                  <td className="px-3 py-1.5 text-right">
-                    {privacyMode ? '$•••,•••' : formatMinorMoney(pt.assets_minor)}
-                  </td>
-                  <td className="px-3 py-1.5 text-right">
-                    {privacyMode ? '$•••,•••' : formatMinorMoney(pt.liabilities_minor)}
-                  </td>
-                  <td className="px-3 py-1.5 text-right font-medium">
-                    {privacyMode ? '$•••,•••' : formatMinorMoney(pt.net_worth_minor)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <div
-          role="img"
+      <div
+        role="img"
           aria-label={ariaLabel}
           data-y-domain={Array.isArray(yDomain) ? `${yDomain[0]},${yDomain[1]}` : 'auto'}
           className="relative h-[220px] w-full"
@@ -460,7 +399,6 @@ function NetWorthChartImpl({
             </div>
           )}
         </div>
-      )}
     </div>
   );
 }

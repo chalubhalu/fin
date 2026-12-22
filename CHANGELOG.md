@@ -2,6 +2,28 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.13.0] - 2026-12-21
+
+### Added
+- **CUJ Latency SLOs & Read-Cache Telemetry (`docs/architecture/performance-slos.md`, `backend/app/services/read_cache.py`, `backend/app/main.py`, `backend/tests/test_v3130_performance_slos.py`):**
+  - Defined p50/p95 SLO gates across CUJ-01..CUJ-09 (`health`/`auth` `<15ms`, warm tab switches `<40ms`, cold Monte Carlo `<150ms`, Advisor first SSE event `<150ms`).
+  - Added thread-safe `30s` TTL write-invalidated read cache across Net Worth, Portfolio, Cashflow, Tax, Advisor, Forecast, and Monte Carlo (auto-invalidated on mutations and SQLAlchemy flushes/commits, skipping read-only `/projections/simulate`).
+  - Added `Server-Timing` and `X-Response-Time-Ms` response headers, bypassed GZip on all `/stream` SSE paths, increased SQLCipher `PRAGMA cache_size` to `-32000` (32 MB), and broke a recursive `_default_effective_tax_bps → compute_tax_estimate → reconcile_income_sources` loop (cold Monte Carlo `195ms → 47.82ms`).
+- **Dividend Reinvestment (DRIP) & Realized Historical CAGR (`backend/app/services/projection_service.py`, `backend/app/routers/projections.py`):**
+  - Split `HISTORICAL_10Y_BENCHMARKS` into `price_return_10y_bps` + `dividend_yield_bps` = `return_10y_bps` and exposed `weighted_price_return_bps`, `weighted_dividend_yield_bps`, and realized `historical_cagr_bps`.
+  - Added `reinvest_dividends: bool = True` across `simulate_forecast()`, `GET /api/v1/projections/forecast`, and `POST /api/v1/projections/simulate`, returning `projected_reinvested_dividends_minor` and `annual_dividend_income_minor`.
+- **Allocation `Asset Type | Holdings` Toggle (`SemiCircleGauge.tsx`, `OverviewPage.tsx`, `PortfolioPage.tsx`):**
+  - Added `allocation-lens-toggle` switching seamlessly between asset classes and top 7 holdings (+ `Other Holdings`) inside the zero-cutoff gauge.
+
+### Improved
+- **Zero-Wait Prefetch & 60fps Plan Modeling (`App.tsx`, `AppShell.tsx`, `ForecastPage.tsx`, `TaxPage.tsx`, `PortfolioPage.tsx`):**
+  - Added idle chunk + React Query prefetch for primary tabs post-unlock, `onPointerDown` prefetch on mobile bottom nav, and `placeholderData: keepPreviousData` across primary tab queries.
+  - Added instant client-side `useMemo` compound curve preview while dragging Plan sliders or toggling DRIP, auto-aligned untouched legacy `700` bps `ProjectionSettings` rows to the bounded `10Y Mix`, and expanded `_normalize_10y_asset_bucket()` for equity funds/RSUs/401(k)/IRA/Roth/brokerage labels.
+- **Pruned, Mobile-First Overview & Chart Surfaces:**
+  - Removed YoY Growth block from Overview Net Worth details (`OverviewNetWorthDetails.tsx`).
+  - Pruned `Nominal` view switcher and all chart `Table` view toggles across `ForecastPage.tsx`, `NetWorthChart.tsx`, `AllocationChart.tsx`, `CashflowSankey.tsx`, and `SemiCircleGauge.tsx`; removed redundant scope pill and `Live 60s` noise from Overview Net Worth hero.
+  - Replaced Overview's `"Show Flow Diagram"` button & embedded Sankey with a default mobile-friendly Cash Flow chart (`overview-cashflow-chart`: single-line `Income | Expenses | Net` KPI strip, comparison bars, Top 5 outflow category bars, and `Include transfers` tucked under `Options`).
+
 ## [3.12.0] - 2026-12-21
 
 ### Added

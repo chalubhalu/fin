@@ -26,6 +26,9 @@ export const Historical10yModelSchema = z.object({
   period_label: z.string(),
   source_citation: z.string(),
   weighted_return_10y_bps: z.number().int(),
+  weighted_price_return_bps: z.number().int().optional(),
+  weighted_dividend_yield_bps: z.number().int().optional(),
+  historical_cagr_bps: z.number().int().nullable().optional(),
   total_assets_minor: z.number().int(),
   buckets: z.array(Historical10yBucketSchema).default([]),
 });
@@ -53,6 +56,8 @@ export const ProjectionAssumptionsResponseSchema = z.object({
   horizon_years: z.number().int(),
   account_assumptions: z.array(AccountAssumptionSchema),
   historical_10y_model: Historical10yModelSchema.nullable().optional(),
+  effective_unified_return_bps: z.number().int().optional(),
+  using_10y_mix_default: z.boolean().optional(),
 });
 export type ProjectionAssumptionsResponse = z.infer<typeof ProjectionAssumptionsResponseSchema>;
 
@@ -151,6 +156,11 @@ export const ForecastResponseSchema = z.object({
   us_benchmark: UsBenchmarkSchema.optional(),
   milestones_summary: z.array(EnrichedMilestoneSummarySchema).optional(),
   historical_10y_model: Historical10yModelSchema.nullable().optional(),
+  effective_unified_return_bps: z.number().int().optional(),
+  using_10y_mix_default: z.boolean().optional(),
+  reinvest_dividends: z.boolean().optional(),
+  projected_reinvested_dividends_minor: z.number().int().optional(),
+  annual_dividend_income_minor: z.number().int().optional(),
 });
 export type ForecastResponse = z.infer<typeof ForecastResponseSchema>;
 

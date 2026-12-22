@@ -102,11 +102,39 @@ def compute_cashflow_summary(
     include_transfers: bool = False,
     source: str = "auto",
 ) -> dict:
-    start, end = _resolve_cashflow_window(month, months)
-    span = max(1, months or 1)
-
     if source == "plan":
         return _build_plan_cashflow_summary(db, ctx, scope, month, include_transfers)
+
+    from app.services.read_cache import cached_call
+
+    return cached_call(
+        "cashflow_summary",
+        ctx,
+        scope,
+        (id(db.get_bind()), month, months, include_transfers, source),
+        lambda: _compute_cashflow_summary_uncached(
+            db,
+            ctx,
+            scope,
+            month,
+            months=months,
+            include_transfers=include_transfers,
+            source=source,
+        ),
+    )
+
+
+def _compute_cashflow_summary_uncached(
+    db: Session,
+    ctx: ViewerContext,
+    scope: ScopeType,
+    month: str,
+    months: int | None = None,
+    include_transfers: bool = False,
+    source: str = "auto",
+) -> dict:
+    start, end = _resolve_cashflow_window(month, months)
+    span = max(1, months or 1)
 
     stamp = _cashflow_state_stamp(db, ctx)
     cache_key = (

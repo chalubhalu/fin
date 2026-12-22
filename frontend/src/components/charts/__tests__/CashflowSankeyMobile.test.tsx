@@ -80,15 +80,11 @@ describe('CashflowSankey mobile & label hardening', () => {
     fireEvent.click(screen.getByTestId('sankey-mobile-node-grp-housing'));
     expect(screen.getByTestId('sankey-drilldown-reset')).toHaveTextContent('Viewing Housing breakdown');
 
-    // Switching to Chart shows swipe hint and SVG
+    // Switching to Chart shows swipe hint and SVG; Table tab is pruned
     fireEvent.click(screen.getByTestId('sankey-mobile-tab-chart'));
     expect(screen.getByTestId('sankey-mobile-chart-hint')).toHaveTextContent('Swipe sideways to explore chart');
     expect(screen.getByTestId('sankey-canvas-zoom-in')).toBeInTheDocument();
-
-    // Switching to Table wraps table in overflow-x-auto
-    fireEvent.click(screen.getByTestId('sankey-mobile-tab-table'));
-    const table = screen.getByRole('table');
-    expect(table.parentElement?.className).toContain('overflow-x-auto');
+    expect(screen.queryByTestId('sankey-mobile-tab-table')).toBeNull();
   });
 
   it('uses "of total flow" wording and renders active node pill in top-layer SVG group on desktop', () => {

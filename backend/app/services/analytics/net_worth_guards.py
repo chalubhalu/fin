@@ -370,6 +370,19 @@ def compute_net_worth_summary(db: Session, ctx: ViewerContext, scope: ScopeType)
 
 def compute_realtime_net_worth(db: Session, ctx: ViewerContext, scope: ScopeType) -> dict:
     """Compute Robinhood-style realtime Net Worth with intraday day-change, constant_untracked flags, and crash anomalies."""
+    from app.services.read_cache import cached_call
+
+    return cached_call(
+        "realtime_net_worth",
+        ctx,
+        scope,
+        id(db.get_bind()),
+        lambda: _compute_realtime_net_worth_uncached(db, ctx, scope),
+    )
+
+
+def _compute_realtime_net_worth_uncached(db: Session, ctx: ViewerContext, scope: ScopeType) -> dict:
+    """Compute Robinhood-style realtime Net Worth with intraday day-change, constant_untracked flags, and crash anomalies."""
     accounts = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
     acc_ids = [a.id for a in accounts]
     holdings_rows = (

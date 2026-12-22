@@ -499,6 +499,7 @@ export function AppShell({
               key={item.id}
               type="button"
               data-testid={`mobile-nav-${item.id}`}
+              onPointerDown={() => onPrefetchRoute?.(item.id)}
               onClick={() => {
                 setMoreOpen(false);
                 onNavigate(item.id);

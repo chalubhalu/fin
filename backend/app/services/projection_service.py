@@ -47,19 +47,25 @@ HISTORICAL_10Y_SOURCE_CITATION = (
     "Trailing 10Y annualized total-return ETF proxies (VTI, VXUS, BND, SGOV, VNQ; crypto capped at 15.0%)"
 )
 HISTORICAL_10Y_BENCHMARKS: dict[str, dict[str, Any]] = {
-    "us_equity": {"label": "US Equities", "proxy_ticker": "VTI", "return_10y_bps": 1280},
-    "intl_equity": {"label": "International Equities", "proxy_ticker": "VXUS", "return_10y_bps": 720},
-    "fixed_income": {"label": "Fixed Income & Bonds", "proxy_ticker": "BND", "return_10y_bps": 190},
-    "cash": {"label": "Cash & T-Bills", "proxy_ticker": "SGOV", "return_10y_bps": 220},
-    "real_estate": {"label": "Real Estate & Real Assets", "proxy_ticker": "VNQ", "return_10y_bps": 540},
-    "crypto": {"label": "Crypto (Capped)", "proxy_ticker": "BTC", "return_10y_bps": 1500},
-    "other": {"label": "Other Assets", "proxy_ticker": "AOR", "return_10y_bps": 550},
+    "us_equity": {"label": "US Equities", "proxy_ticker": "VTI", "price_return_10y_bps": 1130, "dividend_yield_bps": 150, "return_10y_bps": 1280},
+    "intl_equity": {"label": "International Equities", "proxy_ticker": "VXUS", "price_return_10y_bps": 420, "dividend_yield_bps": 300, "return_10y_bps": 720},
+    "fixed_income": {"label": "Fixed Income & Bonds", "proxy_ticker": "BND", "price_return_10y_bps": -160, "dividend_yield_bps": 350, "return_10y_bps": 190},
+    "cash": {"label": "Cash & T-Bills", "proxy_ticker": "SGOV", "price_return_10y_bps": 0, "dividend_yield_bps": 220, "return_10y_bps": 220},
+    "real_estate": {"label": "Real Estate & Real Assets", "proxy_ticker": "VNQ", "price_return_10y_bps": 140, "dividend_yield_bps": 400, "return_10y_bps": 540},
+    "crypto": {"label": "Crypto (Capped)", "proxy_ticker": "BTC", "price_return_10y_bps": 1500, "dividend_yield_bps": 0, "return_10y_bps": 1500},
+    "other": {"label": "Other Assets", "proxy_ticker": "AOR", "price_return_10y_bps": 330, "dividend_yield_bps": 220, "return_10y_bps": 550},
 }
+
+_US_EQUITY_CLASSES = frozenset({
+    "us_equity", "us_equities", "us_etfs", "us_stocks", "equity", "equities", "stock", "stocks", "etf",
+    "mutual_fund", "index_fund", "rsu", "espp", "401k", "ira", "roth", "brokerage",
+    "target_date", "large_cap", "growth", "equity_etf", "tech",
+})
 
 
 def _normalize_10y_asset_bucket(raw_class: str | None) -> str:
     c = (raw_class or "").strip().lower()
-    if c in ("us_equity", "us_equities", "us_etfs", "us_stocks", "equity", "equities", "stock", "stocks", "etf"):
+    if c in _US_EQUITY_CLASSES or any(tok in c for tok in ("mutual_fund", "index_fund", "target_date", "large_cap", "equity_etf", "401k", "roth", "espp", "rsu")):
         return "us_equity"
     if c in ("intl_equity", "intl_equities", "international", "international_equity", "developed_intl", "emerging_markets"):
         return "intl_equity"
@@ -72,6 +78,60 @@ def _normalize_10y_asset_bucket(raw_class: str | None) -> str:
     if c in ("crypto", "cryptocurrency", "digital_asset"):
         return "crypto"
     return "other"
+
+
+def _compute_realized_historical_cagr_bps(db: Session, ctx: ViewerContext, scope: ScopeType) -> int | None:
+    """Compute user's realized annualized net worth CAGR (bps) in O(1) SQL if >= 90 days of snapshots exist."""
+    try:
+        from app.db.models import BalanceSnapshot
+
+        accounts = [
+            a
+            for a in db.scalars(scoped_accounts_stmt(ctx, scope))
+            if a.is_active and not a.is_hidden and (a.currency or "USD").upper() == "USD"
+        ]
+        if not accounts:
+            return None
+        acc_ids = [a.id for a in accounts]
+        row = db.execute(
+            select(func.min(BalanceSnapshot.snapshot_date), func.max(BalanceSnapshot.snapshot_date)).where(
+                BalanceSnapshot.account_id.in_(acc_ids)
+            )
+        ).one()
+        d0_raw, d1_raw = row[0], row[1]
+        if not d0_raw or not d1_raw:
+            return None
+        d0 = d0_raw if isinstance(d0_raw, date) else date.fromisoformat(str(d0_raw)[:10])
+        d1 = d1_raw if isinstance(d1_raw, date) else date.fromisoformat(str(d1_raw)[:10])
+        days = (d1 - d0).days
+        if days < 90:
+            return None
+
+        acc_meta = {a.id: (a.is_liability, get_account_split_bps(db, a, ctx.user_id, scope)) for a in accounts}
+
+        def _nw_on(target_dt: date) -> int:
+            snaps = db.execute(
+                select(BalanceSnapshot.account_id, BalanceSnapshot.balance_minor).where(
+                    BalanceSnapshot.account_id.in_(acc_ids),
+                    BalanceSnapshot.snapshot_date == target_dt,
+                )
+            ).all()
+            total = 0
+            for aid, bal in snaps:
+                is_liab, split_bps = acc_meta.get(aid, (False, 10000))
+                attr = attribute_minor(int(bal or 0), split_bps)
+                total += -abs(attr) if is_liab else attr
+            return total
+
+        v0 = _nw_on(d0)
+        v1 = _nw_on(d1)
+        if v0 <= 0 or v1 <= 0:
+            return None
+        years = days / 365.25
+        cagr = (v1 / v0) ** (1.0 / years) - 1.0
+        return max(-5000, min(5000, int(round(cagr * 10000))))
+    except Exception:
+        return None
 
 
 def compute_10y_weighted_return(
@@ -125,17 +185,23 @@ def compute_10y_weighted_return(
             b_key = "other"
         bucket_values[b_key] = bucket_values.get(b_key, 0) + val_minor
 
+    hist_cagr_bps = _compute_realized_historical_cagr_bps(db, ctx, scope)
     total_assets_minor = sum(bucket_values.values())
     if total_assets_minor <= 0:
         eq_meta = HISTORICAL_10Y_BENCHMARKS["us_equity"]
         bd_meta = HISTORICAL_10Y_BENCHMARKS["fixed_income"]
         eq_contrib = int((Decimal(6000) * Decimal(eq_meta["return_10y_bps"]) / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
         bd_contrib = int((Decimal(4000) * Decimal(bd_meta["return_10y_bps"]) / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        w_price = int(((Decimal(6000) * Decimal(eq_meta["price_return_10y_bps"]) + Decimal(4000) * Decimal(bd_meta["price_return_10y_bps"])) / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        w_div = int(((Decimal(6000) * Decimal(eq_meta["dividend_yield_bps"]) + Decimal(4000) * Decimal(bd_meta["dividend_yield_bps"])) / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
         return {
             "basis": "default_60_40",
             "period_label": HISTORICAL_10Y_PERIOD_LABEL,
             "source_citation": HISTORICAL_10Y_SOURCE_CITATION,
             "weighted_return_10y_bps": eq_contrib + bd_contrib,
+            "weighted_price_return_bps": w_price,
+            "weighted_dividend_yield_bps": w_div,
+            "historical_cagr_bps": hist_cagr_bps,
             "total_assets_minor": 0,
             "buckets": [
                 {
@@ -144,6 +210,8 @@ def compute_10y_weighted_return(
                     "proxy_ticker": eq_meta["proxy_ticker"],
                     "value_minor": 0,
                     "weight_bps": 6000,
+                    "price_return_10y_bps": eq_meta["price_return_10y_bps"],
+                    "dividend_yield_bps": eq_meta["dividend_yield_bps"],
                     "return_10y_bps": eq_meta["return_10y_bps"],
                     "contribution_bps": eq_contrib,
                 },
@@ -153,6 +221,8 @@ def compute_10y_weighted_return(
                     "proxy_ticker": bd_meta["proxy_ticker"],
                     "value_minor": 0,
                     "weight_bps": 4000,
+                    "price_return_10y_bps": bd_meta["price_return_10y_bps"],
+                    "dividend_yield_bps": bd_meta["dividend_yield_bps"],
                     "return_10y_bps": bd_meta["return_10y_bps"],
                     "contribution_bps": bd_contrib,
                 },
@@ -177,6 +247,8 @@ def compute_10y_weighted_return(
                 "proxy_ticker": meta["proxy_ticker"],
                 "value_minor": val_minor,
                 "weight_bps": w_bps,
+                "price_return_10y_bps": int(meta["price_return_10y_bps"]),
+                "dividend_yield_bps": int(meta["dividend_yield_bps"]),
                 "return_10y_bps": int(meta["return_10y_bps"]),
                 "contribution_bps": 0,
             }
@@ -187,6 +259,8 @@ def compute_10y_weighted_return(
         buckets[0]["weight_bps"] += 10000 - weight_sum
 
     weighted_num = Decimal(0)
+    weighted_price_num = Decimal(0)
+    weighted_div_num = Decimal(0)
     for b in buckets:
         b["contribution_bps"] = int(
             (Decimal(b["weight_bps"]) * Decimal(b["return_10y_bps"]) / Decimal(10000)).quantize(
@@ -194,13 +268,20 @@ def compute_10y_weighted_return(
             )
         )
         weighted_num += Decimal(b["weight_bps"]) * Decimal(b["return_10y_bps"])
+        weighted_price_num += Decimal(b["weight_bps"]) * Decimal(b["price_return_10y_bps"])
+        weighted_div_num += Decimal(b["weight_bps"]) * Decimal(b["dividend_yield_bps"])
 
     weighted_return_10y_bps = int((weighted_num / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+    weighted_price_return_bps = int((weighted_price_num / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+    weighted_dividend_yield_bps = int((weighted_div_num / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
     return {
         "basis": "10y_weighted_asset_mix",
         "period_label": HISTORICAL_10Y_PERIOD_LABEL,
         "source_citation": HISTORICAL_10Y_SOURCE_CITATION,
         "weighted_return_10y_bps": weighted_return_10y_bps,
+        "weighted_price_return_bps": weighted_price_return_bps,
+        "weighted_dividend_yield_bps": weighted_dividend_yield_bps,
+        "historical_cagr_bps": hist_cagr_bps,
         "total_assets_minor": total_assets_minor,
         "buckets": buckets,
     }
@@ -366,11 +447,17 @@ def get_assumptions_payload(db: Session, ctx: ViewerContext, scope: ScopeType = 
             }
         )
 
+    bounded_10y = max(300, min(1400, int(hist_10y["weighted_return_10y_bps"])))
+    using_10y_mix_default = bool(ps.use_unified_return and ps.unified_return_bps == 700 and len(saved) == 0)
+    effective_unified_return_bps = bounded_10y if using_10y_mix_default else ps.unified_return_bps
+
     return {
         "use_cashflow_savings": bool(ps.use_cashflow_savings),
         "cashflow_scenario": ps.cashflow_scenario or "typical",
         "use_unified_return": bool(ps.use_unified_return),
         "unified_return_bps": ps.unified_return_bps,
+        "effective_unified_return_bps": effective_unified_return_bps,
+        "using_10y_mix_default": using_10y_mix_default,
         "inflation_bps": ps.inflation_bps,
         "horizon_years": ps.horizon_years,
         "account_assumptions": acct_assumptions,
@@ -515,6 +602,61 @@ def simulate_forecast(
     override_use_unified_return: bool | None = None,
     override_unified_return_bps: int | None = None,
     override_monthly_savings_minor: int | None = None,
+    reinvest_dividends: bool = True,
+) -> dict[str, Any]:
+    has_overrides = any(
+        x is not None
+        for x in (
+            override_inflation_bps,
+            override_horizon_years,
+            override_accounts,
+            override_use_cashflow_savings,
+            override_cashflow_scenario,
+            override_use_unified_return,
+            override_unified_return_bps,
+            override_monthly_savings_minor,
+        )
+    )
+    if not has_overrides:
+        from app.services.read_cache import cached_call
+
+        return cached_call(
+            "forecast",
+            ctx,
+            scope,
+            (id(db.get_bind()), reinvest_dividends),
+            lambda: _simulate_forecast_uncached(db, ctx, scope, reinvest_dividends=reinvest_dividends),
+        )
+    return _simulate_forecast_uncached(
+        db,
+        ctx,
+        scope,
+        override_inflation_bps=override_inflation_bps,
+        override_horizon_years=override_horizon_years,
+        override_accounts=override_accounts,
+        override_use_cashflow_savings=override_use_cashflow_savings,
+        override_cashflow_scenario=override_cashflow_scenario,
+        override_use_unified_return=override_use_unified_return,
+        override_unified_return_bps=override_unified_return_bps,
+        override_monthly_savings_minor=override_monthly_savings_minor,
+        reinvest_dividends=reinvest_dividends,
+    )
+
+
+def _simulate_forecast_uncached(
+    db: Session,
+    ctx: ViewerContext,
+    scope: ScopeType,
+    *,
+    override_inflation_bps: int | None = None,
+    override_horizon_years: int | None = None,
+    override_accounts: list[dict[str, Any]] | None = None,
+    override_use_cashflow_savings: bool | None = None,
+    override_cashflow_scenario: str | None = None,
+    override_use_unified_return: bool | None = None,
+    override_unified_return_bps: int | None = None,
+    override_monthly_savings_minor: int | None = None,
+    reinvest_dividends: bool = True,
 ) -> dict[str, Any]:
     override_acc_key = json.dumps(override_accounts, sort_keys=True) if override_accounts is not None else None
     key_prefix = (
@@ -530,6 +672,7 @@ def simulate_forecast(
         override_use_unified_return,
         override_unified_return_bps,
         override_monthly_savings_minor,
+        reinvest_dividends,
     )
     stamp = _projection_state_stamp(db, ctx.household_id, include_holdings=True)
     cache_key = (*key_prefix, *stamp)
@@ -559,7 +702,7 @@ def simulate_forecast(
     )
     unified_return_bps = override_unified_return_bps if override_unified_return_bps is not None else ps.unified_return_bps
 
-    cf_model = get_cashflow_model(db, ctx, scope=scope)
+    cf_model = get_cashflow_model(db, ctx, scope=scope, _include_reconciliation=False)
     cf_summary = cf_model["summary"]
     cf_low = int(cf_summary["projected_monthly_savings_low_minor"])
     cf_typical = int(cf_summary["projected_monthly_savings_typical_minor"])
@@ -573,6 +716,21 @@ def simulate_forecast(
         )
     }
     overrides_map = {str(o["account_id"]): o for o in (override_accounts or [])}
+
+    bounded_10y = max(300, min(1400, int(hist_10y["weighted_return_10y_bps"])))
+    using_10y_mix_default = bool(
+        override_unified_return_bps is None
+        and use_unified_return
+        and ps.unified_return_bps == 700
+        and len(saved) == 0
+    )
+    effective_unified_return_bps = (
+        int(override_unified_return_bps)
+        if override_unified_return_bps is not None
+        else (bounded_10y if using_10y_mix_default else ps.unified_return_bps)
+    )
+    unified_return_bps = effective_unified_return_bps
+    div_yield_bps = max(0, int(hist_10y.get("weighted_dividend_yield_bps") or 0))
 
     alloc_by_account: dict[str, int] = {}
     post_tax_linked_sum = 0
@@ -618,10 +776,18 @@ def simulate_forecast(
         per_account_contrib_sum += contrib_minor
 
         linked_inflow = alloc_by_account.get(a.id, 0) if (use_cashflow_savings and override_monthly_savings_minor is None) else 0
+        eff_ret_bps = (
+            ret_bps
+            if (a.is_liability or reinvest_dividends)
+            else max(0, ret_bps - div_yield_bps)
+        )
+        price_only_ret_bps = ret_bps if a.is_liability else max(0, ret_bps - div_yield_bps)
         account_states.append(
             {
                 "balance": Decimal(signed_bal),
-                "monthly_rate": Decimal(ret_bps) / Decimal("10000") / Decimal("12"),
+                "price_only_balance": Decimal(signed_bal),
+                "monthly_rate": Decimal(eff_ret_bps) / Decimal("10000") / Decimal("12"),
+                "price_only_monthly_rate": Decimal(price_only_ret_bps) / Decimal("10000") / Decimal("12"),
                 "monthly_contrib": Decimal(linked_inflow) if (use_cashflow_savings or override_monthly_savings_minor is not None) else Decimal(contrib_minor),
                 "is_liability": a.is_liability,
             }
@@ -639,15 +805,19 @@ def simulate_forecast(
     else:
         effective_monthly_savings_minor = per_account_contrib_sum
 
-    # Savings pool compounds at unified_return_bps for unallocated cashflow surplus
+    # Savings pool compounds at effective_unified_return_bps (or price-only when DRIP is off)
     savings_pool = Decimal("0")
+    price_only_pool = Decimal("0")
     unallocated_pool_contrib = max(0, effective_monthly_savings_minor - post_tax_linked_sum)
     savings_pool_monthly_contrib = (
         Decimal(unallocated_pool_contrib)
         if (use_cashflow_savings or override_monthly_savings_minor is not None)
         else Decimal("0")
     )
-    savings_pool_monthly_rate = Decimal(unified_return_bps) / Decimal("10000") / Decimal("12")
+    pool_eff_bps = effective_unified_return_bps if reinvest_dividends else max(0, effective_unified_return_bps - div_yield_bps)
+    pool_price_only_bps = max(0, effective_unified_return_bps - div_yield_bps)
+    savings_pool_monthly_rate = Decimal(pool_eff_bps) / Decimal("10000") / Decimal("12")
+    price_only_pool_monthly_rate = Decimal(pool_price_only_bps) / Decimal("10000") / Decimal("12")
 
     milestones = list(
         db.scalars(
@@ -682,9 +852,19 @@ def simulate_forecast(
                     st["balance"] = st["balance"] * (Decimal("1") + st["monthly_rate"]) + st["monthly_contrib"]
                     if st["is_liability"] and st["balance"] > 0:
                         st["balance"] = Decimal("0")
+                    if reinvest_dividends:
+                        st["price_only_balance"] = (
+                            st["price_only_balance"] * (Decimal("1") + st["price_only_monthly_rate"]) + st["monthly_contrib"]
+                        )
+                        if st["is_liability"] and st["price_only_balance"] > 0:
+                            st["price_only_balance"] = Decimal("0")
             if savings_pool_monthly_contrib != 0:
                 for _m in range(12):
                     savings_pool = savings_pool * (Decimal("1") + savings_pool_monthly_rate) + savings_pool_monthly_contrib
+                    if reinvest_dividends:
+                        price_only_pool = (
+                            price_only_pool * (Decimal("1") + price_only_pool_monthly_rate) + savings_pool_monthly_contrib
+                        )
 
         year_milestones = [m for m in milestones if m.target_year == year]
         for m in year_milestones:
@@ -733,6 +913,21 @@ def simulate_forecast(
 
     ending_nominal = points[-1]["nominal_net_worth_minor"] if points else starting_nw
     ending_real = points[-1]["real_net_worth_minor"] if points else starting_nw
+    if reinvest_dividends:
+        price_only_ending_dec = (
+            sum((st["price_only_balance"] for st in account_states), Decimal("0"))
+            + price_only_pool
+            + milestone_cash_offset
+        )
+        price_only_ending = int(price_only_ending_dec.quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        projected_reinvested_dividends_minor = max(0, ending_nominal - price_only_ending)
+    else:
+        projected_reinvested_dividends_minor = 0
+    annual_dividend_income_minor = int(
+        (Decimal(max(0, starting_nw)) * Decimal(div_yield_bps) / Decimal("10000")).quantize(
+            Decimal("1"), rounding=ROUND_HALF_EVEN
+        )
+    )
 
     # Enriched milestone pacing summary
     point_by_year = {pt["year"]: pt["nominal_net_worth_minor"] for pt in points}
@@ -794,6 +989,11 @@ def simulate_forecast(
         "starting_net_worth_minor": starting_nw,
         "ending_nominal_net_worth_minor": ending_nominal,
         "ending_real_net_worth_minor": ending_real,
+        "effective_unified_return_bps": effective_unified_return_bps,
+        "using_10y_mix_default": using_10y_mix_default,
+        "reinvest_dividends": reinvest_dividends,
+        "projected_reinvested_dividends_minor": projected_reinvested_dividends_minor,
+        "annual_dividend_income_minor": annual_dividend_income_minor,
         "assumptions_summary": {
             "use_cashflow_savings": use_cashflow_savings,
             "cashflow_scenario": cashflow_scenario,
@@ -817,6 +1017,29 @@ def simulate_forecast(
 
 
 def compute_monte_carlo_forecast(
+    db: Session,
+    ctx: ViewerContext,
+    scope: ScopeType = "household",
+    *,
+    years: int = 20,
+    simulations: int = 500,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Deterministic log-normal Monte Carlo Net Worth simulation calibrated from household portfolio & savings."""
+    from app.services.read_cache import cached_call
+
+    horizon = max(1, min(60, int(years)))
+    n_sims = max(50, min(2000, int(simulations)))
+    return cached_call(
+        "monte_carlo",
+        ctx,
+        scope,
+        (id(db.get_bind()), horizon, n_sims, seed),
+        lambda: _compute_monte_carlo_forecast_uncached(db, ctx, scope, years=horizon, simulations=n_sims, seed=seed),
+    )
+
+
+def _compute_monte_carlo_forecast_uncached(
     db: Session,
     ctx: ViewerContext,
     scope: ScopeType = "household",
@@ -922,3 +1145,6 @@ def compute_monte_carlo_forecast(
         result,
     )
     return result
+
+
+simulate_monte_carlo = compute_monte_carlo_forecast

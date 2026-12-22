@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Area,
@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ChevronDown, Flag, Pencil, ShieldCheck, Sliders, Table, Trash2, TrendingUp, Users } from 'lucide-react';
+import { ChevronDown, Flag, Pencil, ShieldCheck, Sliders, Trash2, TrendingUp, Users } from 'lucide-react';
 import { apiRequest } from '../../lib/api-client';
 import {
   ForecastResponseSchema,
@@ -75,9 +75,10 @@ export function ForecastPage({
     }
     prevExternalTabRef.current = externalTab;
   }, [externalTab]);
-  const [realMode, setRealMode] = useState(true);
-  const [tableView, setTableView] = useState(false);
   const [assumptionsOpen, setAssumptionsOpen] = useState(false);
+  const [reinvestDividends, setReinvestDividends] = useState(true);
+  const [hoveredForecastPoint, setHoveredForecastPoint] = useState<ForecastPoint | null>(null);
+  const [isOptimisticPreview, setIsOptimisticPreview] = useState(false);
 
   // Simplified Slider Assumptions state (v0.12.0)
   const [useCashflowSavings, setUseCashflowSavings] = useState(true);
@@ -149,7 +150,9 @@ export function ForecastPage({
     setUseCashflowSavings(a.use_cashflow_savings);
     setCashflowScenario(a.cashflow_scenario);
     setUseUnifiedReturn(a.use_unified_return);
-    setUnifiedReturnPct(Number((a.unified_return_bps / 100).toFixed(2)));
+    setUnifiedReturnPct(
+      Number((((a.effective_unified_return_bps ?? a.unified_return_bps)) / 100).toFixed(2)),
+    );
     setInflationPct((a.inflation_bps / 100).toFixed(2));
     setHorizonYears(String(a.horizon_years));
     const map: Record<string, { returnPct: string; monthlyContrib: string }> = {};
@@ -175,7 +178,11 @@ export function ForecastPage({
         body,
         schema: ForecastResponseSchema,
       }),
-    onSuccess: (res) => setSimulatedForecast(res),
+    onSuccess: (res) => {
+      setSimulatedForecast(res);
+      setIsOptimisticPreview(false);
+    },
+    onError: () => setIsOptimisticPreview(false),
   });
 
   const triggerSimulate = (overrides?: Partial<{
@@ -185,7 +192,9 @@ export function ForecastPage({
     unifiedReturnPct: number;
     inflationPct: string;
     horizonYears: string;
+    reinvestDividends: boolean;
   }>) => {
+    setIsOptimisticPreview(true);
     if (simTimerRef.current) clearTimeout(simTimerRef.current);
     simTimerRef.current = setTimeout(() => {
       const nextUseCf = overrides?.useCashflowSavings ?? useCashflowSavings;
@@ -194,13 +203,15 @@ export function ForecastPage({
       const nextRet = overrides?.unifiedReturnPct ?? unifiedReturnPct;
       const nextInf = overrides?.inflationPct ?? inflationPct;
       const nextHor = overrides?.horizonYears ?? horizonYears;
+      const nextDrip = overrides?.reinvestDividends ?? reinvestDividends;
       simulateForecast.mutate({
         use_cashflow_savings: nextUseCf,
         cashflow_scenario: nextScen,
         use_unified_return: nextUseUni,
         unified_return_bps: Math.round(nextRet * 100),
-        inflation_bps: Math.round(Number(nextInf || 2.5) * 100),
+        inflation_bps: Math.round(Number(nextInf || 0) * 100),
         horizon_years: Number(nextHor || 30),
+        reinvest_dividends: nextDrip,
       });
     }, 150);
   };
@@ -249,8 +260,54 @@ export function ForecastPage({
   });
 
   const forecast = simulatedForecast ?? forecastQuery.data;
-  const points = forecast?.points ?? [];
-  const dataKey = realMode ? 'real_net_worth_minor' : 'nominal_net_worth_minor';
+  const historical10yModel =
+    forecast?.historical_10y_model ?? assumptionsQuery.data?.historical_10y_model ?? null;
+
+  const optimisticPoints = useMemo<ForecastPoint[] | null>(() => {
+    if (!isOptimisticPreview || !forecast) return null;
+    const baseYear = forecast.base_year;
+    const horizon = Math.max(1, Math.min(60, Number(horizonYears) || forecast.horizon_years));
+    const divYieldPct = (historical10yModel?.weighted_dividend_yield_bps ?? 150) / 100;
+    const nominalPct = reinvestDividends
+      ? unifiedReturnPct
+      : Math.max(0, unifiedReturnPct - divYieldPct);
+    const rNom = nominalPct / 100;
+    const rInf = Math.max(0, Number(inflationPct) || 0) / 100;
+    const rReal = (1 + rNom) / (1 + rInf) - 1;
+    const annualSavings = (forecast.assumptions_summary?.effective_monthly_savings_minor ?? 0) * 12;
+
+    let nwNom = forecast.starting_net_worth_minor;
+    let nwReal = forecast.starting_net_worth_minor;
+    const existingByYear = new Map(forecast.points.map((p) => [p.year, p]));
+    const out: ForecastPoint[] = [];
+
+    for (let i = 0; i <= horizon; i += 1) {
+      const yr = baseYear + i;
+      const refPt = existingByYear.get(yr);
+      out.push({
+        year: yr,
+        nominal_net_worth_minor: Math.round(nwNom),
+        real_net_worth_minor: Math.round(nwReal),
+        partner_ages: refPt?.partner_ages ?? [],
+        dependent_ages: refPt?.dependent_ages ?? [],
+        milestones_hit: refPt?.milestones_hit ?? [],
+      });
+      nwNom = nwNom * (1 + rNom) + annualSavings;
+      nwReal = nwReal * (1 + rReal) + annualSavings;
+    }
+    return out;
+  }, [
+    isOptimisticPreview,
+    forecast,
+    horizonYears,
+    unifiedReturnPct,
+    inflationPct,
+    reinvestDividends,
+    historical10yModel?.weighted_dividend_yield_bps,
+  ]);
+
+  const points = optimisticPoints ?? forecast?.points ?? [];
+  const dataKey = 'real_net_worth_minor';
 
   const milestoneYears = new Map<number, string[]>();
   for (const pt of points) {
@@ -360,119 +417,68 @@ export function ForecastPage({
           {subTab === 'estate' && <InsuranceEstateTab scope={scope} />}
 
           {subTab === 'forecast' && (() => {
-            const historical10y = forecast?.historical_10y_model ?? assumptionsQuery.data?.historical_10y_model ?? null;
-            const heroEndingMinor = forecast
-              ? realMode
-                ? forecast.ending_real_net_worth_minor
-                : forecast.ending_nominal_net_worth_minor
+            const historical10y = historical10yModel;
+            const lastPt = points.length > 0 ? points[points.length - 1] : null;
+            const displayEndingRealMinor =
+              lastPt?.real_net_worth_minor ?? forecast?.ending_real_net_worth_minor ?? 0;
+            const activePoint = hoveredForecastPoint;
+            const heroYear =
+              activePoint?.year ??
+              (forecast ? forecast.base_year + (Number(horizonYears) || forecast.horizon_years) : '—');
+            const heroMinor = activePoint ? activePoint.real_net_worth_minor : displayEndingRealMinor;
+            const deltaFromTodayMinor = forecast
+              ? heroMinor - forecast.starting_net_worth_minor
               : 0;
             const weighted10yPct = historical10y
               ? (historical10y.weighted_return_10y_bps / 100).toFixed(1)
               : null;
+            const monthlySavedMinor =
+              forecast?.assumptions_summary?.effective_monthly_savings_minor ?? 0;
+            const dripGainMinor = forecast?.projected_reinvested_dividends_minor ?? 0;
 
             return (
             <>
-      {/* 1. Wealthfront-Style Top Hero + Controls + Chart (Above the Fold) */}
+      {/* 1. Wealthfront-Style Top Hero + Chart (Above the Fold) */}
       <section
         className="rounded-2xl border p-4 sm:p-5 space-y-4"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
       >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-              Projected Net Worth ({forecast ? forecast.base_year + forecast.horizon_years : '—'})
-            </div>
-            <div
-              className="text-[32px] sm:text-[40px] leading-[1.08] font-bold tracking-[-0.03em] tabular-nums"
-              data-testid={realMode ? 'forecast-ending-real' : 'forecast-ending-nominal'}
-            >
-              {forecast ? (
-                <SensitiveValue
-                  kind="money"
-                  amountMinor={heroEndingMinor}
-                  showCents={false}
-                />
-              ) : (
-                '—'
-              )}
-            </div>
-            {forecast && (
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                <span>
-                  Starting{' '}
-                  <strong style={{ color: 'var(--text-primary)' }}>
-                    <SensitiveValue kind="money" amountMinor={forecast.starting_net_worth_minor} showCents={false} />
-                  </strong>
-                </span>
-                <span>→</span>
-                <span data-testid={realMode ? undefined : 'forecast-ending-real'}>
-                  Real{' '}
-                  <strong style={{ color: 'var(--fin-gain)' }}>
-                    <SensitiveValue kind="money" amountMinor={forecast.ending_real_net_worth_minor} showCents={false} />
-                  </strong>
-                </span>
-                <span>·</span>
-                <span data-testid={!realMode ? undefined : 'forecast-ending-nominal'}>
-                  Nominal{' '}
-                  <strong style={{ color: 'var(--text-primary)' }}>
-                    <SensitiveValue kind="money" amountMinor={forecast.ending_nominal_net_worth_minor} showCents={false} />
-                  </strong>
-                </span>
-                {weighted10yPct && (
-                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    · Based on 10Y weighted asset mix ({weighted10yPct}%)
-                  </span>
-                )}
-              </div>
+        <div className="space-y-1">
+          <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+            Projected Net Worth · {heroYear}
+          </div>
+          <div
+            className="text-[36px] sm:text-[42px] leading-[1.08] font-bold tracking-[-0.03em] tabular-nums"
+            data-testid="forecast-ending-real"
+          >
+            {forecast ? (
+              <SensitiveValue
+                kind="money"
+                amountMinor={heroMinor}
+                showCents={false}
+              />
+            ) : (
+              '—'
             )}
           </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <div
-              className="inline-flex rounded-lg p-0.5 border text-xs"
-              style={{
-                backgroundColor: 'var(--bg-surface-subtle)',
-                borderColor: 'var(--border-subtle)',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setRealMode(true)}
-                className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
-                style={
-                  realMode
-                    ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
-                    : { color: 'var(--text-secondary)' }
-                }
-              >
-                Real
-              </button>
-              <button
-                type="button"
-                onClick={() => setRealMode(false)}
-                className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
-                style={
-                  !realMode
-                    ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
-                    : { color: 'var(--text-secondary)' }
-                }
-              >
-                Nominal
-              </button>
+          {forecast && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+              <span style={{ color: deltaFromTodayMinor >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)', fontWeight: 600 }}>
+                <SensitiveValue kind="money" amountMinor={deltaFromTodayMinor} signed showCents={false} /> from today
+              </span>
+              {weighted10yPct && (
+                <span>· {weighted10yPct}% 10Y mix</span>
+              )}
+              {monthlySavedMinor !== 0 && (
+                <span>
+                  · <SensitiveValue kind="money" amountMinor={monthlySavedMinor} showCents={false} />/mo saved
+                </span>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={() => setTableView((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg border cursor-pointer"
-              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
-            >
-              <Table className="h-3.5 w-3.5" />
-              <span>{tableView ? 'Chart' : 'Table'}</span>
-            </button>
-          </div>
+          )}
         </div>
 
-        {/* Forecast Chart / Table */}
+        {/* Smooth Continuous Projection Curve */}
         {points.length === 0 ? (
           <div
             data-testid="forecast-empty-state"
@@ -481,49 +487,22 @@ export function ForecastPage({
           >
             Add an account or savings contribution below to model your future net worth.
           </div>
-        ) : tableView ? (
-          <div className="max-h-[300px] overflow-auto">
-            <table className="w-full text-xs tabular-nums">
-              <thead style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}>
-                <tr>
-                  <th className="text-left px-3 py-2">Year</th>
-                  <th className="text-left px-3 py-2">Ages</th>
-                  <th className="text-right px-3 py-2">Real Net Worth</th>
-                  <th className="text-right px-3 py-2">Nominal Net Worth</th>
-                  <th className="text-left px-3 py-2">Milestones</th>
-                </tr>
-              </thead>
-              <tbody>
-                {points.map((pt) => (
-                  <tr key={pt.year} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                    <td className="px-3 py-1.5 font-medium">{pt.year}</td>
-                    <td className="px-3 py-1.5" style={{ color: 'var(--text-muted)' }}>
-                      {[...pt.partner_ages, ...pt.dependent_ages]
-                        .map((p) => `${p.name} (${p.age ?? '—'})`)
-                        .join(', ')}
-                    </td>
-                    <td className="px-3 py-1.5 text-right">
-                      {privacyMode ? '$•••,•••' : formatMinorMoney(pt.real_net_worth_minor, 'USD', { showCents: false })}
-                    </td>
-                    <td className="px-3 py-1.5 text-right">
-                      {privacyMode ? '$•••,•••' : formatMinorMoney(pt.nominal_net_worth_minor, 'USD', { showCents: false })}
-                    </td>
-                    <td className="px-3 py-1.5">
-                      {pt.milestones_hit.map((m) => m.title).join(', ')}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         ) : (
           <div
             role="img"
             aria-label={privacyMode ? 'Net worth projection chart (hidden)' : 'Net worth projection chart'}
             className="h-[260px] w-full"
+            onMouseLeave={() => setHoveredForecastPoint(null)}
           >
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={points} margin={{ top: 16, right: 16, left: 0, bottom: 0 }}>
+              <AreaChart
+                data={points}
+                margin={{ top: 16, right: 12, left: 0, bottom: 0 }}
+                onMouseMove={(state) => {
+                  const pt = state?.activePayload?.[0]?.payload as ForecastPoint | undefined;
+                  setHoveredForecastPoint(pt ?? null);
+                }}
+              >
                 <defs>
                   <linearGradient id="projGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="var(--fin-gain)" stopOpacity={0.18} />
@@ -531,10 +510,12 @@ export function ForecastPage({
                   </linearGradient>
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
-                <XAxis dataKey="year" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
+                <XAxis dataKey="year" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} />
                 <YAxis
                   orientation="right"
-                  width={60}
+                  width={56}
+                  axisLine={false}
+                  tickLine={false}
                   tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
                   tickFormatter={(v: number) => (privacyMode ? '$•••' : formatMinorCompact(v))}
                 />
@@ -553,11 +534,10 @@ export function ForecastPage({
                         }}
                       >
                         <div className="font-semibold">{pt.year}</div>
-                        <div className="tabular-nums">
-                          {realMode ? 'Real: ' : 'Nominal: '}
+                        <div className="tabular-nums font-semibold" style={{ color: 'var(--fin-gain)' }}>
                           {privacyMode
                             ? '$•••,•••'
-                            : formatMinorMoney(pt[dataKey], 'USD', { showCents: false })}
+                            : formatMinorMoney(pt.real_net_worth_minor, 'USD', { showCents: false })}
                         </div>
                         {pt.partner_ages.length > 0 && (
                           <div style={{ color: 'var(--text-muted)' }}>
@@ -615,20 +595,32 @@ export function ForecastPage({
           onClick={() => setAssumptionsOpen((v) => !v)}
           className="w-full flex items-center justify-between text-sm font-semibold cursor-pointer"
         >
-          <span className="inline-flex items-center gap-2">
-            <Sliders className="h-4 w-4" style={{ color: 'var(--brand-primary)' }} />
+          <span className="inline-flex items-center gap-2 flex-wrap">
+            <Sliders className="h-4 w-4 shrink-0" style={{ color: 'var(--brand-primary)' }} />
             <span>Assumptions &amp; Modeling</span>
             {weighted10yPct && (
               <span
                 className="rounded-full px-2 py-0.5 text-[11px] font-medium"
                 style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
               >
-                10Y Mix {weighted10yPct}%
+                10Y Mix: {weighted10yPct}%
               </span>
             )}
+            <span
+              className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+              style={{
+                backgroundColor: reinvestDividends ? 'var(--fin-gain-bg)' : 'var(--bg-surface-subtle)',
+                color: reinvestDividends ? 'var(--fin-gain)' : 'var(--text-secondary)',
+              }}
+            >
+              DRIP: {reinvestDividends ? 'ON' : 'OFF'}
+              {reinvestDividends && dripGainMinor > 0
+                ? ` (+${privacyMode ? '$•••' : formatMinorCompact(dripGainMinor)})`
+                : ''}
+            </span>
           </span>
           <ChevronDown
-            className={`h-4 w-4 transition-transform ${assumptionsOpen ? 'rotate-180' : ''}`}
+            className={`h-4 w-4 shrink-0 transition-transform ${assumptionsOpen ? 'rotate-180' : ''}`}
           />
         </button>
 
@@ -636,7 +628,7 @@ export function ForecastPage({
           <div className="space-y-5 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
             <div data-testid="forecast-sliders-card" className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
                     Forecast Controls
                   </h3>
@@ -654,8 +646,34 @@ export function ForecastPage({
                       /mo
                     </span>
                   )}
+                  {historical10y?.historical_cagr_bps != null && (
+                    <span
+                      className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                      style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
+                    >
+                      Your Hist. CAGR: {formatBpsPercent(historical10y.historical_cagr_bps, true)}
+                    </span>
+                  )}
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="forecast-drip-toggle"
+                    aria-pressed={reinvestDividends}
+                    onClick={() => {
+                      const next = !reinvestDividends;
+                      setReinvestDividends(next);
+                      triggerSimulate({ reinvestDividends: next });
+                    }}
+                    className="rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer"
+                    style={{
+                      borderColor: reinvestDividends ? 'var(--fin-gain)' : 'var(--border-subtle)',
+                      backgroundColor: reinvestDividends ? 'var(--fin-gain-bg)' : 'transparent',
+                      color: reinvestDividends ? 'var(--fin-gain)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    Reinvest Dividends (DRIP): {reinvestDividends ? 'On' : 'Off'}
+                  </button>
                   <SegmentedControl
                     ariaLabel="Cashflow savings scenario"
                     value={cashflowScenario}
@@ -681,7 +699,7 @@ export function ForecastPage({
                         cashflow_scenario: cashflowScenario,
                         use_unified_return: useUnifiedReturn,
                         unified_return_bps: Math.round(unifiedReturnPct * 100),
-                        inflation_bps: Math.round(Number(inflationPct || 2.5) * 100),
+                        inflation_bps: Math.round(Number(inflationPct || 0) * 100),
                         horizon_years: Number(horizonYears || 30),
                         account_assumptions: (assumptionsQuery.data?.account_assumptions ?? []).map((acc) => {
                           const ed = accountEdits[acc.account_id];
@@ -729,15 +747,15 @@ export function ForecastPage({
 
                 <label className="space-y-1.5">
                   <div className="flex justify-between font-medium">
-                    <span>Inflation</span>
+                    <span>Inflation (0% = Nominal)</span>
                     <span className="tabular-nums font-semibold">{Number(inflationPct).toFixed(2)}%</span>
                   </div>
                   <input
                     type="range"
-                    min={1}
+                    min={0}
                     max={5}
                     step={0.25}
-                    value={Number(inflationPct) || 2.5}
+                    value={Number(inflationPct) || 0}
                     aria-label="Inflation Rate"
                     onChange={(e) => {
                       const v = e.target.value;

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Calculator, CheckCircle2, Trash2 } from 'lucide-react';
 import { apiRequest, ApiError } from '../../lib/api-client';
 import { DatePicker } from '../../components/ui/DatePicker';
@@ -106,6 +106,7 @@ export function TaxPage({
 
   const estimateQuery = useQuery({
     queryKey: ['tax', 'estimate', taxYear],
+    placeholderData: keepPreviousData,
     queryFn: () =>
       apiRequest(`/api/v1/tax/estimate?tax_year=${taxYear}`, {
         schema: TaxEstimateResponseSchema,

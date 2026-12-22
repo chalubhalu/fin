@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import ipaddress
+import time
 from pathlib import Path
 
 import anyio
@@ -38,7 +39,7 @@ class _SSESafeGZipMiddleware:
         self.gzip = GZipMiddleware(app, minimum_size=minimum_size)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope.get("path", "").startswith("/api/v1/events/stream"):
+        if scope["type"] == "http" and scope.get("path", "").endswith("/stream"):
             await self.app(scope, receive, send)
             return
         await self.gzip(scope, receive, send)
@@ -161,7 +162,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     content={"error": {"code": "FORBIDDEN", "message": "Disallowed Origin."}},
                 )
 
+        t_start = time.perf_counter()
         response = await call_next(request)
+        elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+        response.headers["Server-Timing"] = f"app;dur={elapsed_ms:.2f}"
+        response.headers["X-Response-Time-Ms"] = f"{elapsed_ms:.2f}"
+
+        if (
+            request.method in ("POST", "PUT", "PATCH", "DELETE")
+            and request.url.path.startswith("/api/")
+            and request.url.path != "/api/v1/projections/simulate"
+            and response.status_code < 400
+        ):
+            from app.services.read_cache import bump_read_cache_generation
+
+            bump_read_cache_generation()
 
         # 4. Security headers, HSTS & Cache-Control: no-store on all API responses (SEC-07, SEC-29)
         is_doc_content = (

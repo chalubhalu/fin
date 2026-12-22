@@ -72,12 +72,7 @@ describe('v2.26.0 NetWorthChart Dynamic Y-Axis, Intraday Ticks & Overview 1D Bad
 
       const chartImg = container.querySelector('[role="img"]');
       expect(chartImg).toHaveAttribute('data-y-domain', `${domain1D[0]},${domain1D[1]}`);
-
-      fireEvent.click(screen.getByText('Table view'));
-      fireEvent.click(screen.getByText('Nov 29, 2026 · 10:30 AM'));
-      expect(onSelectPoint).toHaveBeenCalledTimes(1);
-      expect(onSelectPoint.mock.calls[0]?.[0]?.date).toBe('2026-11-29T10:30:00');
-      expect(onSelectDate).toHaveBeenCalledWith('2026-11-29T10:30:00');
+      expect(screen.queryByText('Table view')).toBeNull();
   });
 
   it('shows only realtime Today badge on OverviewPage in 1D range and keeps both badges on 1W/1Y', async () => {
@@ -365,16 +360,8 @@ describe('v2.26.0 NetWorthChart Dynamic Y-Axis, Intraday Ticks & Overview 1D Bad
         );
       });
 
-      // Selecting an intraday point sends exact encoded timestamp and formats breakdown header
-      fireEvent.click(screen.getByText('Table view'));
-      fireEvent.click(screen.getByText('Nov 29, 2026 · 4:00 PM'));
-      const breakdown = await screen.findByTestId('nw-date-breakdown');
-      expect(breakdown).toHaveTextContent('Net Worth Breakdown · Nov 29, 2026 · 4:00 PM');
-      await waitFor(() => {
-        expect(
-          requestedRanges.some((u) => u.includes('date=2026-11-29T16%3A00%3A00')),
-        ).toBe(true);
-      });
+      // v3.13.0: Table view is pruned from minimal Overview NetWorthChart
+      expect(screen.queryByText('Table view')).toBeNull();
     } finally {
       qc.clear();
     }

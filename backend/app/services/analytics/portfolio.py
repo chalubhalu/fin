@@ -33,6 +33,23 @@ def compute_portfolio(
     scope: ScopeType,
     account_id: str | None = None,
 ) -> tuple[dict, list[dict]]:
+    from app.services.read_cache import cached_call
+
+    return cached_call(
+        "portfolio",
+        ctx,
+        scope,
+        (id(db.get_bind()), account_id),
+        lambda: _compute_portfolio_uncached(db, ctx, scope, account_id=account_id),
+    )
+
+
+def _compute_portfolio_uncached(
+    db: Session,
+    ctx: ViewerContext,
+    scope: ScopeType,
+    account_id: str | None = None,
+) -> tuple[dict, list[dict]]:
     accounts = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
     if account_id:
         accounts = [a for a in accounts if a.id == account_id]

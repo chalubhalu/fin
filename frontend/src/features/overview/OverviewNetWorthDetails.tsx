@@ -1,7 +1,6 @@
 import { Trash2, X } from 'lucide-react';
 import { formatNetWorthTooltipDate } from '../../components/charts/NetWorthChart';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
-import { formatBpsPercent } from '../../lib/money';
 import type {
   NetWorthBreakdownResponse,
   NetWorthCustomSnapshot,
@@ -51,7 +50,6 @@ export function OverviewNetWorthDetails({
   onDeleteAccountSnapshot,
   onDeletePortfolioStatement,
   removingBreakdownItem,
-  yoyGrowth,
   customSnapshots,
   onDeleteHistSnapshot,
 }: OverviewNetWorthDetailsProps) {
@@ -339,58 +337,6 @@ export function OverviewNetWorthDetails({
         </span>
         {staleCount > 0 && <span>Dashed segment includes {staleCount} stale account(s)</span>}
       </div>
-
-      {yoyGrowth.length > 0 && (
-        <div
-          data-testid="yoy-wealth-growth"
-          className="pt-3 border-t space-y-2"
-          style={{ borderColor: 'var(--border-subtle)' }}
-        >
-          <div
-            className="text-[11px] font-semibold uppercase tracking-wider"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            Year-over-Year Wealth Growth
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {yoyGrowth.map((y) => (
-              <div
-                key={y.year}
-                className="rounded-lg border px-2.5 py-1.5 text-xs"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                }}
-              >
-                <span className="font-semibold">{y.year}:</span>{' '}
-                <SensitiveValue
-                  kind="money"
-                  amountMinor={y.ending_net_worth_minor}
-                  showCents={false}
-                />{' '}
-                <span
-                  className="tabular-nums font-medium"
-                  style={{
-                    color: y.yoy_change_minor >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)',
-                  }}
-                >
-                  (
-                  <SensitiveValue
-                    kind="money"
-                    amountMinor={y.yoy_change_minor}
-                    signed
-                    showCents={false}
-                  />
-                  {y.yoy_change_bps != null
-                    ? ` · ${formatBpsPercent(y.yoy_change_bps, true)}`
-                    : ''}
-                  )
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {customSnapshots.length > 0 && (
         <div className="pt-2 flex flex-wrap gap-2 text-[11px]">

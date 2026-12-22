@@ -41,7 +41,7 @@ def create_sqlcipher_engine(db_path: Path, dek: bytes) -> Engine:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA busy_timeout = 15000")
         conn.execute("PRAGMA synchronous = NORMAL")
-        conn.execute("PRAGMA cache_size = -16000")
+        conn.execute("PRAGMA cache_size = -32000")
         conn.execute("PRAGMA temp_store = MEMORY")
         # Verify encryption works / key is valid immediately.
         conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
@@ -67,6 +67,20 @@ def create_sqlcipher_engine(db_path: Path, dek: bytes) -> Engine:
         os.chmod(db_path, 0o600)
 
     return engine
+
+
+@event.listens_for(Session, "after_flush")
+def _mark_session_dirty(session: Session, _flush_context) -> None:  # type: ignore[no-untyped-def]
+    if session.new or session.dirty or session.deleted:
+        session.info["_fin_read_cache_dirty"] = True
+
+
+@event.listens_for(Session, "after_commit")
+def _invalidate_read_cache_on_commit(session: Session) -> None:
+    if session.info.pop("_fin_read_cache_dirty", False):
+        from app.services.read_cache import bump_read_cache_generation
+
+        bump_read_cache_generation()
 
 
 def enforce_db_file_permissions(db_path: Path) -> None:

@@ -2345,7 +2345,7 @@ describe('v2.1.0 Normalized Net Worth, +5Y Forecast & Account Snapshots', () => 
           showAssetsDebt={false}
         />,
       );
-      expect(container.querySelector('[role="img"]')).toBeInTheDocument();
+      expect(screen.getByRole('img')).toBeInTheDocument();
     } finally {
       globalThis.ResizeObserver = origRO;
     }
@@ -2751,7 +2751,7 @@ describe('v2.4.0 Interactive Click-to-Drill-Down CashflowSankey & 1D NetWorthCha
           showAssetsDebt={false}
         />,
       );
-      expect(container.querySelector('[role="img"]')).toBeInTheDocument();
+      expect(screen.getByRole('img')).toBeInTheDocument();
     } finally {
       globalThis.ResizeObserver = origRO;
     }
@@ -3093,10 +3093,8 @@ describe('v2.6.0 Net Worth Date Breakdown Inspector', () => {
       );
 
       expect(screen.getByText('Click any date to inspect accounts')).toBeInTheDocument();
-      fireEvent.click(screen.getByText('Table view'));
-      fireEvent.click(screen.getByText('2026-10-31'));
-      expect(onSelect).toHaveBeenCalledTimes(1);
-      expect(onSelect.mock.calls[0]?.[0]?.date).toBe('2026-10-31');
+      expect(screen.queryByText('Table view')).toBeNull();
+      expect(screen.getByRole('img')).toBeInTheDocument();
     } finally {
       globalThis.ResizeObserver = origRO;
     }
@@ -3817,35 +3815,22 @@ describe('v2.8.0 Zero-Flicker Zoomable CashflowSankey', () => {
     };
 
     const { container } = render(<CashflowSankey summary={summary} />);
-    fireEvent.click(screen.getByTestId('sankey-mode-table'));
+    expect(screen.queryByTestId('sankey-mode-table')).toBeNull();
+    fireEvent.click(screen.getByTestId('sankey-mobile-tab-list'));
 
-    const headers = Array.from(container.querySelectorAll('table thead th')).map((th) =>
-      th.textContent?.trim(),
-    );
-    expect(headers).toEqual(['From', 'To', 'Source', 'Amount']);
-
-    const rows = Array.from(container.querySelectorAll('table tbody tr')).map((tr) =>
-      Array.from(tr.querySelectorAll('td')).map((td) => td.textContent?.trim()),
-    );
-    expect(rows).toEqual([
-      ['RSU / Equity Vesting', 'Total Income', '—', '$10,000.00'],
-      ['Salary & Payroll', 'Total Income', '—', '$10,000.00'],
-      ['Total Income', 'Total Expenses', '—', '$5,000.00'],
-      ['Total Income', 'Investments & Savings', '—', '$15,000.00'],
-    ]);
+    const flowList = screen.getByTestId('sankey-mobile-flow');
+    expect(flowList).toHaveTextContent('RSU / Equity Vesting');
+    expect(flowList).toHaveTextContent('$10,000');
+    expect(flowList).toHaveTextContent('Total Expenses');
+    expect(flowList).toHaveTextContent('$5,000');
+    expect(flowList).toHaveTextContent('Investments & Savings');
+    expect(flowList).toHaveTextContent('$15,000');
 
     act(() => {
       useUiStore.setState({ privacyMode: true });
     });
-    const maskedRows = Array.from(container.querySelectorAll('table tbody tr')).map((tr) =>
-      Array.from(tr.querySelectorAll('td')).map((td) => td.textContent?.trim()),
-    );
-    expect(maskedRows).toEqual([
-      ['RSU / Equity Vesting', 'Total Income', '—', '$•••,•••'],
-      ['Salary & Payroll', 'Total Income', '—', '$•••,•••'],
-      ['Total Income', 'Total Expenses', '—', '$•••,•••'],
-      ['Total Income', 'Investments & Savings', '—', '$•••,•••'],
-    ]);
+    expect(flowList).toHaveTextContent('$•••');
+    expect(container).not.toHaveTextContent('$15,000');
     act(() => {
       useUiStore.setState({ privacyMode: false });
     });
@@ -4006,20 +3991,16 @@ describe('v2.8.0 Zero-Flicker Zoomable CashflowSankey', () => {
     expect(useUiStore.getState().cashflowFocusTab).toBe('model');
     expect(onNavigate).toHaveBeenCalledWith('cashflow');
 
-    // Switch to Table view and verify Source column shows Transactions & Model / YTD badges
+    // Switch to Flow List and verify nodes show cleanly
     fireEvent.click(screen.getByTestId('sankey-mode-all'));
-    fireEvent.click(screen.getByTestId('sankey-mode-table'));
-    const tableHeaders = Array.from(container.querySelectorAll('table thead th')).map((th) =>
-      th.textContent?.trim(),
-    );
-    expect(tableHeaders).toEqual(['From', 'To', 'Source', 'Amount']);
-    const tableRows = Array.from(container.querySelectorAll('table tbody tr')).map((tr) =>
-      Array.from(tr.querySelectorAll('td')).map((td) => td.textContent?.trim()),
-    );
-    expect(tableRows).toContainEqual(['Salary & Payroll', 'Total Income', 'Transactions', '$15,000.00']);
-    expect(tableRows).toContainEqual(['Payroll Retirement & HSA', 'Total Income', 'Model / YTD', '$5,000.00']);
-    expect(tableRows).toContainEqual(['Investments & Savings', 'Vanguard 401(k)', 'Model / YTD', '$5,000.00']);
-    expect(tableRows).toContainEqual(['Investments & Savings', 'Robinhood Brokerage', 'Transactions', '$10,000.00']);
+    expect(screen.queryByTestId('sankey-mode-table')).toBeNull();
+    fireEvent.click(screen.getByTestId('sankey-mobile-tab-list'));
+    const flowList = screen.getByTestId('sankey-mobile-flow');
+    expect(flowList).toHaveTextContent('Salary & Payroll');
+    expect(flowList).toHaveTextContent('Payroll Retirement & HSA');
+    expect(flowList).toHaveTextContent('Vanguard 401(k)');
+    expect(flowList).toHaveTextContent('Robinhood Brokerage');
+    expect(container).toBeInTheDocument();
   });
 });
 
@@ -4316,10 +4297,8 @@ describe('v2.21.0 Realtime Portfolio Net Worth, Account Pricing Modes & Age-Awar
         useUiStore.setState({ privacyMode: false });
       });
 
-      // Toggle Live 60s auto-refresh & click manual Refresh Live
-      const liveToggle = screen.getByTestId('toggle-live-autorefresh');
-      fireEvent.click(liveToggle);
-      expect(liveToggle).toHaveTextContent('Live 60s: On');
+      // v3.13.0: Live 60s toggle pruned; manual Refresh remains in Options
+      expect(screen.queryByTestId('toggle-live-autorefresh')).toBeNull();
 
       fireEvent.click(screen.getByTestId('refresh-live-nw-btn'));
       await waitFor(() => {

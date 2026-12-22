@@ -419,15 +419,22 @@ function FinRoot() {
     return cleanup;
   }, [session]);
 
-  // Idle chunk warmup for top 5 routes once unlocked
+  // Idle chunk & query warmup for primary routes once unlocked
   useEffect(() => {
     if (!session) return;
     const warmTopRoutes = () => {
+      void loadOverviewPage();
+      void loadTaxPage();
+      void loadAdvisorPage();
+      void loadForecastPage();
       void loadAccountsPage();
       void loadPortfolioPage();
       void loadTransactionsPage();
       void loadCashflowPage();
       void loadChecklistPage();
+      for (const target of ['overview', 'tax', 'advisor', 'forecast'] as const) {
+        prefetchRouteData(queryClient, target, scope);
+      }
     };
     const win = window as Window & {
       requestIdleCallback?: (cb: () => void) => number;

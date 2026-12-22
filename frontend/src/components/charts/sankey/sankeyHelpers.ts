@@ -1,7 +1,7 @@
 import { sankey as d3Sankey } from 'd3-sankey';
 import type { SankeyNodeDTO } from '../../../types/api';
 
-export type ViewMode = 'groups' | 'all' | 'accounts' | 'table';
+export type ViewMode = 'groups' | 'all' | 'accounts';
 
 export interface SankeyNodeDatum {
   id: string;

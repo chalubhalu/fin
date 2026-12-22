@@ -1,5 +1,4 @@
-import { memo, useState } from 'react';
-import { Table } from 'lucide-react';
+import { memo, useState, type ReactNode } from 'react';
 import type { GaugeAllocationBucket } from '../../types/api';
 import { SensitiveValue } from '../ui/SensitiveValue';
 import { formatBpsPercent, formatMinorCompact } from '../../lib/money';
@@ -10,6 +9,7 @@ interface SemiCircleGaugeProps {
   buckets: GaugeAllocationBucket[];
   totalMinor: number;
   testId?: string;
+  headerRight?: ReactNode;
 }
 
 function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
@@ -27,10 +27,9 @@ function describeArc(cx: number, cy: number, r: number, startAngle: number, endA
   return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${r} ${r} 0 ${largeArcFlag} 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
 }
 
-function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId }: SemiCircleGaugeProps) {
+function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId, headerRight }: SemiCircleGaugeProps) {
   const privacyMode = useUiStore((s) => s.privacyMode);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
-  const [tableView, setTableView] = useState(false);
 
   const nonZero = buckets.filter((b) => b.pct_bps > 0);
   const gapDeg = nonZero.length > 1 ? 4 : 0;
@@ -58,18 +57,9 @@ function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId }: SemiCircleG
         boxShadow: 'var(--shadow-card)',
       }}
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <h3 className="text-sm font-semibold">{title}</h3>
-        <button
-          type="button"
-          onClick={() => setTableView((v) => !v)}
-          aria-label={`Toggle table view for ${title}`}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer"
-          style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-surface-subtle)' }}
-        >
-          <Table className="h-3 w-3" />
-          <span>{tableView ? 'Gauge' : 'Table'}</span>
-        </button>
+        {headerRight}
       </div>
 
       {nonZero.length === 0 ? (
@@ -78,25 +68,6 @@ function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId }: SemiCircleG
           style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
         >
           No allocation data yet.
-        </div>
-      ) : tableView ? (
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs tabular-nums">
-            <tbody>
-              {nonZero.map((b) => (
-                <tr key={b.key} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <td className="py-1.5 flex items-center gap-2">
-                    <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: b.color }} />
-                    <span>{b.label}</span>
-                  </td>
-                  <td className="py-1.5 text-right font-medium">
-                    <SensitiveValue kind="money" amountMinor={b.value_minor} showCents={false} />
-                  </td>
-                  <td className="py-1.5 text-right font-semibold">{formatBpsPercent(b.pct_bps)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
         </div>
       ) : (
         <>
@@ -210,3 +181,46 @@ function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId }: SemiCircleG
 }
 
 export const SemiCircleGauge = memo(SemiCircleGaugeImpl);
+
+const HOLDING_GAUGE_COLORS = [
+  'var(--chart-1)',
+  'var(--chart-2)',
+  'var(--chart-3)',
+  'var(--chart-4)',
+  'var(--chart-5)',
+  'var(--chart-6)',
+  'var(--chart-1)',
+];
+
+export function buildHoldingsGaugeBuckets(
+  holdings: Array<{ symbol: string; name?: string; market_value_minor: number }>,
+): { buckets: GaugeAllocationBucket[]; totalMinor: number } {
+  const positive = [...holdings]
+    .filter((h) => h.market_value_minor > 0)
+    .sort((a, b) => b.market_value_minor - a.market_value_minor);
+  const totalMinor = positive.reduce((sum, h) => sum + h.market_value_minor, 0);
+  if (totalMinor <= 0) return { buckets: [], totalMinor: 0 };
+
+  const top7 = positive.slice(0, 7);
+  const rest = positive.slice(7);
+  const buckets: GaugeAllocationBucket[] = top7.map((h, idx) => ({
+    key: h.symbol || `holding-${idx}`,
+    label: h.symbol && h.name ? `${h.symbol} · ${h.name}` : h.symbol || h.name || 'Holding',
+    value_minor: h.market_value_minor,
+    pct_bps: Math.round((h.market_value_minor / totalMinor) * 10000),
+    color: HOLDING_GAUGE_COLORS[idx % HOLDING_GAUGE_COLORS.length]!,
+  }));
+
+  if (rest.length > 0) {
+    const restMinor = rest.reduce((sum, h) => sum + h.market_value_minor, 0);
+    buckets.push({
+      key: '__other_holdings__',
+      label: 'Other Holdings',
+      value_minor: restMinor,
+      pct_bps: Math.round((restMinor / totalMinor) * 10000),
+      color: 'var(--chart-other)',
+    });
+  }
+
+  return { buckets, totalMinor };
+}

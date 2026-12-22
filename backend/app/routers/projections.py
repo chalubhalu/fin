@@ -48,6 +48,7 @@ class SimulateRequest(BaseModel):
     monthly_savings_override_minor: int | None = Field(default=None, ge=-100_000_000, le=100_000_000)
     inflation_bps: int | None = Field(default=None, ge=0, le=2000)
     horizon_years: int | None = Field(default=None, ge=1, le=60)
+    reinvest_dividends: bool = True
     account_assumptions: list[AccountAssumptionInput] | None = None
 
 
@@ -232,10 +233,11 @@ def delete_projections_milestone(
 @router.get("/projections/forecast")
 def get_projections_forecast(
     scope: str = Query(default="household"),
+    reinvest_dividends: bool = Query(default=True),
     ctx: ViewerContext = Depends(get_viewer_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return simulate_forecast(db, ctx, validate_scope(scope))
+    return simulate_forecast(db, ctx, validate_scope(scope), reinvest_dividends=reinvest_dividends)
 
 
 @router.post("/projections/simulate")
@@ -257,4 +259,5 @@ def post_projections_simulate(
         override_use_unified_return=payload.use_unified_return,
         override_unified_return_bps=payload.unified_return_bps,
         override_monthly_savings_minor=payload.monthly_savings_override_minor,
+        reinvest_dividends=payload.reinvest_dividends,
     )

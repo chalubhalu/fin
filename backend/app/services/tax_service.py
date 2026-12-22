@@ -91,6 +91,31 @@ def compute_tax_estimate(
     *,
     _include_reconciliation: bool = True,
 ) -> dict[str, Any]:
+    from app.services.read_cache import cached_call
+
+    return cached_call(
+        "tax_estimate",
+        ctx,
+        scope,
+        (id(db.get_bind()), tax_year, _include_reconciliation),
+        lambda: _compute_tax_estimate_uncached(
+            db,
+            ctx,
+            tax_year=tax_year,
+            scope=scope,
+            _include_reconciliation=_include_reconciliation,
+        ),
+    )
+
+
+def _compute_tax_estimate_uncached(
+    db: Session,
+    ctx: ViewerContext,
+    tax_year: int = 2026,
+    scope: ScopeType = "household",
+    *,
+    _include_reconciliation: bool = True,
+) -> dict[str, Any]:
     prof = get_or_create_tax_profile(db, ctx.household_id, tax_year)
     fed_table = get_federal_tax_table(tax_year)
     filing_status = normalize_filing_status(prof.filing_status)
