@@ -204,7 +204,7 @@ describe('v3.9.2 NotificationBell & Home Stale Banner Removal', () => {
         </QueryClientProvider>,
       );
 
-      await screen.findByText('Customize');
+      await screen.findByTestId('hero-net-worth');
       expect(container).not.toHaveTextContent('stale balances or pending updates');
     } finally {
       fetchSpy.mockRestore();

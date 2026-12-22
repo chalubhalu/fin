@@ -81,7 +81,8 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
   const toggleDashboardWidget = useUiStore((s) => s.toggleDashboardWidget);
   const resetDashboardLayout = useUiStore((s) => s.resetDashboardLayout);
   const queryClient = useQueryClient();
-  const [customizeMode, setCustomizeMode] = useState(false);
+  const customizeMode = useUiStore((s) => s.dashboardCustomizeMode);
+  const setCustomizeMode = useUiStore((s) => s.setDashboardCustomizeMode);
   const [mobileChartControlsOpen, setMobileChartControlsOpen] = useState(false);
   const [cfOptionsOpen, setCfOptionsOpen] = useState(false);
   const [allocationLens, setAllocationLens] = useState<'asset' | 'holdings'>('asset');
@@ -441,15 +442,13 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
         onNavigate={onNavigate}
       />
 
-      {/* Dashboard Customization Header Bar (v3.1.0 / v3.2.1 compact mobile) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 -mb-2">
-        <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-          {customizeMode
-            ? `Customizing layout · ${visibleWidgets.length} visible, ${hiddenWidgets.length} hidden`
-            : ''}
-        </div>
-        <div className="flex items-center gap-2">
-          {customizeMode && (
+      {/* Dashboard Customization Header Bar (v3.14.2: only visible when triggered from More/sidebar) */}
+      {customizeMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2 -mb-2">
+          <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            {`Customizing layout · ${visibleWidgets.length} visible, ${hiddenWidgets.length} hidden`}
+          </div>
+          <div className="flex items-center gap-2">
             <button
               type="button"
               data-testid="reset-dashboard-layout-btn"
@@ -464,24 +463,24 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
               <RotateCcw className="h-3.5 w-3.5" />
               <span>Reset Layout</span>
             </button>
-          )}
-          <button
-            type="button"
-            data-testid="customize-dashboard-btn"
-            aria-pressed={customizeMode}
-            onClick={() => setCustomizeMode((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer"
-            style={{
-              borderColor: customizeMode ? 'var(--brand-primary)' : 'var(--border-subtle)',
-              backgroundColor: customizeMode ? 'var(--brand-subtle)' : 'var(--bg-surface)',
-              color: customizeMode ? 'var(--brand-primary)' : 'var(--text-secondary)',
-            }}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>{customizeMode ? 'Done Customizing' : 'Customize'}</span>
-          </button>
+            <button
+              type="button"
+              data-testid="customize-dashboard-btn"
+              aria-pressed={true}
+              onClick={() => setCustomizeMode(false)}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer"
+              style={{
+                borderColor: 'var(--brand-primary)',
+                backgroundColor: 'var(--brand-subtle)',
+                color: 'var(--brand-primary)',
+              }}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>Done Customizing</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Customizable Widget Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { OverviewPage } from '../OverviewPage';
 import { DEFAULT_DASHBOARD_ORDER, useUiStore } from '../../../stores/ui-store';
@@ -119,11 +119,13 @@ function mockOverviewApi() {
 
 describe('v3.1.0 Overview Dashboard Customize Mode', () => {
   beforeEach(() => {
+    useUiStore.getState().setDashboardCustomizeMode(false);
     useUiStore.getState().resetDashboardLayout();
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    useUiStore.getState().setDashboardCustomizeMode(false);
     useUiStore.getState().resetDashboardLayout();
   });
 
@@ -144,7 +146,15 @@ describe('v3.1.0 Overview Dashboard Customize Mode', () => {
 
       expect(getRenderedOrder()).toEqual([...DEFAULT_DASHBOARD_ORDER]);
 
-      fireEvent.click(screen.getByTestId('customize-dashboard-btn'));
+      // v3.14.2: Customize button and Reset Layout toolbar are hidden on Home by default
+      expect(screen.queryByTestId('customize-dashboard-btn')).toBeNull();
+      expect(screen.queryByTestId('reset-dashboard-layout-btn')).toBeNull();
+
+      // Trigger customize mode via store (as More sheet / sidebar Customize Dashboard does)
+      act(() => {
+        useUiStore.getState().setDashboardCustomizeMode(true);
+      });
+      expect(screen.getByTestId('customize-dashboard-btn')).toHaveTextContent('Done Customizing');
       expect(screen.getByTestId('hidden-widgets-tray')).toBeInTheDocument();
 
       // Move cashflow_snapshot up to position 0
@@ -187,6 +197,11 @@ describe('v3.1.0 Overview Dashboard Customize Mode', () => {
       // Reset layout restores default order
       fireEvent.click(screen.getByTestId('reset-dashboard-layout-btn'));
       expect(getRenderedOrder()).toEqual([...DEFAULT_DASHBOARD_ORDER]);
+
+      // Done Customizing exits customize mode and hides the toolbar again
+      fireEvent.click(screen.getByTestId('customize-dashboard-btn'));
+      expect(useUiStore.getState().dashboardCustomizeMode).toBe(false);
+      expect(screen.queryByTestId('customize-dashboard-btn')).toBeNull();
 
       // SEC-08 check: fin-ui-prefs persists only widget IDs, no financial values
       const rawPrefs = localStorage.getItem('fin-ui-prefs') ?? '';

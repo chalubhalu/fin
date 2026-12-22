@@ -2,6 +2,12 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.14.2] - 2026-12-21
+
+### Fixed
+- **Overview Customize Button Hidden by Default (`frontend/src/features/overview/OverviewPage.tsx`):**
+  - Replaced leftover local `useState(false)` with `useUiStore.dashboardCustomizeMode` / `setDashboardCustomizeMode` and wrapped the entire top customize toolbar (`Reset Layout` + `Done Customizing`) in `{customizeMode && (...)}` so no Customize button or empty toolbar row renders on Home unless launched from **More** (mobile) or the desktop sidebar footer.
+
 ## [3.14.1] - 2026-12-21
 
 ### Fixed
