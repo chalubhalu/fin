@@ -121,15 +121,7 @@ export function CashflowPage({
           ? 12
           : 1
       : cfMonths;
-  const effectiveMonth = (() => {
-    if (viz !== 'bars' || spendPeriod === 'monthly') return month;
-    const [yStr, mStr] = month.split('-');
-    const yr = Number(yStr) || new Date().getFullYear();
-    const mon = Number(mStr) || 1;
-    if (spendPeriod === 'annual') return `${yr}-12`;
-    const qEndMon = Math.floor((mon - 1) / 3) * 3 + 3;
-    return `${yr}-${String(qEndMon).padStart(2, '0')}`;
-  })();
+  const effectiveMonth = month;
 
   const summaryQuery = useQuery({
     queryKey: ['cashflow', scope, effectiveMonth, effectiveMonths, cfSource, includeTransfers],
@@ -583,8 +575,20 @@ export function CashflowPage({
               className="rounded-[14px] border p-4"
               style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
             >
-              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Income
+              <div className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+                <span>Income</span>
+                {summary?.income_source === 'ytd_paystubs' && (
+                  <span
+                    data-testid="cashflow-ytd-badge"
+                    className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--bg-surface-subtle)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    W-2 / YTD
+                  </span>
+                )}
               </div>
               <div className="text-xl font-semibold mt-1" style={{ color: 'var(--fin-gain)' }}>
                 <SensitiveValue kind="money" amountMinor={summary?.income_minor ?? 0} />

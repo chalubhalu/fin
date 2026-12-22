@@ -73,17 +73,12 @@ export function FederalStateTaxCard({
             onChange={setTab}
             options={[
               { value: 'federal', label: 'Federal' },
-              { value: 'state', label: 'State' },
+              {
+                value: 'state',
+                label: stateCode && stateCode !== 'NONE' ? `State (${stateCode})` : 'State',
+              },
             ]}
           />
-          {tab === 'state' && (
-            <span
-              className="text-xs font-semibold border-b-2 pb-0.5"
-              style={{ borderColor: 'var(--brand-primary)', color: 'var(--brand-primary)' }}
-            >
-              {stateCode}
-            </span>
-          )}
         </div>
       </div>
 

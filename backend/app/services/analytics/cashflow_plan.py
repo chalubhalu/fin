@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
@@ -25,6 +25,7 @@ from app.services.analytics.shared import (
     _is_equity_trade_text,
     _is_rsu_vest_text,
     _is_schwab_or_equity_account,
+    _resolve_cashflow_window,
 )
 
 
@@ -126,20 +127,22 @@ def _build_plan_cashflow_summary(
     scope: ScopeType,
     month: str,
     include_transfers: bool,
+    months: int = 1,
 ) -> dict:
     from app.services.cashflow_service import get_cashflow_model
 
+    span = max(1, int(months or 1))
     cf = get_cashflow_model(db, ctx, scope=scope)
     summ = cf["summary"]
-    gross_m = int(summ.get("monthly_gross_income_minor", 0))
-    tax_m = int(summ.get("monthly_tax_minor", 0))
-    pretax_m = sum(int(i.get("pretax_deductions_monthly_minor", 0)) for i in cf.get("income_streams", []))
+    gross_m = int(summ.get("monthly_gross_income_minor", 0)) * span
+    tax_m = int(summ.get("monthly_tax_minor", 0)) * span
+    pretax_m = sum(int(i.get("pretax_deductions_monthly_minor", 0)) for i in cf.get("income_streams", [])) * span
     tax_and_pretax = tax_m + pretax_m
-    net_m = int(summ.get("monthly_net_income_minor", summ.get("monthly_income_minor", 0)))
+    net_m = int(summ.get("monthly_net_income_minor", summ.get("monthly_income_minor", 0))) * span
 
-    fixed_m = int(summ.get("monthly_fixed_minor", 0))
-    ev_m = int(summ.get("monthly_everyday_typical_minor", 0))
-    spor_m = int(summ.get("monthly_sporadic_minor", 0))
+    fixed_m = int(summ.get("monthly_fixed_minor", 0)) * span
+    ev_m = int(summ.get("monthly_everyday_typical_minor", 0)) * span
+    spor_m = int(summ.get("monthly_sporadic_minor", 0)) * span
     expense_m = fixed_m + ev_m + spor_m
     surplus_m = net_m - expense_m
 
@@ -192,7 +195,7 @@ def _build_plan_cashflow_summary(
 
     accounts = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
     inflow_streams = [
-        (idx, inc, int(inc.get("gross_monthly_minor") or inc.get("monthly_equivalent_minor") or 0))
+        (idx, inc, int(inc.get("gross_monthly_minor") or inc.get("monthly_equivalent_minor") or 0) * span)
         for idx, inc in enumerate(cf.get("income_streams", []))
         if int(inc.get("gross_monthly_minor") or inc.get("monthly_equivalent_minor") or 0) > 0
     ]
@@ -206,7 +209,7 @@ def _build_plan_cashflow_summary(
 
     plan_children: list[dict[str, Any]] = []
     for g_idx, (_gkey, items) in enumerate(grouped_plan_allocs.items()):
-        grp_amt = sum(int(it.get("monthly_amount_minor") or 0) for it in items)
+        grp_amt = sum(int(it.get("monthly_amount_minor") or 0) for it in items) * span
         if grp_amt <= 0:
             continue
         acc_id = items[0].get("target_account_id") or None
@@ -239,10 +242,13 @@ def _build_plan_cashflow_summary(
             }
         )
 
-    employer_match_total = sum(
-        int(al.get("monthly_amount_minor") or 0)
-        for al in raw_allocs
-        if str(al.get("source") or "") == "employer_match"
+    employer_match_total = (
+        sum(
+            int(al.get("monthly_amount_minor") or 0)
+            for al in raw_allocs
+            if str(al.get("source") or "") == "employer_match"
+        )
+        * span
     )
     planned_alloc_total = sum(ch["amount_minor"] for ch in plan_children)
     employee_alloc_total = planned_alloc_total - employer_match_total
@@ -307,7 +313,7 @@ def _build_plan_cashflow_summary(
             sankey_links.append({"source": root_hub, "target": "out-expenses", "amount_minor": expense_m})
 
             for f_idx, fx in enumerate(cf.get("fixed_expenses", [])):
-                f_amt = int(fx.get("monthly_amount_minor", 0))
+                f_amt = int(fx.get("monthly_amount_minor", 0)) * span
                 if f_amt > 0:
                     sub_id = f"sub-fixed-{f_idx}"
                     _add_node(sub_id, str(fx.get("name") or fx.get("category") or "Fixed"), 3 + lvl_off, "subcategory", f_amt, "#FB923C")
@@ -318,7 +324,7 @@ def _build_plan_cashflow_summary(
                 if ev_cats:
                     top_ev_sum = 0
                     for c_idx, ec in enumerate(ev_cats[:4]):
-                        c_amt = int(ec.get("typical_minor", 0))
+                        c_amt = int(ec.get("typical_minor", 0)) * span
                         top_ev_sum += c_amt
                         sub_id = f"sub-ev-{c_idx}"
                         _add_node(sub_id, str(ec.get("name") or "Living"), 3 + lvl_off, "subcategory", c_amt, "#FBBF24")
@@ -375,16 +381,16 @@ def _build_plan_cashflow_summary(
             )
         )
 
-    year_s, mon_s = month.split("-")
-    year_i, mon_i = int(year_s), int(mon_s)
-    p_start = date(year_i, mon_i, 1)
-    p_end = (date(year_i + 1, 1, 1) if mon_i == 12 else date(year_i, mon_i + 1, 1)) - timedelta(days=1)
+    p_start, p_end_excl = _resolve_cashflow_window(month, span)
+    p_end = p_end_excl - timedelta(days=1)
 
     return {
         "month": month,
         "period_start": p_start.isoformat(),
         "period_end": p_end.isoformat(),
+        "period_months": span,
         "data_source": "plan",
+        "income_source": "plan",
         "include_transfers": include_transfers,
         "income_minor": net_m,
         "expense_minor": expense_m,

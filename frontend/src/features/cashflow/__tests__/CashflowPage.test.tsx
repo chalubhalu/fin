@@ -228,4 +228,125 @@ describe('v3.0.1 CashflowPage Category Bars Dark Mode Visibility', () => {
       qc.clear();
     }
   });
+
+  it('v3.16.0: keeps selected month on Monthly -> Quarterly -> Annual transitions and renders W-2 / YTD badge', async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/cashflow/summary')) {
+        requestedUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            month: '2026-07',
+            data_source: 'actuals',
+            income_source: 'ytd_paystubs',
+            period_months: 1,
+            income_minor: 1_800_000,
+            expense_minor: -800_000,
+            net_cashflow_minor: 1_000_000,
+            savings_rate_bps: 5556,
+            by_category: [
+              { category_id: 'c-1', category_name: 'Housing', group_type: 'expense', amount_minor: -800_000 },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/budgets/flex')) {
+        return new Response(
+          JSON.stringify({
+            month: '2026-07',
+            scope: 'household',
+            days_in_month: 31,
+            day_of_month: 15,
+            expected_pace_bps: 5000,
+            expected_income_minor: 1_800_000,
+            actual_income_minor: 1_800_000,
+            total_budgeted_minor: 800_000,
+            total_spent_minor: 800_000,
+            flexible_target_minor: 300_000,
+            flexible_spent_minor: 300_000,
+            safe_to_spend_minor: 0,
+            buckets: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/cashflow/audit')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            month: '2026-07',
+            period_start: '2026-07-01',
+            period_end: '2026-07-31',
+            status: 'healthy',
+            checks_passed: 6,
+            checks_total: 6,
+            flags: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/cashflow/model')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            income_streams: [],
+            fixed_expenses: [],
+            everyday_expenses: { low_minor: 0, typical_minor: 0, high_minor: 0, categories: [] },
+            sporadic_buckets: [],
+            investment_allocations: [],
+            summary: {
+              monthly_income_minor: 0,
+              monthly_fixed_minor: 0,
+              monthly_everyday_low_minor: 0,
+              monthly_everyday_typical_minor: 0,
+              monthly_everyday_high_minor: 0,
+              monthly_sporadic_minor: 0,
+              projected_monthly_savings_low_minor: 0,
+              projected_monthly_savings_typical_minor: 0,
+              projected_monthly_savings_high_minor: 0,
+              savings_rate_typical_bps: 0,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <CashflowPage />
+        </QueryClientProvider>,
+      );
+
+      fireEvent.click(screen.getByText('Category Bars'));
+      expect(await screen.findByTestId('cashflow-ytd-badge')).toHaveTextContent('W-2 / YTD');
+
+      const initialUrl = requestedUrls[0] ?? '';
+      const initialMonth = new URLSearchParams(initialUrl.split('?')[1] ?? '').get('month');
+      expect(initialMonth).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('radio', { name: 'Quarterly' }));
+      fireEvent.click(screen.getByRole('radio', { name: 'Annual' }));
+
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      const hasQuarterlySameMonth = requestedUrls.some(
+        (u) => u.includes(`month=${initialMonth}`) && u.includes('months=3'),
+      );
+      const hasAnnualSameMonth = requestedUrls.some(
+        (u) => u.includes(`month=${initialMonth}`) && u.includes('months=12'),
+      );
+      expect(hasQuarterlySameMonth).toBe(true);
+      expect(hasAnnualSameMonth).toBe(true);
+    } finally {
+      qc.clear();
+    }
+  });
 });

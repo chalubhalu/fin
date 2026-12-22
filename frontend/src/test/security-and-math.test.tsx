@@ -973,7 +973,7 @@ describe('v1.0.0 Flagship Executive Dashboard & Alphanso/Monarch Widgets', () =>
       />,
     );
     expect(screen.getByTestId('federal-state-tax-card')).toHaveTextContent('19.02%');
-    fireEvent.click(screen.getByRole('radio', { name: 'State' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'State (CA)' }));
     expect(screen.getByTestId('federal-state-tax-card')).toHaveTextContent('8.49%');
 
     const ev = UpcomingEventsResponseSchema.parse({

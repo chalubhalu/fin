@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.db.models import (
     Account,
     Category,
+    PaystubSnapshot,
     Transaction,
 )
 from app.db.repository import (
@@ -76,6 +77,13 @@ def _cashflow_state_stamp(db: Session, ctx: ViewerContext) -> tuple[Any, ...]:
             func.coalesce(func.sum(cast(Account.is_hidden, Integer)), 0),
         ).where(Account.household_id == ctx.household_id)
     ).one()
+    ps_row = db.execute(
+        select(
+            func.count(PaystubSnapshot.id),
+            func.max(PaystubSnapshot.created_at),
+            func.coalesce(func.sum(PaystubSnapshot.ytd_gross_minor), 0),
+        ).where(PaystubSnapshot.household_id == ctx.household_id)
+    ).one()
     return (
         int(tx_row[0] or 0),
         tx_row[1],
@@ -90,7 +98,156 @@ def _cashflow_state_stamp(db: Session, ctx: ViewerContext) -> tuple[Any, ...]:
         int(acc_row[2] or 0),
         int(acc_row[3] or 0),
         int(acc_row[4] or 0),
+        int(ps_row[0] or 0),
+        ps_row[1],
+        int(ps_row[2] or 0),
     )
+
+
+def _compute_ytd_monthly_income_breakdown(
+    db: Session,
+    ctx: ViewerContext,
+    scope: ScopeType,
+    target_year: int,
+) -> dict[str, Any]:
+    """Compute consistent monthly W-2 take-home, RSU net, and payroll retirement flows from latest PaystubSnapshots."""
+    base_cond = PaystubSnapshot.household_id == ctx.household_id
+    if scope == "mine":
+        base_cond = and_(base_cond, PaystubSnapshot.partner_user_id == ctx.user_id)
+    elif scope == "partner":
+        base_cond = and_(base_cond, PaystubSnapshot.partner_user_id != ctx.user_id)
+
+    stubs = list(
+        db.scalars(
+            select(PaystubSnapshot)
+            .where(and_(base_cond, PaystubSnapshot.tax_year == target_year))
+            .order_by(PaystubSnapshot.pay_date.desc(), PaystubSnapshot.created_at.desc())
+        )
+    )
+    if not stubs:
+        stubs = list(
+            db.scalars(
+                select(PaystubSnapshot)
+                .where(base_cond)
+                .order_by(
+                    PaystubSnapshot.tax_year.desc(),
+                    PaystubSnapshot.pay_date.desc(),
+                    PaystubSnapshot.created_at.desc(),
+                )
+            )
+        )
+
+    latest_by_partner: dict[str, PaystubSnapshot] = {}
+    for s in stubs:
+        if s.partner_user_id not in latest_by_partner:
+            latest_by_partner[s.partner_user_id] = s
+
+    annual_gross = 0
+    annual_taxes = 0
+    annual_pretax = 0
+    annual_401k = 0
+    annual_hsa = 0
+    annual_aftertax_401k = 0
+    annual_er_match = 0
+    total_rsu_net = 0
+    source_doc_id: str | None = None
+    source_doc_title: str | None = None
+
+    for s in latest_by_partner.values():
+        if source_doc_id is None and s.source_document_id:
+            source_doc_id = s.source_document_id
+            source_doc_title = s.source_document_title
+        as_is = bool(s.is_full_year_summary) or (s.periods_elapsed >= s.pay_periods_per_year)
+        periods_per_yr = max(1, int(s.pay_periods_per_year or 24))
+        periods_el = max(1, int(s.periods_elapsed or 1))
+
+        def _val(ytd: int) -> int:
+            if as_is:
+                return int(ytd or 0)
+            return int(
+                (Decimal(int(ytd or 0)) * Decimal(periods_per_yr) / Decimal(periods_el)).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_EVEN
+                )
+            )
+
+        has_itemized = any(
+            int(v or 0) > 0
+            for v in (
+                s.ytd_regular_minor,
+                s.ytd_bonus_minor,
+                s.ytd_rsu_minor,
+                s.ytd_hsa_er_seed_minor,
+                s.ytd_imputed_minor,
+            )
+        )
+        if has_itemized:
+            p_gross = (
+                _val(s.ytd_regular_minor)
+                + int(s.ytd_bonus_minor or 0)
+                + int(s.ytd_rsu_minor or 0)
+                + int(s.ytd_hsa_er_seed_minor or 0)
+                + int(s.ytd_imputed_minor or 0)
+            )
+        else:
+            p_gross = _val(s.ytd_gross_minor)
+
+        p_taxes = (
+            _val(s.ytd_fed_withheld_minor)
+            + _val(s.ytd_ca_withheld_minor)
+            + _val(s.ytd_ss_withheld_minor)
+            + _val(s.ytd_medicare_withheld_minor)
+            + _val(s.ytd_ca_vpdi_withheld_minor)
+        )
+        p_401k = _val(s.ytd_pretax_401k_minor)
+        p_hsa = _val(s.ytd_pretax_hsa_minor)
+        p_health_fsa = _val(s.ytd_pretax_health_fsa_minor)
+        p_pretax = p_401k + p_hsa + p_health_fsa
+        p_aftertax = _val(s.ytd_aftertax_401k_minor)
+        p_er_match = _val(s.ytd_employer_401k_match_minor)
+        p_rsu_gross = int(s.ytd_rsu_minor or 0)
+
+        eff_rate = (Decimal(p_taxes) / Decimal(p_gross)) if p_gross > 0 else Decimal("0")
+        p_rsu_net = (
+            max(
+                0,
+                int((Decimal(p_rsu_gross) * (Decimal("1") - eff_rate)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)),
+            )
+            if p_rsu_gross > 0
+            else 0
+        )
+
+        annual_gross += p_gross
+        annual_taxes += p_taxes
+        annual_pretax += p_pretax
+        annual_401k += p_401k
+        annual_hsa += p_hsa
+        annual_aftertax_401k += p_aftertax
+        annual_er_match += p_er_match
+        total_rsu_net += p_rsu_net
+
+    monthly_payroll_retirement_minor = int(
+        (Decimal(annual_401k + annual_hsa + annual_aftertax_401k + annual_er_match) / Decimal("12")).quantize(
+            Decimal("1"), rounding=ROUND_HALF_EVEN
+        )
+    )
+    monthly_rsu_minor = int(
+        (Decimal(total_rsu_net) / Decimal("12")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)
+    )
+    monthly_net_total = int(
+        (Decimal(max(0, annual_gross - annual_taxes - annual_pretax - annual_aftertax_401k)) / Decimal("12")).quantize(
+            Decimal("1"), rounding=ROUND_HALF_EVEN
+        )
+    )
+    monthly_salary_net_minor = max(0, monthly_net_total - monthly_rsu_minor)
+    has_paystubs = (monthly_salary_net_minor + monthly_rsu_minor + monthly_payroll_retirement_minor) > 0
+    return {
+        "has_paystubs": has_paystubs,
+        "monthly_salary_net_minor": monthly_salary_net_minor,
+        "monthly_rsu_minor": monthly_rsu_minor,
+        "monthly_payroll_retirement_minor": monthly_payroll_retirement_minor,
+        "source_document_id": source_doc_id,
+        "source_document_title": source_doc_title,
+    }
 
 
 def compute_cashflow_summary(
@@ -103,7 +260,7 @@ def compute_cashflow_summary(
     source: str = "auto",
 ) -> dict:
     if source == "plan":
-        return _build_plan_cashflow_summary(db, ctx, scope, month, include_transfers)
+        return _build_plan_cashflow_summary(db, ctx, scope, month, include_transfers, months=max(1, months or 1))
 
     from app.services.read_cache import cached_call
 
@@ -161,14 +318,16 @@ def _compute_cashflow_summary_uncached(
 
     if not acc_ids:
         if source == "auto":
-            plan = _build_plan_cashflow_summary(db, ctx, scope, month, include_transfers)
+            plan = _build_plan_cashflow_summary(db, ctx, scope, month, include_transfers, months=span)
             if plan["sankey_nodes"]:
                 return plan
         return {
             "month": month,
             "period_start": start.isoformat(),
             "period_end": (end - timedelta(days=1)).isoformat(),
+            "period_months": span,
             "data_source": "actuals",
+            "income_source": "transactions",
             "include_transfers": include_transfers,
             "income_minor": 0,
             "expense_minor": 0,
@@ -196,7 +355,7 @@ def _compute_cashflow_summary_uncached(
 
     txs = list(db.scalars(select(Transaction).where(and_(*tx_conds))))
     if not txs and source == "auto":
-        plan = _build_plan_cashflow_summary(db, ctx, scope, month, include_transfers)
+        plan = _build_plan_cashflow_summary(db, ctx, scope, month, include_transfers, months=span)
         if plan["sankey_nodes"]:
             return plan
     cats = {c.id: c for c in db.scalars(select(Category).where(Category.household_id == ctx.household_id))}
@@ -343,23 +502,13 @@ def _compute_cashflow_summary_uncached(
                     expense_txs_by_cat[exp_cat_key].append(tx.id)
         by_cat[tx.category_id] += amt
 
-    # Surface RSU/equity vesting rows on investment accounts not already counted in txs
-    for itx in inv_vest_txs:
-        if itx.id in tx_id_set:
-            continue
-        acc = acc_map[itx.account_id]
-        split_bps = get_account_split_bps(db, acc, ctx.user_id, scope)
-        amt = attribute_minor(itx.amount_minor, split_bps)
-        if amt <= 0:
-            continue
-        income_minor += amt
-        income_by_bucket["RSU / Equity Vesting"] += amt
-        income_cats_by_bucket["RSU / Equity Vesting"].add(itx.category_id or "__uncategorized__")
-        if len(income_txs_by_bucket["RSU / Equity Vesting"]) < 200:
-            income_txs_by_bucket["RSU / Equity Vesting"].append(itx.id)
-        if len(all_tx_ids) < 200:
-            all_tx_ids.append(itx.id)
-        by_cat[itx.category_id] += amt
+    target_year = (end - timedelta(days=1)).year
+    ytd_breakdown = (
+        _compute_ytd_monthly_income_breakdown(db, ctx, scope, target_year)
+        if source == "auto"
+        else {"has_paystubs": False}
+    )
+    use_ytd_income = bool(source == "auto" and ytd_breakdown.get("has_paystubs"))
 
     from app.services.cashflow_service import compute_final_destination_savings_flows
 
@@ -367,71 +516,117 @@ def _compute_cashflow_summary_uncached(
     total_dest_flows = sum(int(f["amount_minor"]) for f in dest_flows)
 
     income_meta_by_bucket: dict[str, dict[str, Any]] = {}
-    model_payroll_flows = [
-        f for f in dest_flows if int(f.get("off_bank_payroll_minor") or 0) > 0 and f.get("provenance") in ("model", "model_ytd")
-    ]
-    tier2_payroll_amt = sum(int(f.get("off_bank_payroll_minor") or 0) for f in model_payroll_flows)
-    tier2_rsu_amt = sum(int(f.get("off_bank_rsu_minor") or 0) for f in dest_flows)
-    if tier2_payroll_amt > 0:
-        p_doc_id = next((f.get("source_document_id") for f in model_payroll_flows if f.get("source_document_id")), None)
-        p_doc_title = next((f.get("source_document_title") for f in model_payroll_flows if f.get("source_document_title")), None)
-        p_items = [
-            it
-            for f in model_payroll_flows
-            for it in (f.get("model_items") or [])
-            if it.get("source") in ("payroll_pretax", "payroll_aftertax", "employer_match")
-        ]
-        income_minor += tier2_payroll_amt
-        income_by_bucket["Payroll Retirement & HSA"] += tier2_payroll_amt
-        income_meta_by_bucket["Payroll Retirement & HSA"] = {
-            "provenance": "model_ytd" if p_doc_id else "model",
-            "source_document_id": p_doc_id,
-            "source_document_title": p_doc_title,
-            "model_items": p_items,
+    if use_ytd_income:
+        # Replace erratic bank payroll / RSU deposit buckets with consistent duration-scaled W-2/YTD buckets
+        for bkt_key in ("Salary & Payroll", "RSU / Equity Vesting", "Payroll Retirement & HSA"):
+            income_by_bucket.pop(bkt_key, None)
+            income_cats_by_bucket.pop(bkt_key, None)
+            income_txs_by_bucket.pop(bkt_key, None)
+
+        ytd_meta = {
+            "provenance": "model_ytd",
+            "source_document_id": ytd_breakdown.get("source_document_id"),
+            "source_document_title": ytd_breakdown.get("source_document_title"),
+            "model_items": [],
         }
+        sal_amt = int(ytd_breakdown["monthly_salary_net_minor"]) * span
+        if sal_amt > 0:
+            income_by_bucket["Salary & Payroll"] = sal_amt
+            income_meta_by_bucket["Salary & Payroll"] = dict(ytd_meta)
+        rsu_amt = int(ytd_breakdown["monthly_rsu_minor"]) * span
+        if rsu_amt > 0:
+            income_by_bucket["RSU / Equity Vesting"] = rsu_amt
+            income_meta_by_bucket["RSU / Equity Vesting"] = dict(ytd_meta)
+        ret_amt = int(ytd_breakdown["monthly_payroll_retirement_minor"]) * span
+        if ret_amt > 0:
+            income_by_bucket["Payroll Retirement & HSA"] = ret_amt
+            income_meta_by_bucket["Payroll Retirement & HSA"] = dict(ytd_meta)
+
+        income_minor = sum(income_by_bucket.values())
     else:
-        paystub_payroll_flows = [
-            f for f in dest_flows if int(f.get("off_bank_payroll_minor") or 0) > 0 and f.get("provenance") == "paystub"
+        # Surface RSU/equity vesting rows on investment accounts not already counted in txs
+        for itx in inv_vest_txs:
+            if itx.id in tx_id_set:
+                continue
+            acc = acc_map[itx.account_id]
+            split_bps = get_account_split_bps(db, acc, ctx.user_id, scope)
+            amt = attribute_minor(itx.amount_minor, split_bps)
+            if amt <= 0:
+                continue
+            income_minor += amt
+            income_by_bucket["RSU / Equity Vesting"] += amt
+            income_cats_by_bucket["RSU / Equity Vesting"].add(itx.category_id or "__uncategorized__")
+            if len(income_txs_by_bucket["RSU / Equity Vesting"]) < 200:
+                income_txs_by_bucket["RSU / Equity Vesting"].append(itx.id)
+            if len(all_tx_ids) < 200:
+                all_tx_ids.append(itx.id)
+            by_cat[itx.category_id] += amt
+
+        model_payroll_flows = [
+            f for f in dest_flows if int(f.get("off_bank_payroll_minor") or 0) > 0 and f.get("provenance") in ("model", "model_ytd")
         ]
-        paystub_payroll_amt = sum(int(f.get("off_bank_payroll_minor") or 0) for f in paystub_payroll_flows)
-        if paystub_payroll_amt > 0 and total_dest_flows > max(0, income_minor - expense_minor):
-            income_minor += paystub_payroll_amt
-            income_by_bucket["Payroll Retirement & HSA"] += paystub_payroll_amt
+        tier2_payroll_amt = sum(int(f.get("off_bank_payroll_minor") or 0) for f in model_payroll_flows)
+        tier2_rsu_amt = sum(int(f.get("off_bank_rsu_minor") or 0) for f in dest_flows)
+        if tier2_payroll_amt > 0:
+            p_doc_id = next((f.get("source_document_id") for f in model_payroll_flows if f.get("source_document_id")), None)
+            p_doc_title = next((f.get("source_document_title") for f in model_payroll_flows if f.get("source_document_title")), None)
+            p_items = [
+                it
+                for f in model_payroll_flows
+                for it in (f.get("model_items") or [])
+                if it.get("source") in ("payroll_pretax", "payroll_aftertax", "employer_match")
+            ]
+            income_minor += tier2_payroll_amt
+            income_by_bucket["Payroll Retirement & HSA"] += tier2_payroll_amt
             income_meta_by_bucket["Payroll Retirement & HSA"] = {
-                "provenance": "paystub",
-                "source_document_id": None,
-                "source_document_title": None,
-                "model_items": [],
+                "provenance": "model_ytd" if p_doc_id else "model",
+                "source_document_id": p_doc_id,
+                "source_document_title": p_doc_title,
+                "model_items": p_items,
+            }
+        else:
+            paystub_payroll_flows = [
+                f for f in dest_flows if int(f.get("off_bank_payroll_minor") or 0) > 0 and f.get("provenance") == "paystub"
+            ]
+            paystub_payroll_amt = sum(int(f.get("off_bank_payroll_minor") or 0) for f in paystub_payroll_flows)
+            if paystub_payroll_amt > 0 and total_dest_flows > max(0, income_minor - expense_minor):
+                income_minor += paystub_payroll_amt
+                income_by_bucket["Payroll Retirement & HSA"] += paystub_payroll_amt
+                income_meta_by_bucket["Payroll Retirement & HSA"] = {
+                    "provenance": "paystub",
+                    "source_document_id": None,
+                    "source_document_title": None,
+                    "model_items": [],
+                }
+
+        if tier2_rsu_amt > 0 and income_by_bucket.get("RSU / Equity Vesting", 0) == 0:
+            rsu_flows = [f for f in dest_flows if int(f.get("off_bank_rsu_minor") or 0) > 0]
+            r_doc_id = next((f.get("source_document_id") for f in rsu_flows if f.get("source_document_id")), None)
+            r_doc_title = next((f.get("source_document_title") for f in rsu_flows if f.get("source_document_title")), None)
+            r_items = [
+                it
+                for f in rsu_flows
+                for it in (f.get("model_items") or [])
+                if it.get("source") == "payroll_rsu"
+            ]
+            income_minor += tier2_rsu_amt
+            income_by_bucket["RSU / Equity Vesting"] += tier2_rsu_amt
+            income_meta_by_bucket["RSU / Equity Vesting"] = {
+                "provenance": "model_ytd" if r_doc_id else "model",
+                "source_document_id": r_doc_id,
+                "source_document_title": r_doc_title,
+                "model_items": r_items,
             }
 
-    if tier2_rsu_amt > 0 and income_by_bucket.get("RSU / Equity Vesting", 0) == 0:
-        rsu_flows = [f for f in dest_flows if int(f.get("off_bank_rsu_minor") or 0) > 0]
-        r_doc_id = next((f.get("source_document_id") for f in rsu_flows if f.get("source_document_id")), None)
-        r_doc_title = next((f.get("source_document_title") for f in rsu_flows if f.get("source_document_title")), None)
-        r_items = [
-            it
-            for f in rsu_flows
-            for it in (f.get("model_items") or [])
-            if it.get("source") == "payroll_rsu"
-        ]
-        income_minor += tier2_rsu_amt
-        income_by_bucket["RSU / Equity Vesting"] += tier2_rsu_amt
-        income_meta_by_bucket["RSU / Equity Vesting"] = {
-            "provenance": "model_ytd" if r_doc_id else "model",
-            "source_document_id": r_doc_id,
-            "source_document_title": r_doc_title,
-            "model_items": r_items,
-        }
+        # Paystub RSU fallback when no RSU vest tx was recorded in [start, end) and Tier 2 did not provide RSU
+        if income_by_bucket.get("RSU / Equity Vesting", 0) == 0:
+            from app.services.cashflow_service import infer_monthly_investment_flows
 
-    # Paystub RSU fallback when no RSU vest tx was recorded in [start, end) and Tier 2 did not provide RSU
-    if income_by_bucket.get("RSU / Equity Vesting", 0) == 0:
-        from app.services.cashflow_service import infer_monthly_investment_flows
-
-        for flow in infer_monthly_investment_flows(db, ctx, scope=scope, months=span):
-            if "Paystub RSU" in flow.get("basis_label", "") and int(flow.get("monthly_amount_minor", 0)) > 0:
-                rsu_amt = int(flow["monthly_amount_minor"]) * span
-                income_minor += rsu_amt
-                income_by_bucket["RSU / Equity Vesting"] += rsu_amt
+            for flow in infer_monthly_investment_flows(db, ctx, scope=scope, months=span):
+                if "Paystub RSU" in flow.get("basis_label", "") and int(flow.get("monthly_amount_minor", 0)) > 0:
+                    rsu_amt = int(flow["monthly_amount_minor"]) * span
+                    income_minor += rsu_amt
+                    income_by_bucket["RSU / Equity Vesting"] += rsu_amt
 
     net_cashflow_minor = income_minor - expense_minor
     savings_rate_bps = None
@@ -814,7 +1009,9 @@ def _compute_cashflow_summary_uncached(
         "month": month,
         "period_start": start.isoformat(),
         "period_end": (end - timedelta(days=1)).isoformat(),
+        "period_months": span,
         "data_source": "actuals",
+        "income_source": "ytd_paystubs" if use_ytd_income else "transactions",
         "include_transfers": include_transfers,
         "income_minor": income_minor,
         "expense_minor": expense_minor,

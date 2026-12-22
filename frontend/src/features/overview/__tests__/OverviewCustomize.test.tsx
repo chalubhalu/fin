@@ -228,6 +228,16 @@ describe('v3.1.0 Overview Dashboard Customize Mode', () => {
 
       // v3.12.0: Account-type gauge removed
       expect(screen.queryByTestId('gauge-account-type')).toBeNull();
+
+      // v3.16.0: Cash Flow MonthPicker & Duration Select are visible upfront without clicking Options
+      expect(screen.getByTestId('overview-cf-month-picker')).toBeInTheDocument();
+      expect(screen.getByLabelText('Cash flow timeframe')).toBeInTheDocument();
+      expect(screen.queryByTestId('overview-cf-options-drawer')).toBeNull();
+
+      fireEvent.click(screen.getByTestId('overview-cf-options-toggle'));
+      const cfDrawer = screen.getByTestId('overview-cf-options-drawer');
+      expect(cfDrawer).toHaveTextContent('Include transfers');
+      expect(screen.getByTestId('overview-cf-modeler-link')).toHaveTextContent('Open Modeler');
     } finally {
       qc.clear();
     }

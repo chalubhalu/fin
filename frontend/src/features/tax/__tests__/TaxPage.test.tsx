@@ -408,6 +408,13 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('tooltip')).toBeNull();
 
+    // v3.16.0: State code is inline inside the segmented control label with zero extra vertical row
+    const stateTabBtn = screen.getByRole('radio', { name: 'State (CA)' });
+    expect(stateTabBtn).toBeInTheDocument();
+    fireEvent.click(stateTabBtn);
+    expect(screen.queryByText(/^CA$/)).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'Federal' }));
+
     // Tap/click opens tooltip
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute('aria-expanded', 'true');

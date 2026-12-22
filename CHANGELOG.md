@@ -2,6 +2,24 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.16.0] - 2026-12-21
+
+### Fixed
+- **Cashflow W-2/YTD Income Reconciliation & Monthly Consistency (`backend/app/services/analytics/cashflow_sankey.py`, `cashflow_plan.py`):**
+  - Added `_compute_ytd_monthly_income_breakdown()` using the same `latest_by_partner` rule as Taxes so `source="auto"` derives steady, duration-scaled monthly `Salary & Payroll`, `RSU / Equity Vesting` (net of proportional effective tax), and `Payroll Retirement & HSA` from uploaded W-2/YTD paystubs instead of erratic bank deposits or lumpy RSU vests (while preserving actual bank expenses & non-payroll dividend/other income).
+  - Fingerprinted `PaystubSnapshot` in `_cashflow_state_stamp` so uploading/updating paystubs immediately invalidates `_CASHFLOW_SUMMARY_CACHE`.
+  - Fixed `_build_plan_cashflow_summary` to accept `months` (`span`) and scale all plan flows strictly `1×`/`3×`/`6×`/`12×`, returning `income_source` (`ytd_paystubs` | `transactions` | `plan`) and `period_months`.
+- **Cashflow Duration Scaling & KPI Math (`frontend/src/features/cashflow/CashflowPage.tsx`, `OverviewPage.tsx`):**
+  - Removed future-month `-12` / quarter-end snapping in `CashflowPage.tsx` so `Monthly` (`1m`), `Quarterly` (`3m`), and `Annual` (`12m`) always trail the selected `month`.
+  - Fixed Overview Cash Flow KPI card to display `cf.income_minor` and `Math.abs(cf.expense_minor)` so `Income − Expenses === Net` always holds across every timeframe.
+- **Zero Layout Shift on Taxes `Federal` ↔ `State` Toggle (`frontend/src/components/widgets/FederalStateTaxCard.tsx`):**
+  - Moved the dynamic state code (`State (CA)`) directly inside the `SegmentedControl` option label and removed the conditional row below it so toggling tabs never shifts vertical layout.
+
+### Improved
+- **Upfront Overview Cash Flow Time Controls (`frontend/src/features/overview/OverviewPage.tsx`):**
+  - Placed `MonthPicker` and `Duration` `<Select>` directly beneath the Cash Flow card header (always accessible without opening `Options`), folded `Include transfers` and `Open Modeler →` into the collapsed `Options` drawer, and kept the `Details` expand button in the header.
+  - Added subtle `W-2 / YTD` provenance badges on Overview and Cashflow KPIs when income is derived from uploaded paystubs.
+
 ## [3.15.3] - 2026-12-21
 
 ### Added

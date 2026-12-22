@@ -928,7 +928,18 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <h2 className="text-[15px] font-semibold">Cash Flow</h2>
-                    {cf?.data_source === 'plan' && (
+                    {cf?.income_source === 'ytd_paystubs' ? (
+                      <span
+                        data-testid="cashflow-ytd-badge"
+                        className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                        style={{
+                          backgroundColor: 'var(--bg-surface-subtle)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        W-2 / YTD
+                      </span>
+                    ) : (cf?.income_source === 'plan' || cf?.data_source === 'plan') ? (
                       <span
                         data-testid="cashflow-plan-badge"
                         className="rounded-full px-2 py-0.5 text-[10px] font-medium"
@@ -937,18 +948,9 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                           color: 'var(--text-secondary)',
                         }}
                       >
-                        Monthly Plan
+                        Plan
                       </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('cashflow')}
-                      className="text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-                      style={{ color: 'var(--brand-primary)' }}
-                    >
-                      <span>Modeler</span>
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </button>
+                    ) : null}
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -983,34 +985,38 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                   </div>
                 </div>
 
+                {/* Upfront Time Controls (MonthPicker + Duration Select) */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {cfTimeframe !== 'plan' && (
+                    <MonthPicker
+                      value={cfMonth}
+                      onChange={setCfMonth}
+                      ariaLabel="Cashflow month"
+                      testId="overview-cf-month-picker"
+                    />
+                  )}
+                  <div className="w-32">
+                    <Select
+                      compact
+                      aria-label="Cash flow timeframe"
+                      value={cfTimeframe}
+                      onChange={(e) => setCfTimeframe(e.target.value as typeof cfTimeframe)}
+                    >
+                      <option value="1m">1 month</option>
+                      <option value="3m">3 months</option>
+                      <option value="6m">6 months</option>
+                      <option value="1y">1 year</option>
+                      <option value="plan">Monthly Plan</option>
+                    </Select>
+                  </div>
+                </div>
+
                 {cfOptionsOpen && (
                   <div
                     data-testid="overview-cf-options-drawer"
-                    className="flex flex-wrap items-center gap-2 pt-2 border-t"
+                    className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t"
                     style={{ borderColor: 'var(--border-subtle)' }}
                   >
-                    {cfTimeframe !== 'plan' && (
-                      <MonthPicker
-                        value={cfMonth}
-                        onChange={setCfMonth}
-                        ariaLabel="Cashflow month"
-                        testId="overview-cf-month-picker"
-                      />
-                    )}
-                    <div className="w-32">
-                      <Select
-                        compact
-                        aria-label="Cash flow timeframe"
-                        value={cfTimeframe}
-                        onChange={(e) => setCfTimeframe(e.target.value as typeof cfTimeframe)}
-                      >
-                        <option value="1m">1 month</option>
-                        <option value="3m">3 months</option>
-                        <option value="6m">6 months</option>
-                        <option value="1y">1 year</option>
-                        <option value="plan">Monthly Plan</option>
-                      </Select>
-                    </div>
                     <label
                       className="inline-flex items-center gap-1.5 text-xs cursor-pointer"
                       style={{ color: 'var(--text-secondary)' }}
@@ -1022,6 +1028,19 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                       />
                       <span>Include transfers</span>
                     </label>
+                    <button
+                      type="button"
+                      data-testid="overview-cf-modeler-link"
+                      onClick={() => {
+                        setCashflowFocusTab('model');
+                        onNavigate('cashflow');
+                      }}
+                      className="text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                      style={{ color: 'var(--brand-primary)' }}
+                    >
+                      <span>Open Modeler</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 )}
 
@@ -1029,8 +1048,8 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                   <div className="space-y-4">
                     {/* Single-Line 3-Col KPI Strip */}
                     {(() => {
-                      const incMinor = cf.income_total_minor ?? cf.income_minor;
-                      const expMinor = Math.abs(cf.expense_total_minor ?? cf.expense_minor);
+                      const incMinor = cf.income_minor;
+                      const expMinor = Math.abs(cf.expense_minor);
                       const netMinor = cf.net_cashflow_minor;
                       const maxBar = Math.max(1, incMinor, expMinor);
                       const incPct = Math.min(100, Math.round((incMinor / maxBar) * 100));
