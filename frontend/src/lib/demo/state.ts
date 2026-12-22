@@ -890,6 +890,7 @@ export function buildTaxEstimate(taxYear: number): TaxEstimateResponse {
       status: 'ready',
       missing: [],
       tax_year: 2025,
+      available_tax_years: [2025, 2026],
       tax_regime: 'us',
       filing_status: 'mfj',
       filing_status_label: fsOpt.label,
@@ -973,6 +974,7 @@ export function buildTaxEstimate(taxYear: number): TaxEstimateResponse {
   return {
     status: 'ok',
     tax_year: taxYear,
+    available_tax_years: [2025, 2026],
     tax_regime: isNonUs ? 'non_us' : 'us',
     filing_status: fsOpt.code,
     filing_status_label: fsOpt.label,

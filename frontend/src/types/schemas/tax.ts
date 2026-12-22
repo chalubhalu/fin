@@ -307,6 +307,7 @@ export const TaxEstimateResponseSchema = z.object({
   status: z.enum(['ok', 'ready', 'needs_setup']).optional(),
   missing: z.array(z.string()).optional(),
   tax_year: z.number().int(),
+  available_tax_years: z.array(z.number().int()).optional(),
   tax_regime: z.string().optional(),
   filing_status: z.string(),
   filing_status_label: z.string().optional(),

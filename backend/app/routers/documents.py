@@ -348,6 +348,47 @@ def get_document_sub_documents_endpoint(
     return get_document_sub_documents(db, ctx, doc_id)
 
 
+@router.get("/documents/{doc_id}/thumbnail")
+def get_document_thumbnail_endpoint(
+    doc_id: str,
+    max_width: int = Query(default=640, ge=160, le=1200),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> Response:
+    from app.services.rag_preview import render_document_thumbnail
+
+    png_bytes, mime_type = render_document_thumbnail(db, ctx, doc_id, max_width=max_width)
+    return Response(
+        content=png_bytes,
+        media_type=mime_type,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/documents/{doc_id}/pages/{page_num}")
+def get_document_pdf_page_endpoint(
+    doc_id: str,
+    page_num: int,
+    scale: float = Query(default=1.75, ge=0.75, le=2.5),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> Response:
+    from app.services.rag_preview import render_pdf_page
+
+    png_bytes, mime_type = render_pdf_page(db, ctx, doc_id, page_num, scale=scale)
+    return Response(
+        content=png_bytes,
+        media_type=mime_type,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.get("/documents/{doc_id}/content")
 def get_document_content_endpoint(
     doc_id: str,

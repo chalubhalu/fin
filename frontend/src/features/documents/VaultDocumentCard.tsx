@@ -46,7 +46,8 @@ const DIRECTIVE_LABELS: Record<DirectiveTag, string> = {
   ignore_item: 'Ignore Item',
 };
 
-const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff', 'heic']);
+const SPREADSHEET_EXTS = new Set(['csv', 'tsv', 'xlsx']);
 
 function normalizeExt(fileExt: string, filename: string): string {
   const clean = fileExt.replace(/^\./, '').trim().toLowerCase();
@@ -129,10 +130,15 @@ export function VaultDocumentCard({
   const [taxDrawerOpen, setTaxDrawerOpen] = useState(false);
   const [editingLink, setEditingLink] = useState(false);
   const [selectedLinkAccountId, setSelectedLinkAccountId] = useState('');
+  const [thumbFailed, setThumbFailed] = useState(false);
+  const [imageStage, setImageStage] = useState<'thumb' | 'content' | 'fallback'>('thumb');
 
   const ext = normalizeExt(latest.file_ext, latest.filename);
-  const isPdf = ext === 'pdf' && latest.has_raw_file !== false;
-  const isImage = IMAGE_EXTS.has(ext) && latest.has_raw_file !== false;
+  const isPdf = ext === 'pdf';
+  const isImage = IMAGE_EXTS.has(ext);
+  const isSpreadsheet = SPREADSHEET_EXTS.has(ext);
+  const previewThumbOverride = latest.preview_thumbnail_data_url ?? null;
+  const hasPreviewRows = Boolean(latest.preview_rows && latest.preview_rows.length > 0);
   const categoryLabel =
     VAULT_CATEGORIES.find((c) => c.value === latest.category)?.label ?? latest.category;
   const taxPacket = parseDocumentTaxPacket(latest);
@@ -172,51 +178,81 @@ export function VaultDocumentCard({
           backgroundColor: 'var(--bg-surface-subtle)',
         }}
       >
-        {isPdf ? (
-          <>
-            {/* Subtle paper placeholder beneath iframe for browsers without inline PDF plugin */}
-            <div className="absolute inset-0 flex flex-col justify-between p-4 select-none">
-              <div className="flex items-center justify-between">
-                <span
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
-                  style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
-                >
-                  <FileText className="h-3 w-3" style={{ color: 'var(--brand-primary)' }} />
-                  PDF
-                </span>
-                <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                  {formatByteSize(latest.byte_size)}
-                </span>
-              </div>
-              <div className="space-y-2 opacity-60">
-                <div className="h-2 w-3/4 rounded bg-black/10 dark:bg-white/10" />
-                <div className="h-2 w-full rounded bg-black/10 dark:bg-white/10" />
-                <div className="h-2 w-5/6 rounded bg-black/10 dark:bg-white/10" />
-                <div className="h-2 w-2/3 rounded bg-black/10 dark:bg-white/10" />
-              </div>
-            </div>
-            <iframe
-              src={`/api/v1/documents/${latest.id}/content#toolbar=0&navpanes=0&scrollbar=0`}
-              title={latest.title}
-              loading="lazy"
-              className="relative z-10 w-full h-full border-0 pointer-events-none bg-white/95"
-            />
-          </>
-        ) : isImage ? (
+        {isPdf && (previewThumbOverride || latest.has_raw_file !== false) && !thumbFailed ? (
           <img
-            src={`/api/v1/documents/${latest.id}/content`}
+            src={previewThumbOverride ?? `/api/v1/documents/${latest.id}/thumbnail`}
             alt={latest.title}
             loading="lazy"
-            className="w-full h-full object-cover object-top"
+            onError={() => setThumbFailed(true)}
+            className="w-full h-full object-cover object-top bg-white"
           />
+        ) : isImage && (previewThumbOverride || latest.has_raw_file !== false) && imageStage !== 'fallback' ? (
+          <img
+            src={
+              imageStage === 'thumb'
+                ? (previewThumbOverride ?? `/api/v1/documents/${latest.id}/thumbnail`)
+                : `/api/v1/documents/${latest.id}/content`
+            }
+            alt={latest.title}
+            loading="lazy"
+            onError={() =>
+              setImageStage((prev) => (prev === 'thumb' && !previewThumbOverride ? 'content' : 'fallback'))
+            }
+            className="w-full h-full object-cover object-top bg-white"
+          />
+        ) : isSpreadsheet && hasPreviewRows ? (
+          <div className="h-full w-full p-3 flex flex-col justify-between gap-2 bg-white dark:bg-slate-900/40">
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+                style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-primary)' }}
+              >
+                <FileSpreadsheet className="h-3 w-3" style={{ color: 'var(--brand-primary)' }} />
+                {ext.toUpperCase()}
+              </span>
+              <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                {formatByteSize(latest.byte_size)}
+              </span>
+            </div>
+            <div className="flex-1 overflow-hidden rounded-lg border" style={{ borderColor: 'var(--border-subtle)' }}>
+              <table className="w-full text-[10px] border-collapse">
+                <tbody>
+                  {latest.preview_rows!.slice(0, 4).map((row, rIdx) => (
+                    <tr
+                      key={rIdx}
+                      style={{
+                        backgroundColor: rIdx === 0 ? 'var(--bg-surface-subtle)' : 'transparent',
+                        fontWeight: rIdx === 0 ? 600 : 400,
+                      }}
+                    >
+                      {row.slice(0, 4).map((cell, cIdx) => (
+                        <td
+                          key={cIdx}
+                          className={`px-1.5 py-1 truncate max-w-[72px] border-b ${
+                            cIdx > 0 && /^[\d$+\-.,%]+$/.test(cell.trim()) ? 'text-right tabular-nums' : 'text-left'
+                          }`}
+                          style={{
+                            borderColor: 'var(--border-subtle)',
+                            color: rIdx === 0 ? 'var(--text-secondary)' : 'var(--text-primary)',
+                          }}
+                        >
+                          {cell || '—'}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
         ) : (
-          <div className="h-full w-full p-4 flex flex-col justify-between">
+          <div className="h-full w-full p-3.5 flex flex-col justify-between gap-2">
             <div className="flex items-center justify-between gap-2">
               <span
                 className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold uppercase"
                 style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
               >
-                {['csv', 'tsv', 'xlsx'].includes(ext) ? (
+                {isSpreadsheet ? (
                   <FileSpreadsheet className="h-3 w-3" style={{ color: 'var(--brand-primary)' }} />
                 ) : (
                   <FileText className="h-3 w-3" style={{ color: 'var(--brand-primary)' }} />
@@ -231,11 +267,18 @@ export function VaultDocumentCard({
               </span>
             </div>
 
-            <div className="space-y-2 my-auto py-2">
-              <div className="h-2 w-4/5 rounded bg-black/10 dark:bg-white/10" />
-              <div className="h-2 w-full rounded bg-black/10 dark:bg-white/10" />
-              <div className="h-2 w-2/3 rounded bg-black/10 dark:bg-white/10" />
-            </div>
+            {latest.preview_snippet ? (
+              <p
+                className="text-[11px] leading-snug line-clamp-4 my-auto"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {latest.preview_snippet}
+              </p>
+            ) : (
+              <div className="my-auto text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                {latest.filename}
+              </div>
+            )}
 
             <div className="flex flex-wrap gap-1.5">
               {typeof taxYearSummary === 'number' && (

@@ -444,6 +444,7 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
   if (pathname.startsWith('/api/v1/documents/') && pathname.endsWith('/preview')) {
     const docId = pathname.split('/')[4];
     const doc = demoState.documents.find((d) => d.id === docId) ?? demoState.documents[0]!;
+    const isXlsx = doc.file_ext.toLowerCase().includes('xlsx');
     const res: DocumentPreviewResponse = {
       id: doc.id,
       title: doc.title,
@@ -455,15 +456,32 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
       byte_size: doc.byte_size,
       visibility: doc.visibility,
       has_raw_file: false,
-      mime_type: 'application/pdf',
+      page_count: isXlsx ? null : doc.id === 'demo-doc-tax-2025' ? 14 : 2,
+      mime_type: isXlsx
+        ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        : 'application/pdf',
       structured_summary: doc.structured_summary ?? null,
+      ...(isXlsx && doc.preview_rows
+        ? {
+            sheets: [
+              {
+                name: 'Holdings',
+                rows: doc.preview_rows,
+                total_rows: doc.preview_rows.length,
+                col_count: doc.preview_rows[0]?.length ?? 4,
+              },
+            ],
+          }
+        : {}),
       notes: doc.notes,
       chunks: [
         {
           chunk_index: 0,
-          source_type: 'sub_document',
-          section_label: 'Form 1040 · pp. 1–2',
-          content: 'Synthetic preview of Form 1040 AGI $421,500 and CA Form 540 Total Tax $34,100.',
+          source_type: isXlsx ? 'document_text' : 'sub_document',
+          section_label: isXlsx ? 'Holdings' : 'Form 1040 · pp. 1–2',
+          content:
+            doc.preview_snippet ??
+            'Synthetic preview of Form 1040 AGI $421,500 and CA Form 540 Total Tax $34,100.',
         },
       ],
     };

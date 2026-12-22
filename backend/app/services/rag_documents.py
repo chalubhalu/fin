@@ -1,7 +1,9 @@
 """Encrypted Document Vault CRUD, versioning, notes, BM25 search & account linking (v3.7.0)."""
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import re
 from datetime import date
@@ -206,10 +208,49 @@ def _note_dto(note: DocumentNote, users_map: dict[str, str]) -> dict[str, Any]:
     }
 
 
+def _clean_preview_snippet(text: str | None) -> str | None:
+    if not text:
+        return None
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    if not cleaned:
+        return None
+    return cleaned[:220]
+
+
+def _extract_preview_rows(doc: VaultDocument) -> list[list[str]] | None:
+    ext = (doc.file_ext or "").lower()
+    if ext not in (".xlsx", ".csv", ".tsv") or doc.raw_content is None:
+        return None
+    raw = bytes(doc.raw_content)
+    try:
+        if ext == ".xlsx":
+            from app.services.xlsx_parser import parse_xlsx_sheets
+
+            sheets = parse_xlsx_sheets(raw)
+            if not sheets:
+                return None
+            rows = [r for r in sheets[0][1] if any(str(c).strip() for c in r)]
+            return [[str(c)[:40] for c in r[:4]] for r in rows[:4]] or None
+        decoded = raw.decode("utf-8-sig", errors="replace")
+        delim = "\t" if ext == ".tsv" else ","
+        reader = csv.reader(io.StringIO(decoded), delimiter=delim)
+        out: list[list[str]] = []
+        for row in reader:
+            if any(c.strip() for c in row):
+                out.append([c.strip()[:40] for c in row[:4]])
+                if len(out) >= 4:
+                    break
+        return out or None
+    except Exception:
+        return None
+
+
 def _document_dto(
     doc: VaultDocument,
     notes: list[DocumentNote],
     users_map: dict[str, str],
+    *,
+    first_chunk_text: str | None = None,
 ) -> dict[str, Any]:
     summary_obj = json.loads(doc.structured_summary_json) if doc.structured_summary_json else None
     pipeline = summary_obj.get("_pipeline", {}) if isinstance(summary_obj, dict) else {}
@@ -234,6 +275,8 @@ def _document_dto(
         "pending_clarifications": pipeline.get("pending_clarifications", []),
         "has_raw_file": doc.raw_content is not None,
         "raw_text_char_count": doc.raw_text_char_count,
+        "preview_snippet": _clean_preview_snippet(first_chunk_text),
+        "preview_rows": _extract_preview_rows(doc),
         "notes_count": len(note_dtos),
         "notes": note_dtos,
         "created_at": doc.created_at,
@@ -661,11 +704,19 @@ def list_documents(
 
     doc_ids = [d.id for d in docs]
     notes_by_doc: dict[str, list[DocumentNote]] = {d_id: [] for d_id in doc_ids}
+    first_chunk_by_doc: dict[str, str] = {}
     if doc_ids:
         for n in db.scalars(
             select(DocumentNote).where(DocumentNote.document_id.in_(doc_ids)).order_by(DocumentNote.created_at.desc())
         ):
             notes_by_doc[n.document_id].append(n)
+        for ch_doc_id, ch_content in db.execute(
+            select(DocumentChunk.document_id, DocumentChunk.content)
+            .where(and_(DocumentChunk.document_id.in_(doc_ids), DocumentChunk.source_type == "document_text"))
+            .order_by(DocumentChunk.chunk_index.asc())
+        ).all():
+            if ch_doc_id not in first_chunk_by_doc and ch_content:
+                first_chunk_by_doc[ch_doc_id] = ch_content
 
     users_map = {
         u.id: u.display_name
@@ -682,7 +733,7 @@ def list_documents(
             )
             if q_low not in haystack:
                 continue
-        result_docs.append(_document_dto(d, d_notes, users_map))
+        result_docs.append(_document_dto(d, d_notes, users_map, first_chunk_text=first_chunk_by_doc.get(d.id)))
 
     return {"scope": scope, "documents": result_docs}
 

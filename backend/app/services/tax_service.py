@@ -108,6 +108,81 @@ def compute_tax_estimate(
     )
 
 
+_FILED_RETURN_NONZERO_KEYS = (
+    "fed_agi_minor",
+    "fed_wages_minor",
+    "fed_total_tax_minor",
+    "ca_total_tax_minor",
+    "fed_refund_minor",
+    "fed_owed_minor",
+)
+
+
+def _tax_return_docs_for_scope(db: Session, ctx: ViewerContext, scope: ScopeType) -> list[VaultDocument]:
+    tax_doc_filter = or_(
+        VaultDocument.category == "tax_returns",
+        VaultDocument.filename.ilike("%tax%"),
+        VaultDocument.filename.ilike("%1040%"),
+        VaultDocument.filename.ilike("%540%"),
+        VaultDocument.title.ilike("%tax%"),
+        VaultDocument.title.ilike("%1040%"),
+        VaultDocument.title.ilike("%540%"),
+    )
+    doc_cond = and_(VaultDocument.household_id == ctx.household_id, tax_doc_filter)
+    if scope == "mine":
+        doc_cond = and_(doc_cond, VaultDocument.owner_user_id == ctx.user_id)
+    elif scope == "partner":
+        doc_cond = and_(doc_cond, VaultDocument.owner_user_id != ctx.user_id, VaultDocument.visibility == "household")
+    else:
+        doc_cond = and_(doc_cond, or_(VaultDocument.owner_user_id == ctx.user_id, VaultDocument.visibility == "household"))
+
+    return list(
+        db.scalars(
+            select(VaultDocument)
+            .where(doc_cond)
+            .order_by(VaultDocument.document_date.desc(), VaultDocument.version_number.desc(), VaultDocument.created_at.desc())
+        )
+    )
+
+
+def list_filed_tax_returns(
+    db: Session,
+    ctx: ViewerContext,
+    scope: ScopeType = "household",
+) -> list[dict[str, Any]]:
+    """Lazily parse ALL visible filed tax returns across all tax years, deduplicated by year (desc)."""
+    from app.services.rag_service import ensure_tax_packet_parsed
+
+    tax_docs = _tax_return_docs_for_scope(db, ctx, scope)
+    by_year: dict[int, tuple[bool, dict[str, Any]]] = {}
+
+    for tdoc in tax_docs:
+        pkt = ensure_tax_packet_parsed(db, tdoc, commit=True)
+        yr = int(pkt.get("tax_year") or 0)
+        if yr < 2000 or yr > 2100:
+            continue
+        actuals = pkt.get("actuals") or {}
+        sub_docs = pkt.get("sub_documents") or []
+        has_nonzero = any(int(actuals.get(k) or 0) != 0 for k in _FILED_RETURN_NONZERO_KEYS)
+        if not has_nonzero:
+            continue
+        entry = {
+            "document_id": tdoc.id,
+            "document_title": tdoc.title,
+            "document_date": tdoc.document_date,
+            "tax_year": yr,
+            "page_count": int(pkt.get("page_count") or 0),
+            "actuals": actuals,
+            "sub_documents": sub_docs,
+            "insights": pkt.get("insights", []),
+        }
+        prev = by_year.get(yr)
+        if prev is None or (has_nonzero and not prev[0]):
+            by_year[yr] = (has_nonzero, entry)
+
+    return [by_year[yr][1] for yr in sorted(by_year.keys(), reverse=True)]
+
+
 def _compute_tax_estimate_uncached(
     db: Session,
     ctx: ViewerContext,
@@ -393,58 +468,21 @@ def _compute_tax_estimate_uncached(
         fica_total_liability = 0
     fica_total_withheld = annual_ss_withheld + annual_medicare_withheld
 
-    # Lookup visible filed tax return matching `tax_year` (lazily parsing & caching if needed)
-    from app.services.rag_service import ensure_tax_packet_parsed
+    # Lookup ALL visible filed tax returns (lazily parsing & caching all prior years too)
+    all_filed_returns = list_filed_tax_returns(db, ctx, scope)
+    filed_return: dict[str, Any] | None = next((r for r in all_filed_returns if int(r["tax_year"]) == tax_year), None)
 
-    tax_doc_filter = or_(
-        VaultDocument.category == "tax_returns",
-        VaultDocument.filename.ilike("%tax%"),
-        VaultDocument.filename.ilike("%1040%"),
-        VaultDocument.filename.ilike("%540%"),
-        VaultDocument.title.ilike("%tax%"),
-        VaultDocument.title.ilike("%1040%"),
-        VaultDocument.title.ilike("%540%"),
-    )
-    doc_cond = and_(VaultDocument.household_id == ctx.household_id, tax_doc_filter)
+    stub_years_cond = PaystubSnapshot.household_id == ctx.household_id
     if scope == "mine":
-        doc_cond = and_(doc_cond, VaultDocument.owner_user_id == ctx.user_id)
+        stub_years_cond = and_(stub_years_cond, PaystubSnapshot.partner_user_id == ctx.user_id)
     elif scope == "partner":
-        doc_cond = and_(doc_cond, VaultDocument.owner_user_id != ctx.user_id, VaultDocument.visibility == "household")
-    else:
-        doc_cond = and_(doc_cond, or_(VaultDocument.owner_user_id == ctx.user_id, VaultDocument.visibility == "household"))
-
-    filed_return: dict[str, Any] | None = None
-    tax_docs = list(
-        db.scalars(
-            select(VaultDocument)
-            .where(doc_cond)
-            .order_by(VaultDocument.document_date.desc(), VaultDocument.version_number.desc(), VaultDocument.created_at.desc())
-        )
+        stub_years_cond = and_(stub_years_cond, PaystubSnapshot.partner_user_id != ctx.user_id)
+    paystub_years = {int(y) for y in db.scalars(select(PaystubSnapshot.tax_year).where(stub_years_cond).distinct()) if y}
+    cur_yr = date.today().year
+    available_tax_years = sorted(
+        {cur_yr - 1, cur_yr, tax_year} | {int(r["tax_year"]) for r in all_filed_returns} | paystub_years,
+        reverse=True,
     )
-    _filed_return_nonzero_keys = (
-        "fed_agi_minor",
-        "fed_wages_minor",
-        "fed_total_tax_minor",
-        "ca_total_tax_minor",
-        "fed_refund_minor",
-        "fed_owed_minor",
-    )
-    for tdoc in tax_docs:
-        pkt = ensure_tax_packet_parsed(db, tdoc, commit=True)
-        if int(pkt.get("tax_year") or 0) == tax_year:
-            actuals = pkt.get("actuals") or {}
-            if not any(int(actuals.get(k) or 0) != 0 for k in _filed_return_nonzero_keys):
-                continue
-            filed_return = {
-                "document_id": tdoc.id,
-                "document_title": tdoc.title,
-                "tax_year": tax_year,
-                "page_count": int(pkt.get("page_count") or 0),
-                "actuals": actuals,
-                "sub_documents": pkt.get("sub_documents", []),
-                "insights": pkt.get("insights", []),
-            }
-            break
 
     missing: list[str] = []
     if not latest_by_partner and (prof.other_income_minor or 0) == 0 and filed_return is None:
@@ -637,6 +675,7 @@ def _compute_tax_estimate_uncached(
             "next_due_date": next_due_date,
         },
         "filed_return": filed_return,
+        "available_tax_years": available_tax_years,
         "income_breakdown": income_breakdown,
         "tax_advantaged_utilization": tax_advantaged_utilization,
     }

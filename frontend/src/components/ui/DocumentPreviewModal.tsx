@@ -96,12 +96,16 @@ export function DocumentPreviewModal({
   const [metaDate, setMetaDate] = useState('');
   const [metaVisibility, setMetaVisibility] = useState<'household' | 'private'>('household');
   const [metaError, setMetaError] = useState<string | null>(null);
+  const [pdfPage, setPdfPage] = useState(1);
+  const [pdfPageFailed, setPdfPageFailed] = useState(false);
 
   useEffect(() => {
     setActiveSheetIdx(0);
     setCsvFilter('');
     setEditMetaOpen(false);
     setMetaError(null);
+    setPdfPage(1);
+    setPdfPageFailed(false);
   }, [documentId]);
 
   const query = useQuery({
@@ -221,14 +225,14 @@ export function DocumentPreviewModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Document Preview"
       data-testid="document-preview-modal"
     >
       <div
-        className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-[14px] border overflow-hidden"
+        className="w-full max-w-4xl max-h-[94dvh] flex flex-col rounded-[14px] border overflow-hidden"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
@@ -236,7 +240,7 @@ export function DocumentPreviewModal({
         }}
       >
         <div
-          className="px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-3"
+          className="px-3.5 sm:px-5 py-3 border-b flex flex-wrap items-center justify-between gap-2.5"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
           <div className="flex items-center gap-2 min-w-0">
@@ -431,7 +435,7 @@ export function DocumentPreviewModal({
           </form>
         )}
 
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-5">
           {query.isLoading ? (
             <div className="h-[420px] flex items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
               Decrypting document from SQLCipher vault…
@@ -621,22 +625,90 @@ export function DocumentPreviewModal({
                     );
                   })()
                 ) : isPdf ? (
-                  doc.has_raw_file ? (
-                    <iframe
-                      src={contentUrl}
-                      title={doc.title}
-                      className="w-full h-[65vh] rounded-xl border"
-                      style={{ borderColor: 'var(--border-subtle)' }}
-                    />
+                  doc.has_raw_file && !pdfPageFailed ? (
+                    <div className="space-y-3">
+                      <div
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+                        style={{
+                          borderColor: 'var(--border-subtle)',
+                          backgroundColor: 'var(--bg-surface-subtle)',
+                        }}
+                      >
+                        {(doc.page_count ?? 1) > 1 ? (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              data-testid="pdf-prev-page-btn"
+                              disabled={pdfPage <= 1}
+                              onClick={() => setPdfPage((p) => Math.max(1, p - 1))}
+                              className="rounded border px-2 py-1 text-xs font-medium cursor-pointer disabled:opacity-45"
+                              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                            >
+                              Prev
+                            </button>
+                            <span className="tabular-nums font-medium" data-testid="pdf-page-indicator">
+                              Page {pdfPage} of {doc.page_count}
+                            </span>
+                            <select
+                              aria-label="Jump to page"
+                              value={pdfPage}
+                              onChange={(e) => setPdfPage(Number(e.target.value))}
+                              className="rounded border px-1.5 py-1 text-xs"
+                              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                            >
+                              {Array.from({ length: doc.page_count ?? 1 }, (_, i) => i + 1).map((p) => (
+                                <option key={p} value={p}>
+                                  p.{p}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              data-testid="pdf-next-page-btn"
+                              disabled={pdfPage >= (doc.page_count ?? 1)}
+                              onClick={() => setPdfPage((p) => Math.min(doc.page_count ?? 1, p + 1))}
+                              className="rounded border px-2 py-1 text-xs font-medium cursor-pointer disabled:opacity-45"
+                              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+                            >
+                              Next
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                            Page 1
+                          </span>
+                        )}
+                        <a
+                          href={contentUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs font-semibold hover:underline"
+                          style={{ color: 'var(--brand-primary)' }}
+                        >
+                          Open PDF
+                        </a>
+                      </div>
+                      <img
+                        src={`/api/v1/documents/${documentId}/pages/${pdfPage}`}
+                        alt={`${doc.title} — Page ${pdfPage}`}
+                        data-testid="pdf-page-preview-img"
+                        onError={() => setPdfPageFailed(true)}
+                        className="w-full h-auto rounded-lg border bg-white"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      />
+                    </div>
                   ) : (
                     <div className="space-y-3">
                       <div
                         className="rounded-lg px-3 py-2 text-xs"
                         style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
                       >
-                        Original binary file was not stored for this legacy upload — showing encrypted extracted text below.
+                        {pdfPageFailed
+                          ? 'Rendered page image unavailable — showing extracted text below.'
+                          : 'Original binary file was not stored for this legacy upload — showing encrypted extracted text below.'}
                       </div>
                       <pre
+                        data-testid="pdf-fallback-pre"
                         className="whitespace-pre-wrap rounded-xl border p-4 text-xs font-mono leading-relaxed"
                         style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
                       >

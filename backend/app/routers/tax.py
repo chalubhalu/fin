@@ -185,6 +185,18 @@ def put_tax_profile(
     return _profile_dto(prof)
 
 
+@router.get("/tax/filed-returns")
+def get_tax_filed_returns(
+    scope: str = Query(default="household"),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.tax_service import list_filed_tax_returns
+
+    returns = list_filed_tax_returns(db, ctx, scope=validate_scope(scope))
+    return {"years": [int(r["tax_year"]) for r in returns], "returns": returns}
+
+
 @router.get("/tax/paystubs")
 def get_tax_paystubs(
     tax_year: int = Query(default=2026),

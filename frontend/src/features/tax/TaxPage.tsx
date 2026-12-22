@@ -355,7 +355,13 @@ export function TaxPage({
           style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
         >
           {Array.from(
-            new Set([2025, 2026, new Date().getFullYear(), new Date().getFullYear() + 1]),
+            new Set([
+              ...(estimateQuery.data?.available_tax_years ?? [
+                new Date().getFullYear() - 1,
+                new Date().getFullYear(),
+              ]),
+              taxYear,
+            ]),
           )
             .sort((a, b) => a - b)
             .map((yr) => (

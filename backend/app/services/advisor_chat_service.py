@@ -420,7 +420,7 @@ def build_financial_context_snapshot(
             "title": title,
             "section_label": section_label,
             "snippet": snippet[:240],
-            "llm_detail": llm_detail[:700],
+            "llm_detail": llm_detail[:4500],
             "citation_label": f"{title} ({section_label})",
             "score": 1.0,
             "route": route,
@@ -546,12 +546,83 @@ def build_financial_context_snapshot(
             f"Safe Harbor Target {_fmt_usd(tx.get('safe_harbor_target_minor'))}, "
             f"Safe Harbor Gap {_fmt_usd(tx.get('safe_harbor_gap_minor'))}"
             + (", HSA State Non-Conforming" if tx.get("hsa_state_nonconforming") else "")
-            + (", Filed Return On File" if tx.get("filed_return") else "")
         )
+        cur_fr = tx.get("filed_return")
+        if isinstance(cur_fr, dict) and isinstance(cur_fr.get("actuals"), dict):
+            fr_a = cur_fr["actuals"]
+            tx_detail += (
+                f" | Filed Return ({cur_fr.get('document_title')}): "
+                f"Fed Wages {_fmt_usd(fr_a.get('fed_wages_minor'))}, "
+                f"Fed AGI {_fmt_usd(fr_a.get('fed_agi_minor'))}, "
+                f"Fed Tax {_fmt_usd(fr_a.get('fed_total_tax_minor'))}, "
+                f"State Tax {_fmt_usd(fr_a.get('ca_total_tax_minor'))}, "
+                f"Fed Refund {_fmt_usd(fr_a.get('fed_refund_minor'))}, "
+                f"Fed Owed {_fmt_usd(fr_a.get('fed_owed_minor'))}"
+            )
         rec_info = tx.get("income_reconciliation")
         if isinstance(rec_info, dict) and rec_info.get("status") not in ("reconciled", "no_data", None):
             tx_detail += f" | Income Reconciliation ({rec_info.get('status')}): {rec_info.get('summary')}"
         _make_ledger_slice("tax", f"Tax Estimate ({tax_year})", st_lbl, tx_snippet, tx_detail, "/tax")
+
+        # 5b. Multi-Year Filed Tax Return History + YoY Delta Comparison
+        try:
+            from app.services.tax_service import list_filed_tax_returns
+
+            filed_hist = list_filed_tax_returns(db, ctx, scope=scope)
+            if filed_hist:
+                hist_lines: list[str] = []
+                cur_agi = int(tx.get("agi_minor") or 0)
+                cur_tot_tax = int(tx.get("total_liability_minor") or 0)
+                for fr in filed_hist:
+                    yr = int(fr["tax_year"])
+                    act = fr.get("actuals") or {}
+                    f_wages = int(act.get("fed_wages_minor") or 0)
+                    f_agi = int(act.get("fed_agi_minor") or 0)
+                    f_taxable = int(act.get("fed_taxable_income_minor") or 0)
+                    f_tax = int(act.get("fed_total_tax_minor") or 0)
+                    f_wh = int(act.get("fed_withheld_minor") or 0)
+                    f_ref = int(act.get("fed_refund_minor") or 0)
+                    f_owed = int(act.get("fed_owed_minor") or 0)
+                    c_agi = int(act.get("ca_agi_minor") or f_agi)
+                    c_taxable = int(act.get("ca_taxable_income_minor") or 0)
+                    c_tax = int(act.get("ca_total_tax_minor") or 0)
+                    c_ref = int(act.get("ca_refund_minor") or 0)
+                    c_owed = int(act.get("ca_owed_minor") or 0)
+                    f_eff = round(f_tax * 100.0 / f_agi, 1) if f_agi > 0 else 0.0
+                    c_eff = round(c_tax * 100.0 / c_agi, 1) if c_agi > 0 else 0.0
+                    sh_110_fed = int(round(f_tax * 1.10))
+                    sh_110_st = int(round(c_tax * 1.10))
+                    yr_line = (
+                        f"TY {yr} ({fr.get('document_title')}, {fs_label}): "
+                        f"Fed Wages {_fmt_usd(f_wages)}, Fed AGI {_fmt_usd(f_agi)}, "
+                        f"Fed Taxable {_fmt_usd(f_taxable)}, Fed Total Tax {_fmt_usd(f_tax)} ({f_eff}% eff), "
+                        f"Fed Withheld {_fmt_usd(f_wh)}, Fed Refund {_fmt_usd(f_ref)} / Owed {_fmt_usd(f_owed)}; "
+                        f"State AGI {_fmt_usd(c_agi)}, State Taxable {_fmt_usd(c_taxable)}, "
+                        f"State Total Tax {_fmt_usd(c_tax)} ({c_eff}% eff), "
+                        f"State Refund {_fmt_usd(c_ref)} / Owed {_fmt_usd(c_owed)}; "
+                        f"110% Safe Harbor Target for {yr + 1}: Fed {_fmt_usd(sh_110_fed)}, State {_fmt_usd(sh_110_st)}"
+                    )
+                    if yr < tax_year and (cur_agi > 0 or cur_tot_tax > 0):
+                        prior_tot_tax = f_tax + c_tax
+                        agi_delta = cur_agi - f_agi
+                        tax_delta = cur_tot_tax - prior_tot_tax
+                        yr_line += (
+                            f" | YoY ({tax_year} est vs {yr} filed): "
+                            f"AGI delta {'+' if agi_delta >= 0 else ''}{_fmt_usd(agi_delta)}, "
+                            f"Total Tax delta {'+' if tax_delta >= 0 else ''}{_fmt_usd(tax_delta)}"
+                        )
+                    hist_lines.append(yr_line)
+                yrs_str = ", ".join(str(r["tax_year"]) for r in filed_hist)
+                _make_ledger_slice(
+                    "filed_tax_history",
+                    f"Filed Tax Returns ({yrs_str})",
+                    "multi-year actuals",
+                    f"Filed returns on file for {yrs_str} ({len(filed_hist)} years)",
+                    " || ".join(hist_lines),
+                    "/tax",
+                )
+        except Exception as exc:
+            logger.warning("Advisor context slice '%s' failed: %s", "filed_tax_history", exc, exc_info=True)
         util = tx.get("tax_advantaged_utilization")
         if isinstance(util, dict):
             util_parts: list[str] = []
@@ -653,63 +724,188 @@ def build_financial_context_snapshot(
     except Exception as exc:
         logger.warning("Advisor context slice '%s' failed: %s", "vault_intelligence", exc, exc_info=True)
 
-    # 8. Deduplicated Vault Documents (top_k=10 -> up to 4 distinct document_ids)
+    # 7c. Full Vault Catalog (every visible latest document + structured metrics + verbatim user notes)
+    visible_latest_docs: list[Any] = []
+    notes_by_doc_id: dict[str, list[Any]] = {}
+    try:
+        from app.db.models import DocumentChunk, DocumentNote, VaultDocument
+        from app.services.rag_documents import _scoped_documents_stmt
+
+        all_vdocs = list(
+            db.scalars(
+                _scoped_documents_stmt(ctx, scope).order_by(
+                    VaultDocument.document_date.desc(),
+                    VaultDocument.version_number.desc(),
+                    VaultDocument.created_at.desc(),
+                )
+            )
+        )
+        seen_series: set[str] = set()
+        for vd in all_vdocs:
+            if vd.series_key not in seen_series:
+                seen_series.add(vd.series_key)
+                visible_latest_docs.append(vd)
+        if visible_latest_docs:
+            vdoc_ids = [d.id for d in visible_latest_docs]
+            for n in db.scalars(
+                select(DocumentNote).where(DocumentNote.document_id.in_(vdoc_ids)).order_by(DocumentNote.created_at.asc())
+            ):
+                notes_by_doc_id.setdefault(n.document_id, []).append(n)
+            cat_entries: list[str] = []
+            for vd in visible_latest_docs:
+                summ_obj = json.loads(vd.structured_summary_json) if vd.structured_summary_json else {}
+                if not isinstance(summ_obj, dict):
+                    summ_obj = {}
+                ocr_tag = ", OCR" if summ_obj.get("ocr_applied") else ""
+                note_strs = [
+                    f"[{n.directive_tag}] {n.note_text}" for n in notes_by_doc_id.get(vd.id, [])
+                ]
+                note_part = f" Notes: {'; '.join(note_strs)}" if note_strs else ""
+                cat_entries.append(
+                    f"{vd.title} ({vd.category}, {vd.document_date}, {vd.file_ext}, {vd.raw_text_char_count} chars{ocr_tag}){note_part}"
+                )
+            cat_detail = " | ".join(cat_entries)
+            _make_ledger_slice(
+                "vault_catalog",
+                f"Vault Document Catalog ({len(visible_latest_docs)} files)",
+                "all visible docs",
+                f"{len(visible_latest_docs)} visible vault documents indexed",
+                cat_detail,
+                "/documents",
+            )
+    except Exception as exc:
+        logger.warning("Advisor context slice '%s' failed: %s", "vault_catalog", exc, exc_info=True)
+
+    # 8. Full Raw Vault Document Access (BM25 top_k=24 + deterministic year/category/title matching, up to 8 docs / 28,000 chars)
     dedup_doc_slices: list[dict[str, Any]] = []
     try:
+        from app.db.models import DocumentChunk
+
         eff_query = _augment_search_query(query, prior_user_query)
-        doc_hits = search_documents(db, ctx, query=eff_query, scope=scope, top_k=10)
-        if doc_hits:
-            grouped: dict[str, dict[str, Any]] = {}
-            doc_order: list[str] = []
-            for hit in doc_hits:
-                doc_key = str(hit.get("document_id") or hit.get("title") or "")
-                if not doc_key:
-                    continue
-                sec_lbl = str(hit.get("section_label") or "").strip()
-                hit_snip = str(hit.get("snippet") or "").strip()
-                if doc_key not in grouped:
-                    grouped[doc_key] = {
-                        **hit,
-                        "source_kind": "document",
-                        "route": "/documents",
-                        "_sections": [sec_lbl] if sec_lbl else [],
-                        "_snippets": [hit_snip] if hit_snip else [],
-                    }
-                    doc_order.append(doc_key)
-                else:
-                    entry = grouped[doc_key]
-                    if sec_lbl and sec_lbl not in entry["_sections"] and len(entry["_sections"]) < 3:
-                        entry["_sections"].append(sec_lbl)
-                    if hit_snip and hit_snip not in entry["_snippets"] and len(entry["_snippets"]) < 2:
-                        entry["_snippets"].append(hit_snip)
-                    if float(hit.get("score") or 0) > float(entry.get("score") or 0):
-                        entry["score"] = hit.get("score")
-                        if hit_snip:
-                            entry["snippet"] = hit_snip
-            for dk in doc_order[:4]:
-                entry = grouped[dk]
-                secs = entry.pop("_sections", [])
-                snips = entry.pop("_snippets", [])
-                combined_sec = ", ".join(secs) if secs else str(entry.get("section_label") or "Document")
-                primary_snip = str(entry.get("snippet") or (snips[0] if snips else ""))[:240]
-                rich_snip = " | ".join(snips)[:500] if snips else primary_snip
-                entry["section_label"] = combined_sec
-                entry["snippet"] = primary_snip
-                entry["llm_detail"] = rich_snip
-                dedup_doc_slices.append(entry)
-            if dedup_doc_slices:
-                tags.append("Vault Docs")
+        doc_hits = search_documents(db, ctx, query=eff_query, scope=scope, top_k=24)
+        grouped: dict[str, dict[str, Any]] = {}
+        doc_order: list[str] = []
+
+        for hit in doc_hits:
+            doc_key = str(hit.get("document_id") or hit.get("title") or "")
+            if not doc_key:
+                continue
+            sec_lbl = str(hit.get("section_label") or "").strip()
+            hit_snip = str(hit.get("snippet") or "").strip()
+            if doc_key not in grouped:
+                grouped[doc_key] = {
+                    **hit,
+                    "source_kind": "document",
+                    "route": "/documents",
+                    "_sections": [sec_lbl] if sec_lbl else [],
+                    "_snippets": [hit_snip] if hit_snip else [],
+                }
+                doc_order.append(doc_key)
+            else:
+                entry = grouped[doc_key]
+                if sec_lbl and sec_lbl not in entry["_sections"] and len(entry["_sections"]) < 4:
+                    entry["_sections"].append(sec_lbl)
+                if hit_snip and hit_snip not in entry["_snippets"] and len(entry["_snippets"]) < 3:
+                    entry["_snippets"].append(hit_snip)
+                if float(hit.get("score") or 0) > float(entry.get("score") or 0):
+                    entry["score"] = hit.get("score")
+                    if hit_snip:
+                        entry["snippet"] = hit_snip
+
+        # Deterministic matching by year, category keyword, or title tokens
+        q_low = eff_query.lower()
+        q_years = set(re.findall(r"\b(20\d{2})\b", q_low))
+        q_tokens = {tok for tok in re.findall(r"[a-z0-9]{3,}", q_low) if tok not in {"the", "and", "for", "with", "how", "what", "are", "from"}}
+        cat_kw_map: dict[str, tuple[str, ...]] = {
+            "tax_returns": ("tax", "1040", "540", "return", "agi", "refund", "safe harbor"),
+            "paystubs_w2": ("paystub", "w-2", "w2", "salary", "payroll", "401k", "hsa", "withhold"),
+            "portfolio_statements": ("portfolio", "investment", "brokerage", "holdings", "xlsx", "spreadsheet", "statement"),
+            "bank_credit_statements": ("bank", "checking", "credit", "statement", "spending"),
+            "insurance_benefits": ("insurance", "policy", "benefits", "coverage", "deductible"),
+        }
+        vdoc_by_id = {vd.id: vd for vd in visible_latest_docs}
+        for vd in visible_latest_docs:
+            if vd.id in grouped:
+                continue
+            hay = f"{vd.title} {vd.filename} {vd.document_date} {vd.category}".lower()
+            year_hit = any(yr in hay for yr in q_years)
+            cat_hit = any(kw in q_low for kw in cat_kw_map.get(vd.category, ()))
+            title_hit = any(tok in vd.title.lower() or tok in vd.filename.lower() for tok in q_tokens)
+            note_hit = "note" in q_low and bool(notes_by_doc_id.get(vd.id))
+            if year_hit or cat_hit or title_hit or note_hit:
+                grouped[vd.id] = {
+                    "document_id": vd.id,
+                    "title": vd.title,
+                    "category": vd.category,
+                    "document_date": vd.document_date,
+                    "version_number": vd.version_number,
+                    "section_label": "Full Document",
+                    "snippet": f"{vd.title} ({vd.document_date})",
+                    "score": 0.9 if year_hit else 0.75,
+                    "is_user_note": False,
+                    "source_kind": "document",
+                    "route": "/documents",
+                    "_sections": ["Full Document"],
+                    "_snippets": [],
+                }
+                doc_order.append(vd.id)
+
+        selected_ids = doc_order[:8]
+        chunks_by_doc: dict[str, list[Any]] = {}
+        if selected_ids:
+            for ch in db.scalars(
+                select(DocumentChunk)
+                .where(DocumentChunk.document_id.in_(selected_ids))
+                .order_by(DocumentChunk.document_id.asc(), DocumentChunk.chunk_index.asc())
+            ):
+                chunks_by_doc.setdefault(ch.document_id, []).append(ch)
+
+        total_budget = 28_000
+        used_chars = 0
+        for dk in selected_ids:
+            if used_chars >= total_budget:
+                break
+            entry = grouped[dk]
+            secs = entry.pop("_sections", [])
+            snips = entry.pop("_snippets", [])
+            combined_sec = ", ".join(secs) if secs else str(entry.get("section_label") or "Document")
+            primary_snip = str(entry.get("snippet") or (snips[0] if snips else ""))[:240]
+
+            parts: list[str] = []
+            vd = vdoc_by_id.get(dk)
+            if vd is not None:
+                doc_notes = notes_by_doc_id.get(dk, [])
+                if doc_notes:
+                    parts.append("USER NOTES: " + " | ".join(f"[{n.directive_tag}] {n.note_text}" for n in doc_notes))
+                doc_chunks = chunks_by_doc.get(dk, [])
+                raw_text_body = "\n".join(
+                    ch.content.strip() for ch in doc_chunks if ch.source_type != "user_note" and ch.content
+                ).strip()
+                if raw_text_body:
+                    parts.append(raw_text_body)
+            elif snips:
+                parts.append(" | ".join(snips))
+
+            remaining = min(6_000, total_budget - used_chars)
+            rich_text = "\n".join(parts)[:remaining] if parts else primary_snip[:remaining]
+            used_chars += len(rich_text)
+            entry["section_label"] = combined_sec
+            entry["snippet"] = primary_snip
+            entry["llm_detail"] = rich_text
+            dedup_doc_slices.append(entry)
+        if dedup_doc_slices:
+            tags.append("Vault Docs")
     except Exception as exc:
         logger.warning("Advisor context slice '%s' failed: %s", "documents", exc, exc_info=True)
 
     # Order sources so the focused pillar is ALWAYS Source [1]
     order_by_preset: dict[str, list[str]] = {
-        "tax": ["tax", "tax_advantaged", "cashflow_model", "net_worth", "portfolio", "cashflow", "forecast", "vault_intelligence", "advisor"],
-        "portfolio": ["portfolio", "net_worth", "tax", "tax_advantaged", "cashflow_model", "cashflow", "forecast", "vault_intelligence", "advisor"],
-        "cashflow": ["cashflow", "cashflow_model", "net_worth", "tax", "tax_advantaged", "portfolio", "forecast", "vault_intelligence", "advisor"],
-        "retirement": ["forecast", "portfolio", "net_worth", "cashflow_model", "cashflow", "tax", "tax_advantaged", "vault_intelligence", "advisor"],
-        "documents": ["vault_intelligence", "net_worth", "tax", "tax_advantaged", "portfolio", "cashflow", "cashflow_model", "forecast", "advisor"],
-        "all": ["net_worth", "portfolio", "cashflow", "cashflow_model", "tax", "tax_advantaged", "forecast", "vault_intelligence", "advisor"],
+        "tax": ["tax", "filed_tax_history", "tax_advantaged", "cashflow_model", "net_worth", "portfolio", "cashflow", "forecast", "vault_catalog", "vault_intelligence", "advisor"],
+        "portfolio": ["portfolio", "net_worth", "tax", "filed_tax_history", "tax_advantaged", "cashflow_model", "cashflow", "forecast", "vault_catalog", "vault_intelligence", "advisor"],
+        "cashflow": ["cashflow", "cashflow_model", "net_worth", "tax", "filed_tax_history", "tax_advantaged", "portfolio", "forecast", "vault_catalog", "vault_intelligence", "advisor"],
+        "retirement": ["forecast", "portfolio", "net_worth", "cashflow_model", "cashflow", "tax", "filed_tax_history", "tax_advantaged", "vault_catalog", "vault_intelligence", "advisor"],
+        "documents": ["vault_catalog", "vault_intelligence", "tax", "filed_tax_history", "net_worth", "tax_advantaged", "portfolio", "cashflow", "cashflow_model", "forecast", "advisor"],
+        "all": ["net_worth", "portfolio", "cashflow", "cashflow_model", "tax", "filed_tax_history", "tax_advantaged", "forecast", "vault_catalog", "vault_intelligence", "advisor"],
     }
     ordered_keys = order_by_preset.get(preset, order_by_preset["all"])
 

@@ -1,6 +1,8 @@
 """Encrypted Document Vault preview, raw content, tax-packet sub-docs & re-analysis (v3.7.0)."""
 from __future__ import annotations
 
+from collections import OrderedDict
+import io
 import json
 from typing import Any
 
@@ -176,6 +178,150 @@ def _mime_type_for_ext(file_ext: str) -> str:
     return "text/plain; charset=utf-8"
 
 
+_THUMBNAIL_CACHE: OrderedDict[tuple[Any, ...], bytes] = OrderedDict()
+_THUMBNAIL_CACHE_MAX = 64
+_PDF_PAGE_CACHE: OrderedDict[tuple[Any, ...], bytes] = OrderedDict()
+_PDF_PAGE_CACHE_MAX = 48
+_RASTER_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff", ".heic"}
+
+
+def _lru_get(cache: OrderedDict[tuple[Any, ...], bytes], key: tuple[Any, ...]) -> bytes | None:
+    val = cache.get(key)
+    if val is not None:
+        cache.move_to_end(key)
+    return val
+
+
+def _lru_put(cache: OrderedDict[tuple[Any, ...], bytes], key: tuple[Any, ...], val: bytes, max_size: int) -> None:
+    cache[key] = val
+    cache.move_to_end(key)
+    while len(cache) > max_size:
+        cache.popitem(last=False)
+
+
+def get_pdf_page_count(raw_bytes: bytes) -> int:
+    """Return 1-based page count for a PDF using pypdfium2."""
+    import pypdfium2 as pdfium
+
+    pdf = pdfium.PdfDocument(raw_bytes)
+    try:
+        return len(pdf)
+    finally:
+        pdf.close()
+
+
+def render_document_thumbnail(
+    db: Session,
+    ctx: ViewerContext,
+    doc_id: str,
+    *,
+    max_width: int = 640,
+) -> tuple[bytes, str]:
+    """Render a local PNG thumbnail for a visible PDF or image VaultDocument."""
+    doc = get_visible_document_or_404(db, ctx, doc_id)
+    if doc.raw_content is None:
+        raise ApiError("NOT_FOUND", "Raw document file not stored for this document.", status_code=404)
+
+    clamped_w = max(160, min(1200, int(max_width)))
+    cache_key = (doc.id, doc.byte_size, doc.created_at, clamped_w)
+    cached = _lru_get(_THUMBNAIL_CACHE, cache_key)
+    if cached is not None:
+        return cached, "image/png"
+
+    ext = (doc.file_ext or "").lower()
+    raw_bytes = bytes(doc.raw_content)
+
+    try:
+        from PIL import Image
+
+        if ext == ".pdf":
+            import pypdfium2 as pdfium
+
+            pdf = pdfium.PdfDocument(raw_bytes)
+            try:
+                if len(pdf) < 1:
+                    raise ApiError("NOT_FOUND", "PDF has no pages.", status_code=404)
+                page = pdf[0]
+                page_w = max(1.0, float(page.get_width()))
+                scale = max(0.5, min(2.0, clamped_w / page_w))
+                pil_img = page.render(scale=scale).to_pil().convert("RGB")
+            finally:
+                pdf.close()
+        elif ext in _RASTER_IMAGE_EXTS:
+            pil_img = Image.open(io.BytesIO(raw_bytes))
+            if pil_img.mode not in ("RGB", "RGBA"):
+                pil_img = pil_img.convert("RGB")
+        else:
+            raise ApiError("NOT_FOUND", f"Thumbnail preview unsupported for {ext or 'unknown'}.", status_code=404)
+
+        if pil_img.width > clamped_w:
+            ratio = clamped_w / float(pil_img.width)
+            pil_img = pil_img.resize((clamped_w, max(1, int(round(pil_img.height * ratio)))), Image.Resampling.LANCZOS)
+
+        out_buf = io.BytesIO()
+        pil_img.save(out_buf, format="PNG", optimize=True)
+        png_bytes = out_buf.getvalue()
+    except ApiError:
+        raise
+    except Exception as exc:
+        raise ApiError("NOT_FOUND", f"Unable to render document thumbnail: {type(exc).__name__}", status_code=404) from exc
+
+    _lru_put(_THUMBNAIL_CACHE, cache_key, png_bytes, _THUMBNAIL_CACHE_MAX)
+    return png_bytes, "image/png"
+
+
+def render_pdf_page(
+    db: Session,
+    ctx: ViewerContext,
+    doc_id: str,
+    page_num: int,
+    *,
+    scale: float = 1.75,
+) -> tuple[bytes, str]:
+    """Render a 1-indexed PDF page to PNG bytes (clamped scale & <= 1800px width) with bounded LRU caching."""
+    doc = get_visible_document_or_404(db, ctx, doc_id)
+    if doc.raw_content is None or (doc.file_ext or "").lower() != ".pdf":
+        raise ApiError("NOT_FOUND", "PDF raw content not available for this document.", status_code=404)
+    if page_num < 1:
+        raise ApiError("NOT_FOUND", "Page number must be >= 1.", status_code=404)
+
+    clamped_scale = round(max(0.75, min(2.5, float(scale))), 2)
+    cache_key = (doc.id, doc.byte_size, doc.created_at, int(page_num), clamped_scale)
+    cached = _lru_get(_PDF_PAGE_CACHE, cache_key)
+    if cached is not None:
+        return cached, "image/png"
+
+    raw_bytes = bytes(doc.raw_content)
+    try:
+        import pypdfium2 as pdfium
+        from PIL import Image
+
+        pdf = pdfium.PdfDocument(raw_bytes)
+        try:
+            total_pages = len(pdf)
+            if page_num > total_pages:
+                raise ApiError("NOT_FOUND", f"Page {page_num} out of range (1..{total_pages}).", status_code=404)
+            page = pdf[page_num - 1]
+            pil_img = page.render(scale=clamped_scale).to_pil().convert("RGB")
+        finally:
+            pdf.close()
+
+        if pil_img.width > 1800:
+            ratio = 1800.0 / float(pil_img.width)
+            pil_img = pil_img.resize((1800, max(1, int(round(pil_img.height * ratio)))), Image.Resampling.LANCZOS)
+
+        out_buf = io.BytesIO()
+        pil_img.save(out_buf, format="PNG", optimize=True)
+        png_bytes = out_buf.getvalue()
+    except ApiError:
+        raise
+    except Exception as exc:
+        raise ApiError("NOT_FOUND", f"Unable to render PDF page: {type(exc).__name__}", status_code=404) from exc
+
+    _lru_put(_PDF_PAGE_CACHE, cache_key, png_bytes, _PDF_PAGE_CACHE_MAX)
+    return png_bytes, "image/png"
+
+
 def get_document_preview(db: Session, ctx: ViewerContext, doc_id: str) -> dict[str, Any]:
     """Return scoped document metadata, notes, structured summary, and ordered chunks."""
     doc = get_visible_document_or_404(db, ctx, doc_id)
@@ -194,6 +340,12 @@ def get_document_preview(db: Session, ctx: ViewerContext, doc_id: str) -> dict[s
         for u in db.scalars(select(User).where(User.household_id == ctx.household_id))
     }
     doc_dto = _document_dto(doc, notes, users_map)
+    page_count: int | None = None
+    if (doc.file_ext or "").lower() == ".pdf" and doc.raw_content is not None:
+        try:
+            page_count = get_pdf_page_count(bytes(doc.raw_content))
+        except Exception:
+            page_count = None
     sheets: list[dict[str, Any]] = []
     if (doc.file_ext or "").lower() == ".xlsx" and doc.raw_content is not None:
         try:
@@ -223,6 +375,7 @@ def get_document_preview(db: Session, ctx: ViewerContext, doc_id: str) -> dict[s
         "visibility": doc_dto["visibility"],
         "document": doc_dto,
         "has_raw_file": doc.raw_content is not None,
+        "page_count": page_count,
         "mime_type": _mime_type_for_ext(doc.file_ext),
         "structured_summary": doc_dto["structured_summary"],
         "notes": doc_dto["notes"],

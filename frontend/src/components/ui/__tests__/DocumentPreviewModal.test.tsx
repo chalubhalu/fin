@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { DocumentPreviewModal } from '../DocumentPreviewModal';
 
@@ -213,6 +213,63 @@ describe('v3.3.1 DocumentPreviewModal non-PDF document preview', () => {
       await waitFor(() => {
         expect(htmlFrame.getAttribute('srcdoc')).toContain('Synthetic Statement');
       });
+    } finally {
+      qc.clear();
+    }
+  });
+
+  it('renders PDF preview via /pages/1 <img> (no <iframe>), supports Prev/Next paging, and falls back to extracted text on error', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/preview')) {
+        return new Response(
+          JSON.stringify(
+            makePreviewDoc({
+              id: 'doc-pdf',
+              title: '2025 Synthetic Return',
+              filename: 'return.pdf',
+              file_ext: '.pdf',
+              mime_type: 'application/pdf',
+              page_count: 3,
+              chunks: [
+                {
+                  chunk_index: 0,
+                  source_type: 'document_text',
+                  section_label: 'Form 1040',
+                  content: 'Form 1040 AGI $421,500 fallback text.',
+                },
+              ],
+            }),
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('', { status: 200 });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const { container } = render(
+        <QueryClientProvider client={qc}>
+          <DocumentPreviewModal documentId="doc-pdf" onClose={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      const img = (await screen.findByTestId('pdf-page-preview-img')) as HTMLImageElement;
+      expect(container.querySelector('iframe')).toBeNull();
+      expect(img.getAttribute('src')).toBe('/api/v1/documents/doc-pdf/pages/1');
+      expect(screen.getByTestId('pdf-page-indicator')).toHaveTextContent('Page 1 of 3');
+
+      fireEvent.click(screen.getByTestId('pdf-next-page-btn'));
+      expect(img.getAttribute('src')).toBe('/api/v1/documents/doc-pdf/pages/2');
+      expect(screen.getByTestId('pdf-page-indicator')).toHaveTextContent('Page 2 of 3');
+
+      fireEvent.click(screen.getByTestId('pdf-prev-page-btn'));
+      expect(img.getAttribute('src')).toBe('/api/v1/documents/doc-pdf/pages/1');
+
+      fireEvent.error(img);
+      const fallback = await screen.findByTestId('pdf-fallback-pre');
+      expect(fallback).toHaveTextContent('Form 1040 AGI $421,500 fallback text.');
     } finally {
       qc.clear();
     }

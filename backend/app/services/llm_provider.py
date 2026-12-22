@@ -723,7 +723,7 @@ class LocalLlmManager:
                 "messages": chat_messages,
                 "stream": False,
                 "keep_alive": "10m",
-                "options": {"num_predict": 900, "temperature": 0.25},
+                "options": {"num_ctx": 32768, "num_predict": 1200, "temperature": 0.25},
             }
             provider_tag = "ollama"
         elif eff.provider == "openai_compat":
@@ -823,7 +823,7 @@ class LocalLlmManager:
                 "messages": chat_messages,
                 "stream": True,
                 "keep_alive": "10m",
-                "options": {"num_predict": 900, "temperature": 0.25},
+                "options": {"num_ctx": 32768, "num_predict": 1200, "temperature": 0.25},
             }
             provider_tag = "ollama"
         elif eff.provider == "openai_compat":
@@ -833,7 +833,7 @@ class LocalLlmManager:
                 "model": eff.model,
                 "messages": chat_messages,
                 "temperature": 0.25,
-                "max_tokens": 900,
+                "max_tokens": 1200,
                 "stream": True,
             }
             provider_tag = "openai_compat"

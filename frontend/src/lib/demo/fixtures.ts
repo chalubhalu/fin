@@ -1012,6 +1012,11 @@ export const INITIAL_RECOMMENDATIONS: AdvisorRecommendation[] = [
 ];
 
 
+function makeDemoSvgThumb(badge: string, heading: string, line1: string, line2: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180"><rect width="320" height="180" fill="#ffffff"/><rect x="0" y="0" width="320" height="32" fill="#f1f5f9"/><rect x="14" y="8" width="40" height="16" rx="4" fill="#2563eb"/><text x="34" y="19" font-family="system-ui,sans-serif" font-size="9" font-weight="700" fill="#ffffff" text-anchor="middle">${badge}</text><text x="64" y="19" font-family="system-ui,sans-serif" font-size="10" font-weight="600" fill="#0f172a">${heading}</text><text x="14" y="58" font-family="system-ui,sans-serif" font-size="11" font-weight="600" fill="#1e293b">${line1}</text><text x="14" y="78" font-family="system-ui,sans-serif" font-size="10" fill="#475569">${line2}</text><line x1="14" y1="96" x2="306" y2="96" stroke="#e2e8f0"/><rect x="14" y="108" width="136" height="24" rx="4" fill="#f8fafc" stroke="#e2e8f0"/><rect x="164" y="108" width="142" height="24" rx="4" fill="#f8fafc" stroke="#e2e8f0"/><rect x="14" y="140" width="292" height="24" rx="4" fill="#f8fafc" stroke="#e2e8f0"/></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
 export const INITIAL_DOCUMENTS: VaultDocumentDTO[] = [
   {
     id: 'demo-doc-tax-2025',
@@ -1028,6 +1033,8 @@ export const INITIAL_DOCUMENTS: VaultDocumentDTO[] = [
     sha256: 'demo-sha256-tax-2025-synthetic',
     byte_size: 2_480_192,
     visibility: 'household',
+    preview_snippet: 'Form 1040 (MFJ) · Fed AGI $421,500 · Fed Tax $79,800 · CA Form 540 Tax $34,100 · Safe Harbor Baseline.',
+    preview_thumbnail_data_url: makeDemoSvgThumb('PDF', 'Form 1040 + CA 540', '2025 Household Tax Return', 'Fed AGI $421,500 · Fed Tax $79,800 · CA $34,100'),
     structured_summary: {
       tax_year: 2025,
       tax_packet: {
@@ -1084,6 +1091,8 @@ export const INITIAL_DOCUMENTS: VaultDocumentDTO[] = [
     routed_targets: ['tax', 'cashflow'],
     pending_clarifications: [],
     has_raw_file: false,
+    preview_snippet: 'Northstar Systems YTD Paystub · Gross $224,583 · Fed Withheld $48,100 · CA Withheld $20,900 · 401(k) $23,500.',
+    preview_thumbnail_data_url: makeDemoSvgThumb('PDF', 'Northstar Payroll', 'YTD Paystub — Alex Chen', 'Gross $224,583 · Fed $48,100 · CA $20,900'),
     created_at: isoDateOffset(-5) + 'T17:00:00Z',
   },
   {
@@ -1111,7 +1120,43 @@ export const INITIAL_DOCUMENTS: VaultDocumentDTO[] = [
     routed_targets: ['portfolio'],
     pending_clarifications: [],
     has_raw_file: false,
+    preview_snippet: 'Charles Schwab Joint Brokerage · Ending Balance $364,000 · VTI, VXUS, SGOV holdings & dividend summary.',
+    preview_thumbnail_data_url: makeDemoSvgThumb('PDF', 'Charles Schwab', 'Joint Brokerage Statement', 'Ending Balance $364,000 · VTI / VXUS / SGOV'),
     created_at: isoDateOffset(-12) + 'T16:30:00Z',
+  },
+  {
+    id: 'demo-doc-holdings-xlsx',
+    household_id: HOUSEHOLD_ID,
+    owner_user_id: ALEX_ID,
+    owner_display_name: 'Alex Chen',
+    series_key: 'holdings-schwab-xlsx',
+    title: '2026 Schwab Portfolio Holdings Export',
+    category: 'portfolio_statements',
+    document_date: isoDateOffset(-3),
+    version_number: 1,
+    filename: '2026-schwab-holdings-export.xlsx',
+    file_ext: '.xlsx',
+    sha256: 'demo-sha256-holdings-xlsx-synthetic',
+    byte_size: 48_640,
+    visibility: 'household',
+    structured_summary: {
+      linked_account_id: 'demo-acc-taxable',
+      holdings_count: 8,
+    },
+    preview_snippet: 'Symbol | Shares | Market Value | Gain % — VTI 820 ($251,600), VXUS 1100 ($70,400), SGOV 420 ($42,000)',
+    preview_rows: [
+      ['Symbol', 'Shares', 'Value', 'Gain %'],
+      ['VTI', '820', '$251,600', '+24.8%'],
+      ['VXUS', '1,100', '$70,400', '-3.4%'],
+      ['SGOV', '420', '$42,000', '+0.4%'],
+    ],
+    raw_text_char_count: 1850,
+    notes_count: 0,
+    notes: [],
+    routed_targets: ['portfolio'],
+    pending_clarifications: [],
+    has_raw_file: false,
+    created_at: isoDateOffset(-3) + 'T14:20:00Z',
   },
 ];
 
@@ -1394,7 +1439,7 @@ export const INITIAL_VAULT_BACKUPS: VaultBackupEntry[] = [
     created_at: new Date(Date.now() - 86_400_000).toISOString(),
     size_bytes: 1_245_184,
     db_sha256: '7f4c9a1e2b8d5f0a3c6e9b1d4f7a2c5e8b0d3f6a9c2e5b8d1f4a7c0e3b6d9f2a',
-    app_version: '3.19.0',
+    app_version: '3.20.0',
     encrypted_verified: true,
   },
 ];
