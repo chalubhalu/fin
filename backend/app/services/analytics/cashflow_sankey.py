@@ -271,6 +271,7 @@ def _compute_expense_coverage_bounds(
             ym_expr.label("ym"),
             func.count(Transaction.id),
             func.coalesce(func.sum(-Transaction.amount_minor), 0),
+            func.min(Transaction.posted_date),
         )
         .where(
             and_(
@@ -285,15 +286,37 @@ def _compute_expense_coverage_bounds(
         .group_by(ym_expr)
     ).all()
 
-    month_stats = [(str(ym), int(cnt or 0), int(spend or 0)) for ym, cnt, spend in rows if ym]
+    month_stats: list[tuple[str, int, int, int]] = []
+    for ym, cnt, spend, min_dt in rows:
+        if not ym:
+            continue
+        if hasattr(min_dt, "day"):
+            min_day = int(min_dt.day)
+        else:
+            try:
+                min_day = int(str(min_dt)[8:10])
+            except Exception:
+                min_day = 1
+        month_stats.append((str(ym), int(cnt or 0), int(spend or 0), min_day))
     if not month_stats:
         return empty
 
-    median_spend = statistics.median([spend for _ym, _cnt, spend in month_stats])
+    median_spend = statistics.median([spend for _ym, _cnt, spend, _md in month_stats])
     spend_thresh = max(10_000, int(median_spend * 0.20))
-    valid_months = [ym for ym, cnt, spend in month_stats if cnt >= 3 or spend >= spend_thresh]
+    candidates = sorted(
+        [(ym, cnt, spend, min_day) for ym, cnt, spend, min_day in month_stats if cnt >= 3 or spend >= spend_thresh],
+        key=lambda t: t[0],
+    )
+    if len(month_stats) >= 2:
+        while len(candidates) > 1:
+            _ym0, _cnt0, spend0, min_day0 = candidates[0]
+            if spend0 < int(median_spend * 0.35) or (min_day0 > 7 and spend0 < int(median_spend * 0.65)):
+                candidates.pop(0)
+            else:
+                break
+    valid_months = [ym for ym, _cnt, _spend, _md in candidates]
     if not valid_months:
-        valid_months = [ym for ym, _cnt, _spend in month_stats]
+        valid_months = [ym for ym, _cnt, _spend, _md in month_stats]
 
     earliest = min(valid_months)
     latest = max(valid_months)

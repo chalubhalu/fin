@@ -2,6 +2,16 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.16.2] - 2026-12-21
+
+### Added
+- **Plaid 24-Month Transaction History Request (`backend/app/services/plaid_config.py`):**
+  - Added `transactions: {"days_requested": 730}` to `/link/token/create` whenever `transactions` is requested so newly linked or re-linked institutions pull up to 24 months of history (with clean retry fallback if rejected with `invalid_field` / `not supported`).
+
+### Fixed
+- **Stricter Partial Leading Boundary-Month Filtering (`backend/app/services/analytics/cashflow_sankey.py`):**
+  - Updated `_compute_expense_coverage_bounds()` to inspect each month's earliest posted date (`func.min(Transaction.posted_date)`) and trim partial leading boundary months whose spend is `< 35%` of median or starts after the 7th with `< 65%` of median (preventing partial late-August slices from polluting Cashflow).
+
 ## [3.16.1] - 2026-12-21
 
 ### Added

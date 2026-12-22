@@ -556,25 +556,31 @@ def create_link_token(
         if opt_prods:
             payload["optional_products"] = opt_prods
 
+    if "transactions" in (payload.get("products") or []) or "transactions" in (
+        payload.get("additional_consented_products") or []
+    ):
+        payload["transactions"] = {"days_requested": 730}
+
     try:
         res = transport.post_json(creds["env"], "/link/token/create", payload)
     except ApiError as exc:
-        if connection_id and payload.get("additional_consented_products"):
-            msg_low = (exc.message or "").lower()
-            if "invalid_field" in msg_low or "not supported" in msg_low:
-                cur_add = list(payload["additional_consented_products"])
-                offending = [p for p in cur_add if p in msg_low]
-                if offending:
-                    remaining = [p for p in cur_add if p not in offending]
-                else:
-                    remaining = []
-                if remaining:
-                    payload["additional_consented_products"] = remaining
-                else:
-                    payload.pop("additional_consented_products", None)
-                res = transport.post_json(creds["env"], "/link/token/create", payload)
+        msg_low = (exc.message or "").lower()
+        is_field_err = "invalid_field" in msg_low or "not supported" in msg_low
+        if is_field_err and payload.get("transactions") and ("transactions" in msg_low or "days_requested" in msg_low):
+            payload.pop("transactions", None)
+            res = transport.post_json(creds["env"], "/link/token/create", payload)
+        elif connection_id and payload.get("additional_consented_products") and is_field_err:
+            cur_add = list(payload["additional_consented_products"])
+            offending = [p for p in cur_add if p in msg_low]
+            if offending:
+                remaining = [p for p in cur_add if p not in offending]
             else:
-                raise
+                remaining = []
+            if remaining:
+                payload["additional_consented_products"] = remaining
+            else:
+                payload.pop("additional_consented_products", None)
+            res = transport.post_json(creds["env"], "/link/token/create", payload)
         else:
             raise
     return {"link_token": str(res["link_token"]), "expiration": res.get("expiration")}
