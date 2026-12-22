@@ -2,6 +2,20 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.16.1] - 2026-12-21
+
+### Added
+- **Data-Aware Cashflow Coverage Bounds (`backend/app/services/analytics/cashflow_sankey.py`, `frontend/src/components/ui/DatePicker.tsx`, `OverviewPage.tsx`, `CashflowPage.tsx`):**
+  - Added `_compute_expense_coverage_bounds()` returning `data_coverage` (`earliest_valid_month`, `latest_valid_month`, `available_months_through_selected`) from scoped outflow transactions, filtering out stray low-volume/low-spend pre-sync months (`tx_count >= 3` or spend `>= max($100, 20% of median)`).
+  - Added `minMonth`/`maxMonth` bounds on `MonthPicker` (disabling out-of-range months and year chevrons), auto-clamped selected months, gated `3m`/`6m`/`1y`/`Quarterly`/`Annual` durations when coverage is insufficient (with automatic step-down), and added a subtle `Expense history starts ...` note inside Overview's `Options` drawer.
+- **Advisor Tax-Advantaged Maximization & IRS Statutory Limits (`backend/app/services/tax_service.py`, `advisor_chat_service.py`):**
+  - Exposed `pretax_401k_minor`, `pretax_hsa_minor`, `hsa_er_seed_minor`, and `tax_advantaged_utilization` (per-partner 401(k) EE, 415(c) total including ER match & Mega Backdoor after-tax, plus Household HSA including 55+ catch-up and `MAXED` / remaining status) on `GET /api/v1/tax/estimate`.
+  - Added a dedicated `tax_advantaged` ledger slice directly after `tax` across all Advisor focus presets so Gemma can directly verify whether 401(k), Mega Backdoor, and HSA contributions are maximized.
+
+### Fixed
+- **Hidden Citation Punctuation Artifact (`frontend/src/features/advisor/AdvisorMarkdown.tsx`):**
+  - Updated `stripCitationTags` to collapse `,\s*\.` / `;\s*\.` → `.` so stripping hidden inline citations never leaves `balance,.` or `withholding;.`.
+
 ## [3.16.0] - 2026-12-21
 
 ### Fixed

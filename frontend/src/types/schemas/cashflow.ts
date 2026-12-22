@@ -64,6 +64,13 @@ export const CashflowSummarySchema = z.object({
   data_source: z.enum(['actuals', 'plan']).optional(),
   income_source: z.enum(['ytd_paystubs', 'transactions', 'plan']).optional(),
   period_months: z.number().int().optional(),
+  data_coverage: z
+    .object({
+      earliest_valid_month: z.string().nullable().optional(),
+      latest_valid_month: z.string().nullable().optional(),
+      available_months_through_selected: z.number().int().nullable().optional(),
+    })
+    .optional(),
   income_minor: z.number().int(),
   expense_minor: z.number().int(),
   net_cashflow_minor: z.number().int(),

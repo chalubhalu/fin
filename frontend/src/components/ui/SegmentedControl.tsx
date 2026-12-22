@@ -1,6 +1,7 @@
 interface SegmentedOption<T extends string> {
   value: T;
   label: string;
+  disabled?: boolean;
 }
 
 interface SegmentedControlProps<T extends string> {
@@ -34,8 +35,13 @@ export function SegmentedControl<T extends string>({
             type="button"
             role="radio"
             aria-checked={active}
-            onClick={() => onChange(opt.value)}
-            className="shrink-0 whitespace-nowrap min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer"
+            disabled={opt.disabled}
+            onClick={() => {
+              if (!opt.disabled) onChange(opt.value);
+            }}
+            className={`shrink-0 whitespace-nowrap min-h-[38px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+              opt.disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+            }`}
             style={
               active
                 ? {

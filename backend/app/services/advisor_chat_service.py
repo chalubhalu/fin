@@ -552,6 +552,52 @@ def build_financial_context_snapshot(
         if isinstance(rec_info, dict) and rec_info.get("status") not in ("reconciled", "no_data", None):
             tx_detail += f" | Income Reconciliation ({rec_info.get('status')}): {rec_info.get('summary')}"
         _make_ledger_slice("tax", f"Tax Estimate ({tax_year})", st_lbl, tx_snippet, tx_detail, "/tax")
+        util = tx.get("tax_advantaged_utilization")
+        if isinstance(util, dict):
+            util_parts: list[str] = []
+            for pu in util.get("per_partner") or []:
+                pname = str(pu.get("partner_name") or "Partner")
+                ee_status = (
+                    "MAXED"
+                    if pu.get("ee_401k_maxed")
+                    else f"{_fmt_usd(pu.get('ee_401k_remaining_minor'))} remaining"
+                )
+                c415_status = (
+                    "MAXED"
+                    if pu.get("maxed_415c")
+                    else f"{_fmt_usd(pu.get('remaining_415c_minor'))} remaining"
+                )
+                util_parts.append(
+                    f"{pname}: 401(k) EE {_fmt_usd(pu.get('ee_401k_minor'))} / "
+                    f"{_fmt_usd(pu.get('ee_401k_limit_minor'))} ({ee_status}); "
+                    f"415(c) Total (EE+ER+After-tax) {_fmt_usd(pu.get('total_415c_minor'))} / "
+                    f"{_fmt_usd(pu.get('limit_415c_minor'))} ({c415_status}; "
+                    f"ER Match {_fmt_usd(pu.get('er_401k_match_minor'))}, "
+                    f"Mega Backdoor After-tax {_fmt_usd(pu.get('aftertax_401k_minor'))})"
+                )
+            hh_hsa = util.get("household_hsa") or {}
+            hsa_status = (
+                "MAXED"
+                if hh_hsa.get("hsa_maxed")
+                else f"{_fmt_usd(hh_hsa.get('hsa_remaining_minor'))} remaining"
+            )
+            util_parts.append(
+                f"Household HSA: {_fmt_usd(hh_hsa.get('total_hsa_minor'))} / "
+                f"{_fmt_usd(hh_hsa.get('hsa_limit_minor'))} ({hsa_status}; "
+                f"EE {_fmt_usd(hh_hsa.get('hsa_ee_minor'))} + ER Seed {_fmt_usd(hh_hsa.get('hsa_er_seed_minor'))})"
+            )
+            fsa_minor = int(util.get("health_fsa_minor") or 0)
+            if fsa_minor > 0:
+                util_parts.append(f"Health FSA: {_fmt_usd(fsa_minor)}")
+            util_text = " | ".join(util_parts)
+            _make_ledger_slice(
+                "tax_advantaged",
+                f"Tax-Advantaged Contributions ({tax_year})",
+                "IRS limits",
+                util_text[:240],
+                util_text,
+                "/tax",
+            )
         tags.append("Taxes")
     except Exception as exc:
         logger.warning("Advisor context slice '%s' failed: %s", "tax", exc, exc_info=True)
@@ -641,12 +687,12 @@ def build_financial_context_snapshot(
 
     # Order sources so the focused pillar is ALWAYS Source [1]
     order_by_preset: dict[str, list[str]] = {
-        "tax": ["tax", "cashflow_model", "net_worth", "portfolio", "cashflow", "forecast", "advisor"],
-        "portfolio": ["portfolio", "net_worth", "tax", "cashflow_model", "cashflow", "forecast", "advisor"],
-        "cashflow": ["cashflow", "cashflow_model", "net_worth", "tax", "portfolio", "forecast", "advisor"],
-        "retirement": ["forecast", "portfolio", "net_worth", "cashflow_model", "cashflow", "tax", "advisor"],
-        "documents": ["net_worth", "tax", "portfolio", "cashflow", "cashflow_model", "forecast", "advisor"],
-        "all": ["net_worth", "portfolio", "cashflow", "cashflow_model", "tax", "forecast", "advisor"],
+        "tax": ["tax", "tax_advantaged", "cashflow_model", "net_worth", "portfolio", "cashflow", "forecast", "advisor"],
+        "portfolio": ["portfolio", "net_worth", "tax", "tax_advantaged", "cashflow_model", "cashflow", "forecast", "advisor"],
+        "cashflow": ["cashflow", "cashflow_model", "net_worth", "tax", "tax_advantaged", "portfolio", "forecast", "advisor"],
+        "retirement": ["forecast", "portfolio", "net_worth", "cashflow_model", "cashflow", "tax", "tax_advantaged", "advisor"],
+        "documents": ["net_worth", "tax", "tax_advantaged", "portfolio", "cashflow", "cashflow_model", "forecast", "advisor"],
+        "all": ["net_worth", "portfolio", "cashflow", "cashflow_model", "tax", "tax_advantaged", "forecast", "advisor"],
     }
     ordered_keys = order_by_preset.get(preset, order_by_preset["all"])
 

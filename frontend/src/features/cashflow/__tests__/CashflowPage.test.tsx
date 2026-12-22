@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { CashflowPage } from '../CashflowPage';
 import { CashflowSankey } from '../../../components/charts/CashflowSankey';
+import { MonthPicker } from '../../../components/ui/DatePicker';
 import { useUiStore } from '../../../stores/ui-store';
 
 describe('v3.0.1 CashflowPage Category Bars Dark Mode Visibility', () => {
@@ -345,6 +346,132 @@ describe('v3.0.1 CashflowPage Category Bars Dark Mode Visibility', () => {
       );
       expect(hasQuarterlySameMonth).toBe(true);
       expect(hasAnnualSameMonth).toBe(true);
+    } finally {
+      qc.clear();
+    }
+  });
+
+  it('v3.16.1: disables out-of-coverage months in MonthPicker and gates durations by data_coverage', async () => {
+    const onMonthChange = vi.fn();
+    render(<MonthPicker value="2026-10" minMonth="2026-09" onChange={onMonthChange} testId="cov-mp" />);
+    fireEvent.click(screen.getByTestId('cov-mp'));
+    const augBtn = screen.getByTestId('monthpicker-month-2026-08');
+    const sepBtn = screen.getByTestId('monthpicker-month-2026-09');
+    expect(augBtn).toBeDisabled();
+    expect(sepBtn).not.toBeDisabled();
+    fireEvent.click(augBtn);
+    expect(onMonthChange).not.toHaveBeenCalled();
+    fireEvent.click(sepBtn);
+    expect(onMonthChange).toHaveBeenCalledWith('2026-09');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/cashflow/summary')) {
+        return new Response(
+          JSON.stringify({
+            month: '2026-12',
+            data_source: 'actuals',
+            income_source: 'ytd_paystubs',
+            period_months: 1,
+            data_coverage: {
+              earliest_valid_month: '2026-09',
+              latest_valid_month: '2026-12',
+              available_months_through_selected: 4,
+            },
+            income_minor: 1_800_000,
+            expense_minor: -800_000,
+            net_cashflow_minor: 1_000_000,
+            savings_rate_bps: 5556,
+            by_category: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/budgets/flex')) {
+        return new Response(
+          JSON.stringify({
+            month: '2026-12',
+            scope: 'household',
+            days_in_month: 31,
+            day_of_month: 15,
+            expected_pace_bps: 5000,
+            expected_income_minor: 1_800_000,
+            actual_income_minor: 1_800_000,
+            total_budgeted_minor: 800_000,
+            total_spent_minor: 800_000,
+            flexible_target_minor: 300_000,
+            flexible_spent_minor: 300_000,
+            safe_to_spend_minor: 0,
+            buckets: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/cashflow/audit')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            month: '2026-12',
+            period_start: '2026-12-01',
+            period_end: '2026-12-31',
+            status: 'healthy',
+            checks_passed: 6,
+            checks_total: 6,
+            flags: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/cashflow/model')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            income_streams: [],
+            fixed_expenses: [],
+            everyday_expenses: { low_minor: 0, typical_minor: 0, high_minor: 0, categories: [] },
+            sporadic_buckets: [],
+            investment_allocations: [],
+            summary: {
+              monthly_income_minor: 0,
+              monthly_fixed_minor: 0,
+              monthly_everyday_low_minor: 0,
+              monthly_everyday_typical_minor: 0,
+              monthly_everyday_high_minor: 0,
+              monthly_sporadic_minor: 0,
+              projected_monthly_savings_low_minor: 0,
+              projected_monthly_savings_typical_minor: 0,
+              projected_monthly_savings_high_minor: 0,
+              savings_rate_typical_bps: 0,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <CashflowPage />
+        </QueryClientProvider>,
+      );
+
+      fireEvent.click(screen.getByText('Cashflow Sankey'));
+      const tfSelect = await screen.findByLabelText('Cashflow Sankey timeframe');
+      const opt3m = tfSelect.querySelector('option[value="3m"]') as HTMLOptionElement;
+      const opt6m = tfSelect.querySelector('option[value="6m"]') as HTMLOptionElement;
+      const opt1y = tfSelect.querySelector('option[value="1y"]') as HTMLOptionElement;
+      await waitFor(() => {
+        expect(opt6m.disabled).toBe(true);
+      });
+      expect(opt3m.disabled).toBe(false);
+      expect(opt1y.disabled).toBe(true);
+
+      fireEvent.click(screen.getByText('Category Bars'));
+      expect(screen.getByRole('radio', { name: 'Quarterly' })).not.toBeDisabled();
+      expect(screen.getByRole('radio', { name: 'Annual' })).toBeDisabled();
     } finally {
       qc.clear();
     }

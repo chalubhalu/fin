@@ -51,7 +51,7 @@ import { FederalStateTaxCard } from '../../components/widgets/FederalStateTaxCar
 import { AdvisorSpotlightCard } from '../../components/widgets/AdvisorSpotlightCard';
 import { PendingActionsCard } from '../../components/widgets/PendingActionsCard';
 import { UpcomingEventsCard } from '../../components/widgets/UpcomingEventsCard';
-import { MonthPicker } from '../../components/ui/DatePicker';
+import { formatHumanMonth, MonthPicker } from '../../components/ui/DatePicker';
 import { Select } from '../../components/ui/Select';
 import { formatBpsPercent, formatMinorCompact, formatMinorMoney, parseAmountToMinor } from '../../lib/money';
 import type { NavRoute } from '../../components/layout/AppShell';
@@ -333,6 +333,22 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
         { schema: CashflowSummarySchema },
       ),
   });
+
+  const cfCoverage = cashflowQuery.data?.data_coverage;
+  const earliestValidMonth = cfCoverage?.earliest_valid_month ?? null;
+  const availMonths = cfCoverage?.available_months_through_selected ?? null;
+
+  useEffect(() => {
+    if (earliestValidMonth && cfMonth < earliestValidMonth) {
+      setCfMonth(earliestValidMonth);
+    }
+  }, [earliestValidMonth, cfMonth]);
+
+  useEffect(() => {
+    if (cfTimeframe !== 'plan' && availMonths !== null && cfMonths > availMonths) {
+      setCfTimeframe(availMonths >= 6 ? '6m' : availMonths >= 3 ? '3m' : '1m');
+    }
+  }, [cfTimeframe, availMonths, cfMonths]);
 
   const taxEstimateQuery = useQuery({
     queryKey: ['tax', 'estimate', taxYear, scope],
@@ -991,6 +1007,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                     <MonthPicker
                       value={cfMonth}
                       onChange={setCfMonth}
+                      minMonth={earliestValidMonth}
                       ariaLabel="Cashflow month"
                       testId="overview-cf-month-picker"
                     />
@@ -1003,9 +1020,15 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                       onChange={(e) => setCfTimeframe(e.target.value as typeof cfTimeframe)}
                     >
                       <option value="1m">1 month</option>
-                      <option value="3m">3 months</option>
-                      <option value="6m">6 months</option>
-                      <option value="1y">1 year</option>
+                      <option value="3m" disabled={availMonths !== null && availMonths < 3}>
+                        3 months
+                      </option>
+                      <option value="6m" disabled={availMonths !== null && availMonths < 6}>
+                        6 months
+                      </option>
+                      <option value="1y" disabled={availMonths !== null && availMonths < 12}>
+                        1 year
+                      </option>
                       <option value="plan">Monthly Plan</option>
                     </Select>
                   </div>
@@ -1017,17 +1040,24 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                     className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t"
                     style={{ borderColor: 'var(--border-subtle)' }}
                   >
-                    <label
-                      className="inline-flex items-center gap-1.5 text-xs cursor-pointer"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={includeTransfers}
-                        onChange={(e) => setIncludeTransfers(e.target.checked)}
-                      />
-                      <span>Include transfers</span>
-                    </label>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label
+                        className="inline-flex items-center gap-1.5 text-xs cursor-pointer"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={includeTransfers}
+                          onChange={(e) => setIncludeTransfers(e.target.checked)}
+                        />
+                        <span>Include transfers</span>
+                      </label>
+                      {earliestValidMonth && (
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          Expense history starts {formatHumanMonth(earliestValidMonth)}
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
                       data-testid="overview-cf-modeler-link"

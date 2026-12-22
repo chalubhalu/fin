@@ -54,6 +54,7 @@ function stripCitationTags(text: string): string {
   return text
     .replace(CITATION_GROUP_RE, '')
     .replace(/\s+([.,;:)])/g, '$1')
+    .replace(/[,;]\s*\./g, '.')
     .replace(/ {2,}/g, ' ');
 }
 

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AdvisorPage } from '../AdvisorPage';
+import { AdvisorMarkdown } from '../AdvisorMarkdown';
 import { VaultAskBar } from '../../../components/ui/VaultAskBar';
 import { useUiStore } from '../../../stores/ui-store';
 
@@ -907,5 +908,39 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
       fetchSpy.mockRestore();
       qc.clear();
     }
+  });
+
+  it('v3.16.1: AdvisorMarkdown strips hidden citation tags and collapses ", ." / "; ." punctuation artifacts', () => {
+    const { container } = render(
+      <AdvisorMarkdown
+        content="Check your account balance, [1]. Also review withholding; [1, 2]."
+        citations={[
+          {
+            index: 1,
+            source_kind: 'ledger',
+            document_id: null,
+            title: 'Checking',
+            section_label: 'Balance',
+            snippet: '$10,000',
+            route: '/accounts',
+          },
+          {
+            index: 2,
+            source_kind: 'ledger',
+            document_id: null,
+            title: 'Taxes',
+            section_label: 'Withholding',
+            snippet: '$25,000',
+            route: '/tax',
+          },
+        ]}
+        showCitations={false}
+      />,
+    );
+
+    expect(container).toHaveTextContent('Check your account balance. Also review withholding.');
+    expect(container.textContent).not.toContain(',.');
+    expect(container.textContent).not.toContain('.;');
+    expect(container.textContent).not.toContain(';.');
   });
 });

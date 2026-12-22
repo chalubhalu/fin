@@ -165,10 +165,14 @@ def _compute_tax_estimate_uncached(
     }
 
     included_paystubs_breakdown: list[dict[str, Any]] = []
+    partner_util_list: list[dict[str, Any]] = []
+    partners_55_plus = 0
     for s in latest_by_partner.values():
         as_is = bool(s.is_full_year_summary) or (s.periods_elapsed >= s.pay_periods_per_year)
         partner = users_by_id.get(s.partner_user_id)
         partner_age = (tax_year - partner.birth_year) if (partner and partner.birth_year) else 35
+        if partner_age >= 55:
+            partners_55_plus += 1
 
         def _val(ytd: int) -> int:
             return ytd if as_is else _annualize(ytd, s.pay_periods_per_year, s.periods_elapsed)
@@ -233,6 +237,26 @@ def _compute_tax_estimate_uncached(
         p_state_withheld = _val(s.ytd_ca_withheld_minor)
         proj_fed_withheld += p_fed_withheld
         proj_state_withheld += p_state_withheld
+
+        total_415c = p_401k + p_er_match + p_aftertax_401k
+        partner_util_list.append(
+            {
+                "partner_name": partner.display_name if partner else "Partner",
+                "ee_401k_minor": p_401k,
+                "ee_401k_limit_minor": cap_401k_ee,
+                "ee_401k_remaining_minor": max(0, cap_401k_ee - p_401k),
+                "ee_401k_maxed": bool(p_401k >= cap_401k_ee),
+                "er_401k_match_minor": p_er_match,
+                "aftertax_401k_minor": p_aftertax_401k,
+                "total_415c_minor": total_415c,
+                "limit_415c_minor": cap_415c,
+                "remaining_415c_minor": max(0, cap_415c - total_415c),
+                "maxed_415c": bool(total_415c >= cap_415c),
+                "hsa_ee_minor": p_hsa,
+                "hsa_er_seed_minor": int(s.ytd_hsa_er_seed_minor or 0),
+                "health_fsa_minor": p_health_fsa,
+            }
+        )
 
         included_paystubs_breakdown.append(
             {
@@ -515,6 +539,29 @@ def _compute_tax_estimate_uncached(
             "selection_rule": "Latest YTD summary per partner for the selected tax year",
         }
 
+    base_hsa_limit = (
+        fed_table.hsa_family_limit_minor if filing_status == "mfj" else fed_table.hsa_individual_limit_minor
+    )
+    catchup_55_plus = (
+        100_000 * partners_55_plus if filing_status == "mfj" else (100_000 if partners_55_plus > 0 else 0)
+    )
+    total_hsa_minor = annual_hsa + annual_hsa_er_seed
+    hsa_limit_minor = base_hsa_limit + catchup_55_plus
+    hsa_remaining_minor = max(0, hsa_limit_minor - total_hsa_minor)
+    tax_advantaged_utilization = {
+        "tax_year": tax_year,
+        "per_partner": partner_util_list,
+        "household_hsa": {
+            "total_hsa_minor": total_hsa_minor,
+            "hsa_ee_minor": annual_hsa,
+            "hsa_er_seed_minor": annual_hsa_er_seed,
+            "hsa_limit_minor": hsa_limit_minor,
+            "hsa_remaining_minor": hsa_remaining_minor,
+            "hsa_maxed": bool(total_hsa_minor >= hsa_limit_minor),
+        },
+        "health_fsa_minor": annual_health_fsa,
+    }
+
     result = {
         "status": tax_status,
         "data_source": data_source,
@@ -534,6 +581,9 @@ def _compute_tax_estimate_uncached(
         "hsa_state_nonconforming": hsa_nonconforming,
         "annualized_gross_minor": annualized_gross,
         "pretax_deductions_minor": pretax_fed,
+        "pretax_401k_minor": annual_401k,
+        "pretax_hsa_minor": annual_hsa,
+        "hsa_er_seed_minor": annual_hsa_er_seed,
         "pretax_health_fsa_minor": annual_health_fsa,
         "employer_401k_match_minor": annual_employer_401k_match,
         "aftertax_401k_minor": annual_aftertax_401k,
@@ -585,6 +635,7 @@ def _compute_tax_estimate_uncached(
         },
         "filed_return": filed_return,
         "income_breakdown": income_breakdown,
+        "tax_advantaged_utilization": tax_advantaged_utilization,
     }
     if _include_reconciliation:
         tax_src_count = len(latest_by_partner) if latest_by_partner else (1 if (filed_return or annualized_gross > 0) else 0)

@@ -141,6 +141,28 @@ export function CashflowPage({
       ),
   });
 
+  const earliestValidMonth = summaryQuery.data?.data_coverage?.earliest_valid_month ?? null;
+  const availMonths = summaryQuery.data?.data_coverage?.available_months_through_selected ?? null;
+
+  useEffect(() => {
+    if (earliestValidMonth && month < earliestValidMonth) {
+      setMonth(earliestValidMonth);
+    }
+  }, [earliestValidMonth, month]);
+
+  useEffect(() => {
+    if (availMonths === null) return;
+    if (viz === 'sankey' && cfTimeframe !== 'plan' && cfMonths > availMonths) {
+      setCfTimeframe(availMonths >= 6 ? '6m' : availMonths >= 3 ? '3m' : '1m');
+    }
+    if (viz === 'bars') {
+      const barsMonths = spendPeriod === 'annual' ? 12 : spendPeriod === 'quarterly' ? 3 : 1;
+      if (barsMonths > availMonths) {
+        setSpendPeriod(availMonths >= 3 ? 'quarterly' : 'monthly');
+      }
+    }
+  }, [availMonths, viz, cfTimeframe, cfMonths, spendPeriod]);
+
   const handleAuditAction = (actionRoute: string) => {
     if (actionRoute.startsWith('/cashflow')) {
       const [, query] = actionRoute.split('?');
@@ -262,6 +284,7 @@ export function CashflowPage({
               id="cashflow-month"
               value={month}
               onChange={setMonth}
+              minMonth={earliestValidMonth}
               ariaLabel="Month"
               testId="cashflow-month-picker"
             />
@@ -292,9 +315,15 @@ export function CashflowPage({
                   onChange={(e) => setCfTimeframe(e.target.value as typeof cfTimeframe)}
                 >
                   <option value="1m">1 month</option>
-                  <option value="3m">3 months</option>
-                  <option value="6m">6 months</option>
-                  <option value="1y">1 year</option>
+                  <option value="3m" disabled={availMonths !== null && availMonths < 3}>
+                    3 months
+                  </option>
+                  <option value="6m" disabled={availMonths !== null && availMonths < 6}>
+                    6 months
+                  </option>
+                  <option value="1y" disabled={availMonths !== null && availMonths < 12}>
+                    1 year
+                  </option>
                   <option value="plan">Monthly Plan</option>
                 </Select>
               </div>
@@ -315,8 +344,16 @@ export function CashflowPage({
               onChange={setSpendPeriod}
               options={[
                 { value: 'monthly', label: 'Monthly' },
-                { value: 'quarterly', label: 'Quarterly' },
-                { value: 'annual', label: 'Annual' },
+                {
+                  value: 'quarterly',
+                  label: 'Quarterly',
+                  disabled: availMonths !== null && availMonths < 3,
+                },
+                {
+                  value: 'annual',
+                  label: 'Annual',
+                  disabled: availMonths !== null && availMonths < 12,
+                },
               ]}
             />
           )}

@@ -63,7 +63,7 @@ function formatHumanDate(iso: string): string {
   return `${MONTH_SHORT[parsed.month - 1]} ${parsed.day}, ${parsed.year}`;
 }
 
-function formatHumanMonth(ym: string): string {
+export function formatHumanMonth(ym: string): string {
   const m = /^(\d{4})-(\d{2})$/.exec(ym.trim());
   if (!m) return ym;
   const year = Number(m[1]);
@@ -389,6 +389,8 @@ export interface MonthPickerProps {
   id?: string | undefined;
   value: string;
   onChange: (next: string) => void;
+  minMonth?: string | null | undefined;
+  maxMonth?: string | null | undefined;
   ariaLabel?: string | undefined;
   testId?: string | undefined;
   className?: string | undefined;
@@ -398,6 +400,8 @@ export function MonthPicker({
   id,
   value,
   onChange,
+  minMonth = null,
+  maxMonth = null,
   ariaLabel,
   testId,
   className = '',
@@ -469,43 +473,59 @@ export function MonthPicker({
             color: 'var(--text-primary)',
           }}
         >
-          <div className="flex items-center justify-between mb-2">
-            <button
-              type="button"
-              aria-label="Previous year"
-              onClick={() => setViewYear((y) => y - 1)}
-              className="p-1 rounded-md cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <span className="text-xs font-semibold tabular-nums">{viewYear}</span>
-            <button
-              type="button"
-              aria-label="Next year"
-              onClick={() => setViewYear((y) => y + 1)}
-              className="p-1 rounded-md cursor-pointer"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
+          {(() => {
+            const minYear = minMonth ? Number(minMonth.slice(0, 4)) : null;
+            const maxYear = maxMonth ? Number(maxMonth.slice(0, 4)) : null;
+            const prevDisabled = minYear !== null && Number.isFinite(minYear) && viewYear <= minYear;
+            const nextDisabled = maxYear !== null && Number.isFinite(maxYear) && viewYear >= maxYear;
+            return (
+              <div className="flex items-center justify-between mb-2">
+                <button
+                  type="button"
+                  aria-label="Previous year"
+                  disabled={prevDisabled}
+                  onClick={() => !prevDisabled && setViewYear((y) => y - 1)}
+                  className={`p-1 rounded-md ${prevDisabled ? 'opacity-35 cursor-not-allowed' : 'cursor-pointer'}`}
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <span className="text-xs font-semibold tabular-nums">{viewYear}</span>
+                <button
+                  type="button"
+                  aria-label="Next year"
+                  disabled={nextDisabled}
+                  onClick={() => !nextDisabled && setViewYear((y) => y + 1)}
+                  className={`p-1 rounded-md ${nextDisabled ? 'opacity-35 cursor-not-allowed' : 'cursor-pointer'}`}
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-3 gap-1.5">
             {MONTH_SHORT.map((m, idx) => {
               const ym = `${viewYear}-${pad2(idx + 1)}`;
               const isSelected = ym === value;
               const isCurrent = ym === thisMonthIso;
+              const isDisabled =
+                Boolean(minMonth && ym < minMonth) || Boolean(maxMonth && ym > maxMonth);
               return (
                 <button
                   key={ym}
                   type="button"
                   data-testid={`monthpicker-month-${ym}`}
+                  disabled={isDisabled}
                   onClick={() => {
+                    if (isDisabled) return;
                     onChange(ym);
                     setOpen(false);
                   }}
-                  className="py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors"
+                  className={`py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                    isDisabled ? 'opacity-35 cursor-not-allowed' : 'cursor-pointer'
+                  }`}
                   style={{
                     backgroundColor: isSelected ? 'var(--brand-primary)' : 'transparent',
                     color: isSelected ? '#ffffff' : 'var(--text-primary)',

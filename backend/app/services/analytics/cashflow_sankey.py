@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import statistics
 import time
 from collections import defaultdict
 from datetime import timedelta
@@ -250,6 +251,70 @@ def _compute_ytd_monthly_income_breakdown(
     }
 
 
+def _compute_expense_coverage_bounds(
+    db: Session,
+    acc_ids: list[str],
+    selected_month: str,
+) -> dict[str, Any]:
+    """Determine earliest/latest months with complete expense coverage and available trailing months."""
+    empty = {
+        "earliest_valid_month": None,
+        "latest_valid_month": None,
+        "available_months_through_selected": None,
+    }
+    if not acc_ids:
+        return empty
+
+    ym_expr = func.strftime("%Y-%m", Transaction.posted_date)
+    rows = db.execute(
+        select(
+            ym_expr.label("ym"),
+            func.count(Transaction.id),
+            func.coalesce(func.sum(-Transaction.amount_minor), 0),
+        )
+        .where(
+            and_(
+                Transaction.account_id.in_(acc_ids),
+                Transaction.amount_minor < 0,
+                Transaction.status.notin_(("removed", "split_parent")),
+                Transaction.is_internal_transfer.is_(False),
+                Transaction.is_excluded_from_cashflow.is_(False),
+                Transaction.is_quarantined.is_(False),
+            )
+        )
+        .group_by(ym_expr)
+    ).all()
+
+    month_stats = [(str(ym), int(cnt or 0), int(spend or 0)) for ym, cnt, spend in rows if ym]
+    if not month_stats:
+        return empty
+
+    median_spend = statistics.median([spend for _ym, _cnt, spend in month_stats])
+    spend_thresh = max(10_000, int(median_spend * 0.20))
+    valid_months = [ym for ym, cnt, spend in month_stats if cnt >= 3 or spend >= spend_thresh]
+    if not valid_months:
+        valid_months = [ym for ym, _cnt, _spend in month_stats]
+
+    earliest = min(valid_months)
+    latest = max(valid_months)
+    avail: int | None
+    try:
+        sel_y, sel_m = int(selected_month[:4]), int(selected_month[5:7])
+        ear_y, ear_m = int(earliest[:4]), int(earliest[5:7])
+        if selected_month >= earliest:
+            avail = max(1, (sel_y - ear_y) * 12 + (sel_m - ear_m) + 1)
+        else:
+            avail = 0
+    except Exception:
+        avail = None
+
+    return {
+        "earliest_valid_month": earliest,
+        "latest_valid_month": latest,
+        "available_months_through_selected": avail,
+    }
+
+
 def compute_cashflow_summary(
     db: Session,
     ctx: ViewerContext,
@@ -260,7 +325,10 @@ def compute_cashflow_summary(
     source: str = "auto",
 ) -> dict:
     if source == "plan":
-        return _build_plan_cashflow_summary(db, ctx, scope, month, include_transfers, months=max(1, months or 1))
+        plan = _build_plan_cashflow_summary(db, ctx, scope, month, include_transfers, months=max(1, months or 1))
+        acc_ids = [a.id for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
+        plan["data_coverage"] = _compute_expense_coverage_bounds(db, acc_ids, month)
+        return plan
 
     from app.services.read_cache import cached_call
 
@@ -315,11 +383,13 @@ def _compute_cashflow_summary_uncached(
     accounts = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
     acc_map = {a.id: a for a in accounts}
     acc_ids = list(acc_map.keys())
+    coverage = _compute_expense_coverage_bounds(db, acc_ids, month)
 
     if not acc_ids:
         if source == "auto":
             plan = _build_plan_cashflow_summary(db, ctx, scope, month, include_transfers, months=span)
             if plan["sankey_nodes"]:
+                plan["data_coverage"] = coverage
                 return plan
         return {
             "month": month,
@@ -328,6 +398,7 @@ def _compute_cashflow_summary_uncached(
             "period_months": span,
             "data_source": "actuals",
             "income_source": "transactions",
+            "data_coverage": coverage,
             "include_transfers": include_transfers,
             "income_minor": 0,
             "expense_minor": 0,
@@ -357,6 +428,7 @@ def _compute_cashflow_summary_uncached(
     if not txs and source == "auto":
         plan = _build_plan_cashflow_summary(db, ctx, scope, month, include_transfers, months=span)
         if plan["sankey_nodes"]:
+            plan["data_coverage"] = coverage
             return plan
     cats = {c.id: c for c in db.scalars(select(Category).where(Category.household_id == ctx.household_id))}
 
@@ -1012,6 +1084,7 @@ def _compute_cashflow_summary_uncached(
         "period_months": span,
         "data_source": "actuals",
         "income_source": "ytd_paystubs" if use_ytd_income else "transactions",
+        "data_coverage": coverage,
         "include_transfers": include_transfers,
         "income_minor": income_minor,
         "expense_minor": expense_minor,

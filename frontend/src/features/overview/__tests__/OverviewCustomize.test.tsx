@@ -70,6 +70,11 @@ function mockOverviewApi() {
       return new Response(
         JSON.stringify({
           month: '2026-11',
+          data_coverage: {
+            earliest_valid_month: '2026-09',
+            latest_valid_month: '2026-12',
+            available_months_through_selected: 4,
+          },
           income_minor: 1_000_000,
           expense_minor: 600_000,
           net_cashflow_minor: 400_000,
@@ -231,12 +236,17 @@ describe('v3.1.0 Overview Dashboard Customize Mode', () => {
 
       // v3.16.0: Cash Flow MonthPicker & Duration Select are visible upfront without clicking Options
       expect(screen.getByTestId('overview-cf-month-picker')).toBeInTheDocument();
-      expect(screen.getByLabelText('Cash flow timeframe')).toBeInTheDocument();
+      const cfSelect = screen.getByLabelText('Cash flow timeframe');
+      expect(cfSelect).toBeInTheDocument();
+      expect((cfSelect.querySelector('option[value="3m"]') as HTMLOptionElement).disabled).toBe(false);
+      expect((cfSelect.querySelector('option[value="6m"]') as HTMLOptionElement).disabled).toBe(true);
+      expect((cfSelect.querySelector('option[value="1y"]') as HTMLOptionElement).disabled).toBe(true);
       expect(screen.queryByTestId('overview-cf-options-drawer')).toBeNull();
 
       fireEvent.click(screen.getByTestId('overview-cf-options-toggle'));
       const cfDrawer = screen.getByTestId('overview-cf-options-drawer');
       expect(cfDrawer).toHaveTextContent('Include transfers');
+      expect(cfDrawer).toHaveTextContent('Expense history starts September 2026');
       expect(screen.getByTestId('overview-cf-modeler-link')).toHaveTextContent('Open Modeler');
     } finally {
       qc.clear();
