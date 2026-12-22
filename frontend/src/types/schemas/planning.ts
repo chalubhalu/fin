@@ -93,6 +93,9 @@ export const ForecastPointSchema = z.object({
   nominal_net_worth_minor: z.number().int(),
   real_net_worth_minor: z.number().int(),
   milestones_hit: z.array(ForecastMilestoneHitSchema),
+  w2_income_active: z.boolean().optional(),
+  w2_income_factor_bps: z.number().int().optional(),
+  annual_contribution_minor: z.number().int().optional(),
 });
 export type ForecastPoint = z.infer<typeof ForecastPointSchema>;
 
@@ -138,8 +141,19 @@ export const EnrichedMilestoneSummarySchema = z.object({
   extra_monthly_needed_minor: z.number().int(),
   funded: z.boolean(),
   gap_minor: z.number().int(),
+  modeling_effect: z.string().nullable().optional(),
 });
 export type EnrichedMilestoneSummary = z.infer<typeof EnrichedMilestoneSummarySchema>;
+
+export const MilestoneEffectSchema = z.object({
+  milestone_id: z.string(),
+  title: z.string(),
+  category: z.string(),
+  target_year: z.number().int(),
+  effect: z.string(),
+  linked_person_name: z.string().nullable().optional(),
+});
+export type MilestoneEffect = z.infer<typeof MilestoneEffectSchema>;
 
 export const ForecastResponseSchema = z.object({
   status: z.enum(['ok', 'ready', 'needs_setup']).optional(),
@@ -155,6 +169,7 @@ export const ForecastResponseSchema = z.object({
   assumptions_summary: ForecastAssumptionsSummarySchema.optional(),
   us_benchmark: UsBenchmarkSchema.optional(),
   milestones_summary: z.array(EnrichedMilestoneSummarySchema).optional(),
+  milestone_effects: z.array(MilestoneEffectSchema).optional(),
   historical_10y_model: Historical10yModelSchema.nullable().optional(),
   effective_unified_return_bps: z.number().int().optional(),
   using_10y_mix_default: z.boolean().optional(),

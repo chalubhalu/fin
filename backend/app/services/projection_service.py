@@ -556,13 +556,20 @@ def _projection_state_stamp(
             func.coalesce(func.sum(AccountProjectionAssumption.expected_annual_return_bps), 0),
         ).where(AccountProjectionAssumption.household_id == household_id)
     ).one()
-    ms_row = db.execute(
-        select(
-            func.count(ProjectionMilestone.id),
-            func.max(ProjectionMilestone.created_at),
-            func.coalesce(func.sum(ProjectionMilestone.target_amount_minor), 0),
-        ).where(ProjectionMilestone.household_id == household_id)
-    ).one()
+    ms_sig = tuple(
+        db.execute(
+            select(
+                ProjectionMilestone.id,
+                ProjectionMilestone.category,
+                ProjectionMilestone.target_year,
+                ProjectionMilestone.target_amount_minor,
+                ProjectionMilestone.impact_minor,
+                ProjectionMilestone.linked_person_name,
+            )
+            .where(ProjectionMilestone.household_id == household_id)
+            .order_by(ProjectionMilestone.id.asc())
+        ).all()
+    )
     cf_upd = db.scalar(
         select(func.max(CashflowModelRecord.updated_at)).where(CashflowModelRecord.household_id == household_id)
     )
@@ -572,9 +579,7 @@ def _projection_state_stamp(
         ps_stamp,
         int(apa_row[0] or 0),
         int(apa_row[1] or 0),
-        int(ms_row[0] or 0),
-        ms_row[1],
-        int(ms_row[2] or 0),
+        ms_sig,
         cf_upd,
     )
     if include_holdings:
@@ -590,6 +595,68 @@ def _projection_state_stamp(
         ).one()
         return (*base, int(h_row[0] or 0), int(h_row[1] or 0), h_row[2], h_row[3])
     return base
+
+
+def _compute_year_milestone_cashflow_state(
+    year: int,
+    milestones: list[ProjectionMilestone],
+    members: list[User],
+) -> tuple[Decimal, bool, bool]:
+    """Return (w2_income_factor, is_fully_retired, is_sabbatical_year) for `year`."""
+    member_names = {(u.display_name or "").strip().lower() for u in members if (u.display_name or "").strip()}
+    member_count = max(1, len(members))
+    household_retired = False
+    household_sabbatical = False
+    retired_members: set[str] = set()
+    sabbatical_members: set[str] = set()
+
+    for m in milestones:
+        cat = (m.category or "").strip().lower()
+        person = (m.linked_person_name or "").strip().lower()
+        matches_member = bool(person and len(members) > 1 and person in member_names)
+        if cat == "retirement" and year > m.target_year:
+            if matches_member:
+                retired_members.add(person)
+            elif not person or len(members) <= 1:
+                household_retired = True
+        elif cat == "sabbatical" and year == m.target_year:
+            if matches_member:
+                sabbatical_members.add(person)
+            elif not person or len(members) <= 1:
+                household_sabbatical = True
+
+    is_sabbatical_year = household_sabbatical or bool(sabbatical_members)
+    if household_retired:
+        return (Decimal("0"), True, is_sabbatical_year)
+    if len(members) > 1 and len(retired_members) >= len(members):
+        return (Decimal("0"), True, is_sabbatical_year)
+    if household_sabbatical:
+        return (Decimal("0"), False, True)
+    inactive = retired_members | sabbatical_members
+    if inactive:
+        factor = Decimal(max(0, member_count - len(inactive))) / Decimal(member_count)
+        return (factor, False, is_sabbatical_year)
+    return (Decimal("1"), False, False)
+
+
+def _milestone_modeling_effect(m: ProjectionMilestone, members: list[User]) -> str | None:
+    """Human-readable description of how a milestone modifies W-2 income & savings in the forecast."""
+    cat = (m.category or "").strip().lower()
+    person = (m.linked_person_name or "").strip()
+    is_partner = bool(person and len(members) > 1)
+    if cat == "retirement":
+        return (
+            f"{person}'s W-2 income stops after {m.target_year}"
+            if is_partner
+            else f"W-2 income & contributions stop after {m.target_year}"
+        )
+    if cat == "sabbatical":
+        return (
+            f"{person}'s W-2 savings paused in {m.target_year}"
+            if is_partner
+            else f"W-2 savings paused in {m.target_year}"
+        )
+    return None
 
 
 def _cache_put(cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]], key: tuple[Any, ...], val: dict[str, Any]) -> None:
@@ -717,6 +784,16 @@ def _simulate_forecast_uncached(
     cf_low = int(cf_summary["projected_monthly_savings_low_minor"])
     cf_typical = int(cf_summary["projected_monthly_savings_typical_minor"])
     cf_high = int(cf_summary["projected_monthly_savings_high_minor"])
+    ev_key = (
+        "monthly_everyday_high_minor"
+        if cashflow_scenario == "low"
+        else ("monthly_everyday_low_minor" if cashflow_scenario == "high" else "monthly_everyday_typical_minor")
+    )
+    monthly_expenses_minor = (
+        int(cf_summary.get("monthly_fixed_minor", 0))
+        + int(cf_summary.get(ev_key, 0))
+        + int(cf_summary.get("monthly_sporadic_minor", 0))
+    )
 
     accounts = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
     saved = {
@@ -855,25 +932,48 @@ def _simulate_forecast_uncached(
 
     for offset in range(horizon_years + 1):
         year = base_year + offset
+        w2_factor, is_fully_retired, _is_sabbatical_year = _compute_year_milestone_cashflow_state(
+            year, milestones, members
+        )
+        annual_contribution_minor = 0
         if offset > 0:
             for st in account_states:
+                eff_contrib = st["monthly_contrib"] if st["is_liability"] else (st["monthly_contrib"] * w2_factor)
                 for _m in range(12):
-                    st["balance"] = st["balance"] * (Decimal("1") + st["monthly_rate"]) + st["monthly_contrib"]
+                    st["balance"] = st["balance"] * (Decimal("1") + st["monthly_rate"]) + eff_contrib
                     if st["is_liability"] and st["balance"] > 0:
                         st["balance"] = Decimal("0")
                     if reinvest_dividends:
                         st["price_only_balance"] = (
-                            st["price_only_balance"] * (Decimal("1") + st["price_only_monthly_rate"]) + st["monthly_contrib"]
+                            st["price_only_balance"] * (Decimal("1") + st["price_only_monthly_rate"]) + eff_contrib
                         )
                         if st["is_liability"] and st["price_only_balance"] > 0:
                             st["price_only_balance"] = Decimal("0")
-            if savings_pool_monthly_contrib != 0:
+
+            pool_contrib = savings_pool_monthly_contrib * w2_factor
+            monthly_drawdown = (
+                Decimal(monthly_expenses_minor) * ((Decimal("1") + inflation_rate) ** offset)
+                if (is_fully_retired and use_cashflow_savings and monthly_expenses_minor > 0)
+                else Decimal("0")
+            )
+            net_pool_monthly = pool_contrib - monthly_drawdown
+            if savings_pool != 0 or net_pool_monthly != 0 or price_only_pool != 0:
                 for _m in range(12):
-                    savings_pool = savings_pool * (Decimal("1") + savings_pool_monthly_rate) + savings_pool_monthly_contrib
+                    savings_pool = savings_pool * (Decimal("1") + savings_pool_monthly_rate) + net_pool_monthly
                     if reinvest_dividends:
                         price_only_pool = (
-                            price_only_pool * (Decimal("1") + price_only_pool_monthly_rate) + savings_pool_monthly_contrib
+                            price_only_pool * (Decimal("1") + price_only_pool_monthly_rate) + net_pool_monthly
                         )
+
+            non_liab_monthly = sum(
+                (st["monthly_contrib"] * w2_factor for st in account_states if not st["is_liability"]),
+                Decimal("0"),
+            )
+            annual_contribution_minor = int(
+                ((non_liab_monthly + pool_contrib - monthly_drawdown) * Decimal("12")).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_EVEN
+                )
+            )
 
         year_milestones = [m for m in milestones if m.target_year == year]
         for m in year_milestones:
@@ -916,6 +1016,11 @@ def _simulate_forecast_uncached(
                 ],
                 "nominal_net_worth_minor": nominal_minor,
                 "real_net_worth_minor": real_minor,
+                "w2_income_active": bool(w2_factor > 0),
+                "w2_income_factor_bps": int(
+                    (w2_factor * Decimal("10000")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)
+                ),
+                "annual_contribution_minor": int(annual_contribution_minor),
                 "milestones_hit": m_hits,
             }
         )
@@ -941,6 +1046,7 @@ def _simulate_forecast_uncached(
     # Enriched milestone pacing summary
     point_by_year = {pt["year"]: pt["nominal_net_worth_minor"] for pt in points}
     milestones_summary: list[dict[str, Any]] = []
+    milestone_effects: list[dict[str, Any]] = []
     for m in milestones:
         target = m.target_amount_minor
         if target > 0:
@@ -962,6 +1068,18 @@ def _simulate_forecast_uncached(
             if (gap_minor > 0 and years_remaining > 0)
             else 0
         )
+        effect = _milestone_modeling_effect(m, members)
+        if effect is not None:
+            milestone_effects.append(
+                {
+                    "milestone_id": m.id,
+                    "title": m.title,
+                    "category": m.category,
+                    "target_year": m.target_year,
+                    "effect": effect,
+                    "linked_person_name": m.linked_person_name,
+                }
+            )
 
         milestones_summary.append(
             {
@@ -979,6 +1097,7 @@ def _simulate_forecast_uncached(
                 "extra_monthly_needed_minor": extra_monthly,
                 "funded": funded,
                 "gap_minor": gap_minor,
+                "modeling_effect": effect,
             }
         )
 
@@ -1018,6 +1137,7 @@ def _simulate_forecast_uncached(
         "us_benchmark": us_benchmark,
         "historical_10y_model": hist_10y,
         "milestones_summary": milestones_summary,
+        "milestone_effects": milestone_effects,
         "points": points,
     }
     post_stamp = _projection_state_stamp(db, ctx.household_id, include_holdings=True)

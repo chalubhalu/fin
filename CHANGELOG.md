@@ -2,6 +2,21 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.15.3] - 2026-12-21
+
+### Added
+- **Milestone-Aware W-2 Income Shutoff Intelligence (`backend/app/services/projection_service.py`, `frontend/src/types/schemas/planning.ts`, `ForecastPage.tsx`):**
+  - Household **Retirement** milestones automatically stop W-2 income and savings contributions after `target_year` and draw down inflation-adjusted modeled living expenses from savings.
+  - Partner-specific **Retirement** milestones in multi-member households scale W-2 income proportionally until all members retire.
+  - **Sabbatical** milestones pause W-2 contributions for `target_year` only and resume the following year.
+  - Forecast points now report `w2_income_active`, `w2_income_factor_bps`, and `annual_contribution_minor`; milestones return explicit `modeling_effect` descriptions rendered as subtle pills on milestone cards and reflected in slider previews & chart tooltips.
+  - Upgraded `_projection_state_stamp` to fingerprint milestone mutations so `_FORECAST_CACHE` invalidates immediately.
+
+### Improved
+- **Simplified Plan Milestones Creation (`frontend/src/features/forecast/AddMilestoneModal.tsx`, `ForecastPage.tsx`):**
+  - Replaced the always-open 6-field milestone form with a calm `+ Add` button (plus empty-state quick preset chips) opening a mobile-first bottom sheet / desktop dialog.
+  - Added one-tap presets (`Retirement`, `Home Purchase`, `College 529`, `Sabbatical`, `Custom`), smart-modeling callouts for Retirement/Sabbatical, 3 default core fields (`Title`, `Target Year` + `+3y/+5y/+10y/+20y` chips, `Target Amount`), and tucked `Person` & `One-Time Impact` behind a collapsed `More options` toggle.
+
 ## [3.15.2] - 2026-12-21
 
 ### Improved

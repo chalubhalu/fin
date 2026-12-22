@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ChevronDown, Flag, Pencil, ShieldCheck, Sliders, Trash2, TrendingUp, Users } from 'lucide-react';
+import { ChevronDown, Flag, Pencil, Plus, ShieldCheck, Sliders, Trash2, TrendingUp, Users } from 'lucide-react';
 import { apiRequest } from '../../lib/api-client';
 import {
   ForecastResponseSchema,
@@ -39,6 +39,11 @@ import {
 import type { NavRoute } from '../../components/layout/AppShell';
 import { AnnualGoalsTab } from './AnnualGoalsTab';
 import { InsuranceEstateTab } from './InsuranceEstateTab';
+import {
+  AddMilestoneModal,
+  type MilestoneCategory,
+  type MilestoneCreatePayload,
+} from './AddMilestoneModal';
 
 const StrategiesPage = lazy(() =>
   import('../strategies/StrategiesPage').then((m) => ({ default: m.StrategiesPage })),
@@ -94,13 +99,11 @@ export function ForecastPage({
     Record<string, { returnPct: string; monthlyContrib: string }>
   >({});
 
-  // Milestone form state
-  const [mTitle, setMTitle] = useState('');
-  const [mYear, setMYear] = useState('2035');
-  const [mCategory, setMCategory] = useState('retirement');
-  const [mTarget, setMTarget] = useState('');
-  const [mImpact, setMImpact] = useState('');
-  const [mPerson, setMPerson] = useState('');
+  // Milestone modal state (v3.15.3)
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [initialMilestonePreset, setInitialMilestonePreset] = useState<MilestoneCategory | null>(
+    null,
+  );
 
   // Milestone inline edit state (v0.13.0)
   const [editingMilestoneId, setEditingMilestoneId] = useState<string | null>(null);
@@ -227,16 +230,14 @@ export function ForecastPage({
   });
 
   const addMilestone = useMutation({
-    mutationFn: (body: unknown) =>
+    mutationFn: (body: MilestoneCreatePayload) =>
       apiRequest('/api/v1/projections/milestones', {
         method: 'POST',
         body,
       }),
     onSuccess: () => {
-      setMTitle('');
-      setMTarget('');
-      setMImpact('');
-      setMPerson('');
+      setAddModalOpen(false);
+      setInitialMilestonePreset(null);
       invalidateProj();
     },
   });
@@ -291,9 +292,21 @@ export function ForecastPage({
         partner_ages: refPt?.partner_ages ?? [],
         dependent_ages: refPt?.dependent_ages ?? [],
         milestones_hit: refPt?.milestones_hit ?? [],
+        ...(refPt?.w2_income_active !== undefined
+          ? { w2_income_active: refPt.w2_income_active }
+          : {}),
+        ...(refPt?.w2_income_factor_bps !== undefined
+          ? { w2_income_factor_bps: refPt.w2_income_factor_bps }
+          : {}),
+        ...(refPt?.annual_contribution_minor !== undefined
+          ? { annual_contribution_minor: refPt.annual_contribution_minor }
+          : {}),
       });
-      nwNom = nwNom * (1 + rNom) + annualSavings;
-      nwReal = nwReal * (1 + rReal) + annualSavings;
+      const w2Factor =
+        refPt?.w2_income_factor_bps != null ? refPt.w2_income_factor_bps / 10000 : 1;
+      const yearSavings = annualSavings * w2Factor;
+      nwNom = nwNom * (1 + rNom) + yearSavings;
+      nwReal = nwReal * (1 + rReal) + yearSavings;
     }
     return out;
   }, [
@@ -340,18 +353,6 @@ export function ForecastPage({
       inflation_bps: Math.round(Number(inflationPct || 2.5) * 100),
       horizon_years: Number(horizonYears || 30),
       account_assumptions: list,
-    });
-  };
-
-  const handleAddMilestone = (e: FormEvent) => {
-    e.preventDefault();
-    addMilestone.mutate({
-      title: mTitle.trim(),
-      target_year: Number(mYear),
-      category: mCategory,
-      target_amount_minor: parseAmountToMinor(mTarget || '0', 'USD') ?? 0,
-      impact_minor: parseAmountToMinor(mImpact || '0', 'USD') ?? 0,
-      linked_person_name: mPerson.trim() || null,
     });
   };
 
@@ -546,6 +547,15 @@ export function ForecastPage({
                               .join(' · ')}
                           </div>
                         )}
+                        {pt.w2_income_active === false ? (
+                          <div style={{ color: 'var(--text-muted)' }}>W-2 income off</div>
+                        ) : pt.w2_income_factor_bps != null &&
+                          pt.w2_income_factor_bps > 0 &&
+                          pt.w2_income_factor_bps < 10000 ? (
+                          <div style={{ color: 'var(--text-muted)' }}>
+                            W-2 income scaled ({Math.round(pt.w2_income_factor_bps / 100)}%)
+                          </div>
+                        ) : null}
                         {pt.milestones_hit.map((m) => (
                           <div key={m.id} style={{ color: m.funded ? 'var(--fin-gain)' : 'var(--status-stale)' }}>
                             ★ {m.title} ({m.funded ? 'Funded' : 'Gap'})
@@ -1054,84 +1064,88 @@ export function ForecastPage({
           className="rounded-[14px] border p-5 space-y-4"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
         >
-          <div className="flex items-center gap-2">
-            <Flag className="h-4 w-4" style={{ color: 'var(--scope-household)' }} />
-            <h3 className="text-sm font-semibold">Life Milestones</h3>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Flag className="h-4 w-4" style={{ color: 'var(--scope-household)' }} />
+              <h3 className="text-sm font-semibold">Life Milestones</h3>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="open-add-milestone-btn"
+              onClick={() => {
+                setInitialMilestonePreset(null);
+                setAddModalOpen(true);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Add</span>
+            </Button>
           </div>
 
-          <form onSubmit={handleAddMilestone} className="space-y-2.5">
-            <div className="grid grid-cols-2 gap-2">
-              <TextInput
-                compact
-                required
-                placeholder="Title (e.g. Retirement)"
-                value={mTitle}
-                onChange={(e) => setMTitle(e.target.value)}
-              />
-              <NumberInput
-                compact
-                required
-                placeholder="Year (2045)"
-                value={mYear}
-                onChange={(e) => setMYear(e.target.value)}
-              />
-              <Select
-                compact
-                value={mCategory}
-                onChange={(e) => setMCategory(e.target.value)}
-              >
-                <option value="retirement">Retirement</option>
-                <option value="college_529">College 529</option>
-                <option value="home">Home Purchase</option>
-                <option value="sabbatical">Sabbatical</option>
-                <option value="custom">Custom</option>
-              </Select>
-              <TextInput
-                compact
-                placeholder="Person (e.g. Maya)"
-                value={mPerson}
-                onChange={(e) => setMPerson(e.target.value)}
-              />
-              <CurrencyInput
-                compact
-                placeholder="Target Net Worth"
-                value={mTarget}
-                onValueChange={setMTarget}
-              />
-              <CurrencyInput
-                compact
-                placeholder="One-Time Impact"
-                value={mImpact}
-                onValueChange={setMImpact}
-              />
-            </div>
-            <div className="flex justify-end">
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                loading={addMilestone.isPending}
-                data-testid="add-milestone-btn"
-              >
-                Add Milestone
-              </Button>
-            </div>
-          </form>
-
           <div className="space-y-2">
-            {(forecast?.milestones_summary && forecast.milestones_summary.length > 0
-              ? forecast.milestones_summary
-              : (milestonesQuery.data?.milestones ?? []).map((m) => ({
-                  ...m,
-                  progress_bps: 0,
-                  years_remaining: Math.max(0, m.target_year - (forecast?.base_year ?? 2026)),
-                  projected_hit_year: null as number | null,
-                  years_ahead_or_behind: null as number | null,
-                  extra_monthly_needed_minor: 0,
-                  funded: false,
-                  gap_minor: 0,
-                }))
-            ).map((m) => {
+            {(() => {
+              const rows =
+                forecast?.milestones_summary && forecast.milestones_summary.length > 0
+                  ? forecast.milestones_summary
+                  : (milestonesQuery.data?.milestones ?? []).map((m) => ({
+                      ...m,
+                      progress_bps: 0,
+                      years_remaining: Math.max(0, m.target_year - (forecast?.base_year ?? 2026)),
+                      projected_hit_year: null as number | null,
+                      years_ahead_or_behind: null as number | null,
+                      extra_monthly_needed_minor: 0,
+                      funded: false,
+                      gap_minor: 0,
+                    }));
+
+              if (rows.length === 0) {
+                return (
+                  <div
+                    data-testid="milestones-empty-state"
+                    className="rounded-xl border border-dashed p-4 space-y-2.5 text-xs"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-surface-subtle)',
+                    }}
+                  >
+                    <p style={{ color: 'var(--text-secondary)' }}>
+                      Track long-term goals like retirement, a home purchase, or college savings.
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { preset: 'retirement', label: '🏖️ Retirement' },
+                          { preset: 'home', label: '🏡 Home Purchase' },
+                          { preset: 'college_529', label: '🎓 College 529' },
+                          { preset: 'sabbatical', label: '✈️ Sabbatical' },
+                        ] as const
+                      ).map((item) => (
+                        <button
+                          key={item.preset}
+                          type="button"
+                          data-testid={`empty-milestone-preset-${item.preset}`}
+                          onClick={() => {
+                            setInitialMilestonePreset(item.preset);
+                            setAddModalOpen(true);
+                          }}
+                          className="rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer hover:opacity-90"
+                          style={{
+                            borderColor: 'var(--border-subtle)',
+                            backgroundColor: 'var(--bg-surface)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              }
+
+              return rows.map((m) => {
               const catIcon =
                 m.category === 'retirement'
                   ? '🏖️'
@@ -1143,6 +1157,10 @@ export function ForecastPage({
                         ? '✈️'
                         : '🎯';
               const pct = Math.min(100, Math.round(m.progress_bps / 100));
+              const modelingEffect =
+                'modeling_effect' in m && typeof m.modeling_effect === 'string'
+                  ? m.modeling_effect
+                  : null;
               return (
                 <div
                   key={m.id}
@@ -1151,12 +1169,24 @@ export function ForecastPage({
                   style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="font-semibold flex items-center gap-1.5">
+                    <div className="font-semibold flex flex-wrap items-center gap-1.5">
                       <span>{catIcon}</span>
                       <span>
                         {m.target_year} · {m.title}
                         {m.linked_person_name ? ` (${m.linked_person_name})` : ''}
                       </span>
+                      {modelingEffect && (
+                        <span
+                          data-testid={`milestone-effect-${m.id}`}
+                          className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                          style={{
+                            backgroundColor: 'var(--bg-surface-subtle)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          {modelingEffect}
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
                       {m.years_ahead_or_behind !== null && (
@@ -1309,7 +1339,8 @@ export function ForecastPage({
                   </div>
                 </div>
               );
-            })}
+            });
+            })()}
           </div>
         </section>
 
@@ -1413,6 +1444,19 @@ export function ForecastPage({
           })()}
         </>
       )}
+
+      <AddMilestoneModal
+        open={addModalOpen}
+        baseYear={forecast?.base_year ?? new Date().getFullYear()}
+        initialPreset={initialMilestonePreset}
+        isSubmitting={addMilestone.isPending}
+        error={addMilestone.error instanceof Error ? addMilestone.error.message : null}
+        onClose={() => {
+          setAddModalOpen(false);
+          setInitialMilestonePreset(null);
+        }}
+        onSubmit={(payload) => addMilestone.mutate(payload)}
+      />
     </div>
   );
 }
