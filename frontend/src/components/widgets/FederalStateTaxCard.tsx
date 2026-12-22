@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Info } from 'lucide-react';
 import type { TaxEstimateResponse } from '../../types/api';
+import { InfoTooltip } from '../ui/InfoTooltip';
 import { SensitiveValue } from '../ui/SensitiveValue';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { formatBpsPercent } from '../../lib/money';
@@ -110,7 +110,7 @@ export function FederalStateTaxCard({
             tip: 'Effective tax rate (Estimated tax / Taxable income)',
             node: <span className="tabular-nums">{formatBpsPercent(effRateBps)}</span>,
           },
-        ].map((item) => (
+        ].map((item, idx) => (
           <div
             key={item.label}
             className="rounded-xl border p-3 space-y-1"
@@ -118,9 +118,12 @@ export function FederalStateTaxCard({
           >
             <div className="flex items-center gap-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
               <span>{item.label}</span>
-              <span title={item.tip} aria-label={item.tip} className="cursor-help">
-                <Info className="h-3 w-3" style={{ color: 'var(--text-muted)' }} />
-              </span>
+              <InfoTooltip
+                label={item.label}
+                content={item.tip}
+                align={idx % 2 === 1 ? 'right' : 'left'}
+                testId={`tax-info-${idx}`}
+              />
             </div>
             <div className="text-base font-semibold">{item.node}</div>
           </div>

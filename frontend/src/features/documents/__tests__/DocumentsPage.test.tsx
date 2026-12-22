@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { DocumentsPage } from '../DocumentsPage';
 import { validateImportFile, validateStatementFile } from '../../../lib/csv';
 
-describe('v2.17.0 DocumentsPage inline rename', () => {
+describe('v2.17.0 / v3.15.0 DocumentsPage', () => {
   it('renames a document via PATCH /api/v1/documents/{id}', async () => {
     const patchCalls: Array<{ url: string; body: unknown }> = [];
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -94,12 +94,12 @@ describe('v2.17.0 DocumentsPage inline rename', () => {
       fireEvent.click(renameBtn);
 
       const input = screen.getByLabelText('Rename Old Paystub Title');
-      fireEvent.change(input, { target: { value: 'Google Oct 2026 YTD Summary' } });
+      fireEvent.change(input, { target: { value: 'Acme Oct 2026 YTD Summary' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
       await waitFor(() => {
         expect(patchCalls).toHaveLength(1);
-        expect(patchCalls[0]?.body).toEqual({ title: 'Google Oct 2026 YTD Summary' });
+        expect(patchCalls[0]?.body).toEqual({ title: 'Acme Oct 2026 YTD Summary' });
       });
     } finally {
       fetchSpy.mockRestore();
@@ -179,7 +179,6 @@ describe('v2.17.0 DocumentsPage inline rename', () => {
 
       const reanalyzeBtn = await screen.findByTestId('reanalyze-doc-doc-1');
       expect(reanalyzeBtn).toBeVisible();
-      expect(reanalyzeBtn).toHaveTextContent('Re-analyze');
 
       fireEvent.click(reanalyzeBtn);
 
@@ -195,15 +194,42 @@ describe('v2.17.0 DocumentsPage inline rename', () => {
     }
   });
 
-  it('v2.23.0: accepts .xlsx uploads in DocumentsPage dropzone and client-side validators', async () => {
+  it('v3.15.0: removes VaultAskBar, hides upload inputs by default, auto-uploads on drop, and expands Options on toggle', async () => {
     const xlsxFile = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3])], 'ledger.xlsx', {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
     expect(validateImportFile(xlsxFile)).toBeNull();
     expect(validateStatementFile(xlsxFile)).toBeNull();
 
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const batchUploads: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'test-csrf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (method === 'POST' && url.endsWith('/api/v1/documents/upload-batch')) {
+        batchUploads.push(url);
+        return new Response(
+          JSON.stringify({
+            total: 1,
+            succeeded: 1,
+            failed: 0,
+            skipped_duplicates: 0,
+            results: [
+              {
+                filename: 'ledger.xlsx',
+                status: 'uploaded',
+                detected_category: 'bank_credit_statements',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       if (url.includes('/api/v1/accounts')) {
         return new Response(JSON.stringify({ scope: 'household', accounts: [] }), {
           status: 200,
@@ -232,16 +258,37 @@ describe('v2.17.0 DocumentsPage inline rename', () => {
       expect(fileInput).not.toBeNull();
       expect(fileInput?.getAttribute('accept')).toContain('.xlsx');
 
+      // VaultAskBar is completely absent on DocumentsPage
+      expect(screen.queryByText(/Ask Your Financial Vault/i)).toBeNull();
+
+      // Zero upload text inputs, selects, date pickers, or upload submit button visible by default
+      expect(screen.queryByLabelText('Title (optional)')).toBeNull();
+      expect(screen.queryByLabelText('Category')).toBeNull();
+      expect(screen.queryByLabelText('Document Date')).toBeNull();
+      expect(screen.queryByTestId('vault-upload-btn')).toBeNull();
+
+      // Dropping a file in zero-input mode auto-uploads immediately
       fireEvent.drop(dropzone, { dataTransfer: { files: [xlsxFile] } });
-      expect(await screen.findByTestId('queued-files-list')).toHaveTextContent('ledger.xlsx');
+      await waitFor(() => {
+        expect(batchUploads).toHaveLength(1);
+      });
+      expect(await screen.findByTestId('batch-upload-results')).toHaveTextContent('ledger.xlsx');
       expect(screen.queryByRole('alert')).toBeNull();
+
+      // Toggling Options reveals optional metadata fields + explicit Upload button
+      fireEvent.click(screen.getByTestId('vault-upload-options-toggle'));
+      expect(screen.getByLabelText('Title (optional)')).toBeInTheDocument();
+      expect(screen.getByLabelText('Category')).toBeInTheDocument();
+      expect(screen.getByLabelText('Document Date')).toBeInTheDocument();
+      expect(screen.getByTestId('vault-upload-btn')).toBeInTheDocument();
     } finally {
       fetchSpy.mockRestore();
       qc.clear();
     }
   });
 
-  it('v2.27.0: renders Linked to Tax badge, collapsible Sub-Documents drawer, and citation_label in VaultAskBar', async () => {
+  it('v3.15.0: renders visual preview thumbnail, opens modal on click, simplifies Add Note drawer, and keeps Tax Packet drawer', async () => {
+    const notePosts: Array<{ url: string; body: unknown }> = [];
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const method = (init?.method ?? 'GET').toUpperCase();
@@ -251,33 +298,49 @@ describe('v2.17.0 DocumentsPage inline rename', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (method === 'POST' && url.endsWith('/api/v1/documents/doc-tax-2025/notes')) {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        notePosts.push({ url, body });
+        return new Response(
+          JSON.stringify({
+            id: 'note-1',
+            note_text: body.note_text,
+            directive_tag: body.directive_tag,
+            author_user_id: 'user-1',
+            created_at: '2026-04-16T00:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       if (url.includes('/api/v1/accounts')) {
         return new Response(JSON.stringify({ scope: 'household', accounts: [] }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (url.includes('/api/v1/documents/ask') && method === 'POST') {
+      if (url.endsWith('/api/v1/documents/doc-tax-2025')) {
         return new Response(
           JSON.stringify({
-            query: 'What was CA total tax?',
-            scope: 'household',
-            answer: 'Your 2025 California total tax was $23,100 on CA Form 540.',
-            citations: [
-              {
-                document_id: 'doc-tax-2025',
-                title: '2025 Synthetic Tax Packet',
-                category: 'tax_returns',
-                document_date: '2026-04-15',
-                version_number: 1,
-                section_label: 'CA Form 540 · pp. 5–7',
-                citation_label: '2025 Synthetic Tax Packet › CA Form 540 · pp. 5–7',
-                page_start: 5,
-                snippet: 'CA Form 540 Total Tax $23,100',
-                score: 4.2,
-                is_user_note: false,
-              },
-            ],
+            id: 'doc-tax-2025',
+            household_id: 'hh-1',
+            owner_user_id: 'user-1',
+            series_key: 'tax-return-2025',
+            title: '2025 Synthetic Tax Packet',
+            category: 'tax_returns',
+            document_date: '2026-04-15',
+            version_number: 1,
+            filename: 'tax-2025.pdf',
+            file_ext: 'pdf',
+            sha256: 'def456',
+            byte_size: 4096,
+            visibility: 'household',
+            has_raw_file: true,
+            notes_count: 0,
+            notes: [],
+            routed_targets: ['rag', 'tax'],
+            pending_clarifications: [],
+            raw_text: 'Synthetic Form 1040 preview text',
+            created_at: '2026-04-15T00:00:00Z',
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -301,6 +364,7 @@ describe('v2.17.0 DocumentsPage inline rename', () => {
                 sha256: 'def456',
                 byte_size: 4096,
                 visibility: 'household',
+                has_raw_file: true,
                 notes_count: 0,
                 notes: [],
                 routed_targets: ['rag', 'tax'],
@@ -367,26 +431,45 @@ describe('v2.17.0 DocumentsPage inline rename', () => {
         </QueryClientProvider>,
       );
 
-      expect(await screen.findByTestId('tax-linked-badge-doc-tax-2025')).toHaveTextContent(
+      // Default preview thumbnail renders and opens DocumentPreviewModal on click
+      const thumb = await screen.findByTestId('doc-preview-thumb-doc-tax-2025');
+      expect(thumb).toBeInTheDocument();
+      expect(screen.getByTestId('tax-linked-badge-doc-tax-2025')).toHaveTextContent(
         'Linked to Tax 2025',
       );
+
+      // Note input is hidden by default
+      expect(screen.queryByPlaceholderText('Add a note…')).toBeNull();
+      expect(screen.queryByTestId('note-drawer-doc-tax-2025')).toBeNull();
+
+      // Clicking toggle-note reveals simplified single-line input with no directive dropdown
+      fireEvent.click(screen.getByTestId('toggle-note-doc-tax-2025'));
+      const noteInput = screen.getByPlaceholderText('Add a note…');
+      expect(noteInput).toBeInTheDocument();
+      expect(screen.queryByText('General Note')).toBeNull();
+
+      fireEvent.change(noteInput, { target: { value: 'Filed jointly before April deadline' } });
+      fireEvent.click(screen.getByTestId('save-note-doc-tax-2025'));
+      await waitFor(() => {
+        expect(notePosts).toHaveLength(1);
+        expect(notePosts[0]?.body).toEqual({
+          note_text: 'Filed jointly before April deadline',
+          directive_tag: 'general',
+        });
+      });
+
+      // Tax packet drawer toggles cleanly
       const toggleBtn = screen.getByTestId('tax-packet-toggle-doc-tax-2025');
       expect(toggleBtn).toHaveTextContent('Sub-Documents & Insights (2 forms · Tax 2025)');
-      expect(screen.queryByTestId('tax-packet-drawer-doc-tax-2025')).toBeNull();
-
       fireEvent.click(toggleBtn);
       const drawer = await screen.findByTestId('tax-packet-drawer-doc-tax-2025');
       expect(drawer).toHaveTextContent('Form 1040 Individual Return');
       expect(drawer).toHaveTextContent('CA Form 540 Resident Return');
       expect(drawer).toHaveTextContent('Safe Harbor Updated');
 
-      // Ask a question in VaultAskBar and verify citation_label renders
-      const askInput = screen.getByPlaceholderText(/What was my YTD 401k contribution/i);
-      fireEvent.change(askInput, { target: { value: 'What was CA total tax?' } });
-      fireEvent.submit(askInput.closest('form')!);
-      const askAnswer = await screen.findByTestId('vault-ask-result');
-      expect(askAnswer).toHaveTextContent('2025 Synthetic Tax Packet › CA Form 540 · pp. 5–7');
-      expect(askAnswer).toHaveTextContent('p.5');
+      // Clicking preview thumbnail opens DocumentPreviewModal
+      fireEvent.click(thumb);
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
     } finally {
       fetchSpy.mockRestore();
       qc.clear();

@@ -662,6 +662,216 @@ export function TaxPage({
             </div>
           </div>
 
+          {/* Income & YTD Sources Breakdown */}
+          {est.income_breakdown && (() => {
+            const bd = est.income_breakdown;
+            return (
+              <section
+                data-testid="tax-income-breakdown"
+                className="rounded-[14px] border p-5 space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              >
+                <div>
+                  <h3 className="text-sm font-semibold">
+                    Income &amp; YTD Sources Used for {taxYear} Taxes
+                  </h3>
+                  <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    {bd.selection_rule}
+                  </p>
+                </div>
+
+                {bd.included_paystubs.length > 0 && (
+                  <div className="space-y-2">
+                    {bd.included_paystubs.map((s) => (
+                      <div
+                        key={s.id}
+                        data-testid={`breakdown-included-${s.id}`}
+                        className="rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs"
+                        style={{
+                          borderColor: 'var(--border-subtle)',
+                          backgroundColor: 'var(--bg-surface-subtle)',
+                        }}
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                              style={{
+                                backgroundColor: 'var(--status-fresh-bg)',
+                                color: 'var(--status-fresh)',
+                              }}
+                            >
+                              Included
+                            </span>
+                            <span className="font-semibold truncate">
+                              {s.partner_name} · {s.employer_name ?? s.source_type}
+                            </span>
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                              style={{
+                                backgroundColor: 'var(--bg-surface)',
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              {s.annualization_mode === 'as_is'
+                                ? 'Full-Year'
+                                : `Annualized (${s.periods_elapsed}/${s.pay_periods_per_year})`}
+                            </span>
+                          </div>
+                          <div style={{ color: 'var(--text-muted)' }}>
+                            Pay date {s.pay_date} · Fed withheld{' '}
+                            <SensitiveValue
+                              kind="money"
+                              amountMinor={s.counted_fed_withheld_minor}
+                              showCents={false}
+                            />
+                            {hasStateTax && (
+                              <>
+                                {' '}· {estStateCode} withheld{' '}
+                                <SensitiveValue
+                                  kind="money"
+                                  amountMinor={s.counted_state_withheld_minor}
+                                  showCents={false}
+                                />
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="sm:text-right shrink-0 tabular-nums">
+                          <div className="font-semibold text-sm">
+                            <SensitiveValue
+                              kind="money"
+                              amountMinor={s.counted_gross_minor}
+                              showCents={false}
+                            />
+                          </div>
+                          {s.annualization_mode === 'annualized' && (
+                            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              YTD:{' '}
+                              <SensitiveValue
+                                kind="money"
+                                amountMinor={s.ytd_gross_minor}
+                                showCents={false}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {bd.other_income_minor > 0 && (
+                  <div
+                    className="rounded-xl border px-3 py-2 flex items-center justify-between text-xs"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-surface-subtle)',
+                    }}
+                  >
+                    <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Other Income (Profile)
+                    </span>
+                    <span className="font-semibold tabular-nums">
+                      <SensitiveValue
+                        kind="money"
+                        amountMinor={bd.other_income_minor}
+                        showCents={false}
+                      />
+                    </span>
+                  </div>
+                )}
+
+                <div
+                  className="pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-xs"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div style={{ color: 'var(--text-secondary)' }}>
+                    Total Gross{' '}
+                    <strong className="tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                      <SensitiveValue
+                        kind="money"
+                        amountMinor={bd.total_gross_minor}
+                        showCents={false}
+                      />
+                    </strong>
+                    {' · '}AGI{' '}
+                    <strong className="tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                      <SensitiveValue kind="money" amountMinor={est.agi_minor} showCents={false} />
+                    </strong>
+                  </div>
+                  {bd.fed_deduction_minor > 0 && (
+                    <div style={{ color: 'var(--text-muted)' }}>
+                      {bd.fed_deduction_type === 'itemized' ? 'Itemized' : 'Standard'} deduction:{' '}
+                      <SensitiveValue
+                        kind="money"
+                        amountMinor={bd.fed_deduction_minor}
+                        showCents={false}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {bd.superseded_paystubs.length > 0 && (
+                  <div
+                    className="pt-2 border-t space-y-2"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      Excluded / Superseded ({bd.superseded_paystubs.length})
+                    </div>
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      Older YTD snapshots for the same partner are excluded so income is not double-counted.
+                    </p>
+                    {bd.superseded_paystubs.map((s) => (
+                      <div
+                        key={s.id}
+                        data-testid={`breakdown-superseded-${s.id}`}
+                        className="rounded-lg border px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                        style={{ borderColor: 'var(--border-subtle)' }}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                              style={{
+                                backgroundColor: 'var(--status-stale-bg)',
+                                color: 'var(--status-stale)',
+                              }}
+                            >
+                              Superseded
+                            </span>
+                            <span className="font-medium truncate">
+                              {s.partner_name} · {s.employer_name ?? 'Paystub'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            {s.pay_date} · YTD Gross{' '}
+                            <SensitiveValue
+                              kind="money"
+                              amountMinor={s.ytd_gross_minor}
+                              showCents={false}
+                            />
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => deletePaystub.mutate(s.id)}
+                          aria-label={`Delete superseded paystub ${s.pay_date}`}
+                          className="p-1 cursor-pointer shrink-0"
+                          style={{ color: 'var(--status-error)' }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })()}
+
           {/* Q1-Q4 Schedule */}
           <section
             className="rounded-[14px] border p-5 space-y-3"
@@ -928,32 +1138,75 @@ export function TaxPage({
           {(paystubsQuery.data?.paystubs.length ?? 0) > 0 && (
             <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
               <div className="text-xs font-semibold">Ingested Paystubs</div>
-              {paystubsQuery.data?.paystubs.map((p) => (
-                <div
-                  key={p.id}
-                  className="flex items-center justify-between text-xs rounded-lg border p-2.5"
-                  style={{ borderColor: 'var(--border-subtle)' }}
-                >
-                  <div>
-                    <div className="font-medium">
-                      {p.partner_name ?? 'Partner'} · {p.employer_name ?? p.source_type}
-                    </div>
-                    <div style={{ color: 'var(--text-muted)' }}>
-                      {p.pay_date} · Gross{' '}
-                      <SensitiveValue kind="money" amountMinor={p.ytd_gross_minor} showCents={false} />
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => deletePaystub.mutate(p.id)}
-                    aria-label="Delete paystub"
-                    className="p-1 cursor-pointer"
-                    style={{ color: 'var(--status-error)' }}
+              {paystubsQuery.data?.paystubs.map((p) => {
+                const isIncluded = !!est?.income_breakdown?.included_paystubs.some(
+                  (x) => x.id === p.id,
+                );
+                const isSuperseded = !!est?.income_breakdown?.superseded_paystubs.some(
+                  (x) => x.id === p.id,
+                );
+                const stubYear = p.tax_year ?? Number(p.pay_date.slice(0, 4));
+                return (
+                  <div
+                    key={p.id}
+                    data-testid={`ingested-paystub-${p.id}`}
+                    className="flex items-center justify-between text-xs rounded-lg border p-2.5 gap-2"
+                    style={{ borderColor: 'var(--border-subtle)' }}
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                        <span>
+                          {p.partner_name ?? 'Partner'} · {p.employer_name ?? p.source_type}
+                        </span>
+                        {isIncluded ? (
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                            style={{
+                              backgroundColor: 'var(--status-fresh-bg)',
+                              color: 'var(--status-fresh)',
+                            }}
+                          >
+                            Included in {taxYear}
+                          </span>
+                        ) : isSuperseded ? (
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                            style={{
+                              backgroundColor: 'var(--status-stale-bg)',
+                              color: 'var(--status-stale)',
+                            }}
+                          >
+                            Superseded
+                          </span>
+                        ) : stubYear !== taxYear ? (
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                            style={{
+                              backgroundColor: 'var(--bg-surface-subtle)',
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            {stubYear} Tax Year
+                          </span>
+                        ) : null}
+                      </div>
+                      <div style={{ color: 'var(--text-muted)' }}>
+                        {p.pay_date} · Gross{' '}
+                        <SensitiveValue kind="money" amountMinor={p.ytd_gross_minor} showCents={false} />
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => deletePaystub.mutate(p.id)}
+                      aria-label="Delete paystub"
+                      className="p-1 cursor-pointer shrink-0"
+                      style={{ color: 'var(--status-error)' }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>

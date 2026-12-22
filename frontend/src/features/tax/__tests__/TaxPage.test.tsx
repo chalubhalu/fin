@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TaxPage } from '../TaxPage';
+import { FederalStateTaxCard } from '../../../components/widgets/FederalStateTaxCard';
 import { useUiStore } from '../../../stores/ui-store';
 
 describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
@@ -361,6 +362,282 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
         'Profile incomplete:',
       );
       expect(screen.queryByTestId('derived-from-filed-return-badge')).toBeNull();
+    } finally {
+      qc.clear();
+    }
+  });
+
+  it('v3.15.0: InfoTooltip on FederalStateTaxCard opens on tap/click and closes on re-tap or Escape', () => {
+    render(
+      <FederalStateTaxCard
+        estimate={{
+          status: 'ok',
+          tax_year: 2026,
+          filing_status: 'mfj',
+          state: {
+            label: 'California FTB',
+            state_code: 'CA',
+            period_label: 'Jan 2026 - Dec 2026',
+            taxable_income_minor: 20_000_000,
+            estimated_tax_minor: 1_500_000,
+            taxes_paid_minor: 1_400_000,
+            effective_rate_bps: 750,
+            balance_due_minor: 100_000,
+            next_due_date: '2027-01-15',
+          },
+          annualized_gross_minor: 23_000_000,
+          pretax_deductions_minor: 1_500_000,
+          agi_minor: 21_500_000,
+          fed_taxable_income_minor: 18_500_000,
+          ca_taxable_income_minor: 20_000_000,
+          fed_liability_minor: 3_000_000,
+          ca_liability_minor: 1_500_000,
+          total_liability_minor: 4_500_000,
+          projected_fed_withheld_minor: 2_800_000,
+          projected_ca_withheld_minor: 1_400_000,
+          projected_total_withheld_minor: 4_200_000,
+          net_balance_due_minor: 300_000,
+          safe_harbor_target_minor: 4_950_000,
+          safe_harbor_gap_minor: 750_000,
+          quarterly_schedule: [],
+        }}
+      />,
+    );
+
+    const trigger = screen.getByTestId('tax-info-0');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // Tap/click opens tooltip
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    const tip = screen.getByRole('tooltip');
+    expect(tip).toHaveTextContent(/AGI minus standard\/itemized deduction/i);
+
+    // Click again closes tooltip
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // Re-open and press Escape closes tooltip
+    fireEvent.click(trigger);
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('v3.15.0: renders Tax Income & YTD Breakdown with 2 Included and 1 Superseded YTD summaries plus Ingested Paystubs badges', async () => {
+    useUiStore.setState({ privacyMode: false });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/household/summary')) {
+        return new Response(
+          JSON.stringify({
+            household: { id: 'hh-1', name: 'Synthetic Household', base_currency: 'USD' },
+            active_user_id: 'u-1',
+            members: [
+              { id: 'u-1', household_id: 'hh-1', email: 'a@synthetic.example', display_name: 'Partner A', role: 'primary' },
+              { id: 'u-2', household_id: 'hh-1', email: 'b@synthetic.example', display_name: 'Partner B', role: 'partner' },
+            ],
+            policy: { default_visibility: 'household', joint_in_individual_views: 'include' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/tax/profile')) {
+        return new Response(
+          JSON.stringify({
+            tax_year: 2026,
+            filing_status: 'mfj',
+            state: 'CA',
+            dependents_count: 0,
+            other_income_minor: 500_000,
+            itemized_deductions_minor: 0,
+            prior_year_fed_tax_minor: 0,
+            prior_year_ca_tax_minor: 0,
+            quarterly_payments_made_minor: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/tax/paystubs')) {
+        return new Response(
+          JSON.stringify({
+            paystubs: [
+              {
+                id: 'ps-a-new',
+                partner_user_id: 'u-1',
+                partner_name: 'Partner A',
+                source_type: 'pdf_upload',
+                employer_name: 'Acme Corp',
+                pay_date: '2026-11-15',
+                tax_year: 2026,
+                is_full_year_summary: false,
+                ytd_gross_minor: 15_000_000,
+                ytd_fed_withheld_minor: 2_600_000,
+                ytd_ca_withheld_minor: 950_000,
+                ytd_pretax_401k_minor: 2_000_000,
+                ytd_pretax_hsa_minor: 300_000,
+                ytd_529_minor: 0,
+                pay_periods_per_year: 24,
+                periods_elapsed: 21,
+              },
+              {
+                id: 'ps-a-old',
+                partner_user_id: 'u-1',
+                partner_name: 'Partner A',
+                source_type: 'pdf_upload',
+                employer_name: 'Acme Corp',
+                pay_date: '2026-10-15',
+                tax_year: 2026,
+                is_full_year_summary: false,
+                ytd_gross_minor: 13_500_000,
+                ytd_fed_withheld_minor: 2_300_000,
+                ytd_ca_withheld_minor: 850_000,
+                ytd_pretax_401k_minor: 1_800_000,
+                ytd_pretax_hsa_minor: 250_000,
+                ytd_529_minor: 0,
+                pay_periods_per_year: 24,
+                periods_elapsed: 19,
+              },
+              {
+                id: 'ps-b-new',
+                partner_user_id: 'u-2',
+                partner_name: 'Partner B',
+                source_type: 'pdf_upload',
+                employer_name: 'Globex LLC',
+                pay_date: '2026-12-31',
+                tax_year: 2026,
+                is_full_year_summary: true,
+                ytd_gross_minor: 12_000_000,
+                ytd_fed_withheld_minor: 2_100_000,
+                ytd_ca_withheld_minor: 750_000,
+                ytd_pretax_401k_minor: 1_500_000,
+                ytd_pretax_hsa_minor: 0,
+                ytd_529_minor: 0,
+                pay_periods_per_year: 26,
+                periods_elapsed: 26,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/tax/estimate')) {
+        return new Response(
+          JSON.stringify({
+            status: 'ok',
+            tax_year: 2026,
+            filing_status: 'mfj',
+            state: 'CA',
+            state_code: 'CA',
+            annualized_gross_minor: 29_500_000,
+            pretax_deductions_minor: 3_800_000,
+            agi_minor: 25_700_000,
+            fed_taxable_income_minor: 22_550_000,
+            ca_taxable_income_minor: 24_000_000,
+            fed_liability_minor: 4_100_000,
+            ca_liability_minor: 1_800_000,
+            total_liability_minor: 5_900_000,
+            projected_fed_withheld_minor: 4_700_000,
+            projected_ca_withheld_minor: 1_700_000,
+            projected_total_withheld_minor: 6_400_000,
+            net_balance_due_minor: -500_000,
+            safe_harbor_target_minor: 6_490_000,
+            safe_harbor_gap_minor: 90_000,
+            quarterly_schedule: [],
+            filed_return: null,
+            income_breakdown: {
+              included_paystubs: [
+                {
+                  id: 'ps-a-new',
+                  partner_user_id: 'u-1',
+                  partner_name: 'Partner A',
+                  employer_name: 'Acme Corp',
+                  pay_date: '2026-11-15',
+                  tax_year: 2026,
+                  source_type: 'pdf_upload',
+                  is_full_year_summary: false,
+                  pay_periods_per_year: 24,
+                  periods_elapsed: 21,
+                  annualization_mode: 'annualized',
+                  ytd_gross_minor: 15_000_000,
+                  counted_gross_minor: 17_000_000,
+                  counted_pretax_minor: 2_300_000,
+                  counted_fed_withheld_minor: 2_600_000,
+                  counted_state_withheld_minor: 950_000,
+                },
+                {
+                  id: 'ps-b-new',
+                  partner_user_id: 'u-2',
+                  partner_name: 'Partner B',
+                  employer_name: 'Globex LLC',
+                  pay_date: '2026-12-31',
+                  tax_year: 2026,
+                  source_type: 'pdf_upload',
+                  is_full_year_summary: true,
+                  pay_periods_per_year: 26,
+                  periods_elapsed: 26,
+                  annualization_mode: 'as_is',
+                  ytd_gross_minor: 12_000_000,
+                  counted_gross_minor: 12_000_000,
+                  counted_pretax_minor: 1_500_000,
+                  counted_fed_withheld_minor: 2_100_000,
+                  counted_state_withheld_minor: 750_000,
+                },
+              ],
+              superseded_paystubs: [
+                {
+                  id: 'ps-a-old',
+                  partner_user_id: 'u-1',
+                  partner_name: 'Partner A',
+                  employer_name: 'Acme Corp',
+                  pay_date: '2026-10-15',
+                  tax_year: 2026,
+                  ytd_gross_minor: 13_500_000,
+                  reason: 'superseded_by_newer',
+                  superseded_by_id: 'ps-a-new',
+                },
+              ],
+              other_income_minor: 500_000,
+              w2_gross_total_minor: 29_000_000,
+              total_gross_minor: 29_500_000,
+              pretax_fed_minor: 3_800_000,
+              pretax_state_minor: 3_500_000,
+              fed_deduction_minor: 3_150_000,
+              fed_deduction_type: 'standard',
+              selection_rule: 'Latest YTD summary per partner for the selected tax year',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <TaxPage />
+        </QueryClientProvider>,
+      );
+
+      const breakdown = await screen.findByTestId('tax-income-breakdown');
+      expect(breakdown).toHaveTextContent('Income & YTD Sources Used for 2026 Taxes');
+      expect(breakdown).toHaveTextContent('Latest YTD summary per partner for the selected tax year');
+      expect(screen.getByTestId('breakdown-included-ps-a-new')).toHaveTextContent('Annualized (21/24)');
+      expect(screen.getByTestId('breakdown-included-ps-b-new')).toHaveTextContent('Full-Year');
+      expect(screen.getByTestId('breakdown-superseded-ps-a-old')).toHaveTextContent('Superseded');
+      expect(breakdown).toHaveTextContent('Excluded / Superseded (1)');
+      expect(breakdown).toHaveTextContent('Other Income (Profile)');
+      expect(breakdown).toHaveTextContent('$295,000');
+
+      // Ingested Paystubs list shows status badges
+      expect(screen.getByTestId('ingested-paystub-ps-a-new')).toHaveTextContent('Included in 2026');
+      expect(screen.getByTestId('ingested-paystub-ps-b-new')).toHaveTextContent('Included in 2026');
+      expect(screen.getByTestId('ingested-paystub-ps-a-old')).toHaveTextContent('Superseded');
     } finally {
       qc.clear();
     }

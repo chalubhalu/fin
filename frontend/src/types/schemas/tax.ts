@@ -256,6 +256,53 @@ export const TaxFiledReturnSchema = z
   .passthrough();
 export type TaxFiledReturn = z.infer<typeof TaxFiledReturnSchema>;
 
+export const TaxIncomeBreakdownIncludedSchema = z.object({
+  id: z.string(),
+  partner_user_id: z.string(),
+  partner_name: z.string(),
+  employer_name: z.string().nullable(),
+  pay_date: z.string(),
+  tax_year: z.number().int(),
+  source_type: z.string(),
+  is_full_year_summary: z.boolean(),
+  pay_periods_per_year: z.number().int(),
+  periods_elapsed: z.number().int(),
+  annualization_mode: z.enum(['as_is', 'annualized']),
+  ytd_gross_minor: z.number().int(),
+  counted_gross_minor: z.number().int(),
+  counted_pretax_minor: z.number().int(),
+  counted_fed_withheld_minor: z.number().int(),
+  counted_state_withheld_minor: z.number().int(),
+});
+export type TaxIncomeBreakdownIncluded = z.infer<typeof TaxIncomeBreakdownIncludedSchema>;
+
+export const TaxIncomeBreakdownSupersededSchema = z.object({
+  id: z.string(),
+  partner_user_id: z.string(),
+  partner_name: z.string(),
+  employer_name: z.string().nullable(),
+  pay_date: z.string(),
+  tax_year: z.number().int(),
+  ytd_gross_minor: z.number().int(),
+  reason: z.string(),
+  superseded_by_id: z.string(),
+});
+export type TaxIncomeBreakdownSuperseded = z.infer<typeof TaxIncomeBreakdownSupersededSchema>;
+
+export const TaxIncomeBreakdownSchema = z.object({
+  included_paystubs: z.array(TaxIncomeBreakdownIncludedSchema),
+  superseded_paystubs: z.array(TaxIncomeBreakdownSupersededSchema),
+  other_income_minor: z.number().int(),
+  w2_gross_total_minor: z.number().int(),
+  total_gross_minor: z.number().int(),
+  pretax_fed_minor: z.number().int(),
+  pretax_state_minor: z.number().int(),
+  fed_deduction_minor: z.number().int(),
+  fed_deduction_type: z.enum(['standard', 'itemized']),
+  selection_rule: z.string(),
+});
+export type TaxIncomeBreakdown = z.infer<typeof TaxIncomeBreakdownSchema>;
+
 export const TaxEstimateResponseSchema = z.object({
   status: z.enum(['ok', 'ready', 'needs_setup']).optional(),
   missing: z.array(z.string()).optional(),
@@ -300,5 +347,6 @@ export const TaxEstimateResponseSchema = z.object({
   federal: TaxJurisdictionSummarySchema.optional(),
   filed_return: TaxFiledReturnSchema.nullable().optional(),
   income_reconciliation: IncomeReconciliationSchema.nullable().optional(),
+  income_breakdown: TaxIncomeBreakdownSchema.nullable().optional(),
 });
 export type TaxEstimateResponse = z.infer<typeof TaxEstimateResponseSchema>;

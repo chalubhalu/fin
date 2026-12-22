@@ -164,6 +164,7 @@ def _compute_tax_estimate_uncached(
         for u in db.scalars(select(User).where(User.household_id == ctx.household_id))
     }
 
+    included_paystubs_breakdown: list[dict[str, Any]] = []
     for s in latest_by_partner.values():
         as_is = bool(s.is_full_year_summary) or (s.periods_elapsed >= s.pay_periods_per_year)
         partner = users_by_id.get(s.partner_user_id)
@@ -228,8 +229,50 @@ def _compute_tax_estimate_uncached(
         annual_ss_withheld += p_ss_withheld
         annual_medicare_withheld += _val(s.ytd_medicare_withheld_minor)
         annual_ca_vpdi_withheld += _val(s.ytd_ca_vpdi_withheld_minor)
-        proj_fed_withheld += _val(s.ytd_fed_withheld_minor)
-        proj_state_withheld += _val(s.ytd_ca_withheld_minor)
+        p_fed_withheld = _val(s.ytd_fed_withheld_minor)
+        p_state_withheld = _val(s.ytd_ca_withheld_minor)
+        proj_fed_withheld += p_fed_withheld
+        proj_state_withheld += p_state_withheld
+
+        included_paystubs_breakdown.append(
+            {
+                "id": s.id,
+                "partner_user_id": s.partner_user_id,
+                "partner_name": partner.display_name if partner else "Partner",
+                "employer_name": s.employer_name,
+                "pay_date": s.pay_date.isoformat() if isinstance(s.pay_date, date) else str(s.pay_date),
+                "tax_year": s.tax_year,
+                "source_type": s.source_type,
+                "is_full_year_summary": bool(s.is_full_year_summary),
+                "pay_periods_per_year": s.pay_periods_per_year,
+                "periods_elapsed": s.periods_elapsed,
+                "annualization_mode": "as_is" if as_is else "annualized",
+                "ytd_gross_minor": s.ytd_gross_minor,
+                "counted_gross_minor": p_gross,
+                "counted_pretax_minor": p_401k + p_hsa + p_health_fsa,
+                "counted_fed_withheld_minor": p_fed_withheld,
+                "counted_state_withheld_minor": p_state_withheld,
+            }
+        )
+
+    superseded_paystubs_breakdown: list[dict[str, Any]] = []
+    for s in stubs:
+        latest = latest_by_partner.get(s.partner_user_id)
+        if latest is not None and s.id != latest.id:
+            partner = users_by_id.get(s.partner_user_id)
+            superseded_paystubs_breakdown.append(
+                {
+                    "id": s.id,
+                    "partner_user_id": s.partner_user_id,
+                    "partner_name": partner.display_name if partner else "Partner",
+                    "employer_name": s.employer_name,
+                    "pay_date": s.pay_date.isoformat() if isinstance(s.pay_date, date) else str(s.pay_date),
+                    "tax_year": s.tax_year,
+                    "ytd_gross_minor": s.ytd_gross_minor,
+                    "reason": "superseded_by_newer",
+                    "superseded_by_id": latest.id,
+                }
+            )
 
     annualized_gross = annual_w2_gross + prof.other_income_minor
     pretax_fed = annual_401k + annual_hsa + annual_health_fsa
@@ -240,6 +283,7 @@ def _compute_tax_estimate_uncached(
     fed_agi = max(0, annualized_gross - pretax_fed)
     state_agi = max(0, annualized_gross - pretax_state + state_hsa_addback)
 
+    fed_deduction = 0
     if is_non_us:
         fed_taxable = 0
         state_taxable = 0
@@ -440,6 +484,37 @@ def _compute_tax_estimate_uncached(
         elif state_taxable > 0:
             state_rate_bps = int((Decimal(state_liability) * Decimal("10000") / Decimal(state_taxable)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
 
+    if filed_return is not None and not latest_by_partner:
+        income_breakdown = {
+            "included_paystubs": [],
+            "superseded_paystubs": [],
+            "other_income_minor": prof.other_income_minor,
+            "w2_gross_total_minor": 0,
+            "total_gross_minor": annualized_gross,
+            "pretax_fed_minor": 0,
+            "pretax_state_minor": 0,
+            "fed_deduction_minor": 0,
+            "fed_deduction_type": "standard",
+            "selection_rule": "Derived from filed tax return actuals",
+        }
+    else:
+        income_breakdown = {
+            "included_paystubs": included_paystubs_breakdown,
+            "superseded_paystubs": superseded_paystubs_breakdown,
+            "other_income_minor": prof.other_income_minor,
+            "w2_gross_total_minor": annual_w2_gross,
+            "total_gross_minor": annualized_gross,
+            "pretax_fed_minor": pretax_fed,
+            "pretax_state_minor": pretax_state,
+            "fed_deduction_minor": fed_deduction,
+            "fed_deduction_type": (
+                "itemized"
+                if (not is_non_us and prof.itemized_deductions_minor > fed_table.standard_deduction_minor[filing_status])
+                else "standard"
+            ),
+            "selection_rule": "Latest YTD summary per partner for the selected tax year",
+        }
+
     result = {
         "status": tax_status,
         "data_source": data_source,
@@ -509,6 +584,7 @@ def _compute_tax_estimate_uncached(
             "next_due_date": next_due_date,
         },
         "filed_return": filed_return,
+        "income_breakdown": income_breakdown,
     }
     if _include_reconciliation:
         tax_src_count = len(latest_by_partner) if latest_by_partner else (1 if (filed_return or annualized_gross > 0) else 0)

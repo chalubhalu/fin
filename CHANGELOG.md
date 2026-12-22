@@ -2,6 +2,24 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.15.0] - 2026-12-21
+
+### Added
+- **Reimagined Document Vault Preview Gallery (`frontend/src/features/documents/DocumentsPage.tsx`, `VaultDocumentCard.tsx`):**
+  - Removed `Ask Vault` (`VaultAskBar`) from the Vault page for a calmer, file-first experience.
+  - Replaced the 8-input upload form with a zero-input dropzone/button that auto-uploads on drop/select; optional overrides (`Title`, `Category`, `Document Date`, `Series Key`, `Visibility`) are tucked behind a collapsed `Options` toggle.
+  - Switched documents to a responsive preview gallery (`1`/`2`/`3` columns) with clickable inline PDF (`<iframe>` over `/api/v1/documents/{id}/content`), image, and structured paper-sheet thumbnails opening `DocumentPreviewModal`.
+  - Collapsed document notes behind a quiet `+ Note` / `Notes (N)` toggle with a single-line input and Enter/Save (defaulting to `general`).
+- **Taxes Income & YTD Summary Breakdown (`backend/app/services/tax_service.py`, `frontend/src/features/tax/TaxPage.tsx`, `frontend/src/types/schemas/tax.ts`):**
+  - Added `income_breakdown` to `GET /api/v1/tax/estimate` listing `included_paystubs` (latest per partner with `annualization_mode`, `ytd_gross_minor`, `counted_gross_minor`, and withholdings), `superseded_paystubs` (`reason: "superseded_by_newer"`, `superseded_by_id`), `other_income_minor`, deduction summary, and `selection_rule`.
+  - Added the **Income & YTD Sources Used** card and `Included` / `Superseded` / `{tax_year}` status badges in the **Ingested Paystubs** list so multiple uploaded YTD summaries are reconciled transparently without double-counting.
+- **Accessible Interactive `InfoTooltip` (`frontend/src/components/ui/InfoTooltip.tsx`):**
+  - Added a click/tap-friendly button + `role="tooltip"` popover supporting keyboard `Escape`, outside-tap dismiss, hover/focus, and left/right edge alignment.
+
+### Fixed
+- **Taxes Info Icons Not Working (`frontend/src/components/widgets/FederalStateTaxCard.tsx`):**
+  - Replaced non-interactive `<span title={...}>` tooltips (which do not open on mobile tap or desktop click) with interactive `<InfoTooltip />` buttons.
+
 ## [3.14.2] - 2026-12-21
 
 ### Fixed
