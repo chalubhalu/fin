@@ -381,8 +381,20 @@ export function VaultDocumentCard({
         </div>
 
         {/* Quiet status badges only when applicable */}
-        {((latest.routed_targets?.length ?? 0) > 0 || (latest.pending_clarifications?.length ?? 0) > 0) && (
+        {((latest.routed_targets?.length ?? 0) > 0 || Boolean(latest.structured_summary?.['ocr_applied'])) && (
           <div className="flex flex-wrap gap-1.5">
+            {Boolean(latest.structured_summary?.['ocr_applied']) && (
+              <span
+                data-testid={`doc-ocr-${latest.id}`}
+                className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                style={{
+                  backgroundColor: 'var(--bg-surface-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                OCR
+              </span>
+            )}
             {(latest.routed_targets?.length ?? 0) > 0 && (
               <span
                 data-testid={`doc-autofed-${latest.id}`}

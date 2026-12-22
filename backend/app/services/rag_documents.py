@@ -32,7 +32,29 @@ VALID_CATEGORIES = (
     "other",
 )
 VALID_DIRECTIVE_TAGS = ("general", "tax_hint", "cashflow_hint", "forecast_hint", "ignore_item")
-ALLOWED_DOC_EXTS = {".pdf", ".txt", ".md", ".csv", ".xlsx", ".ofx", ".qfx", ".png", ".jpg", ".jpeg", ".webp"}
+ALLOWED_DOC_EXTS = {
+    ".pdf",
+    ".txt",
+    ".md",
+    ".csv",
+    ".tsv",
+    ".xlsx",
+    ".docx",
+    ".json",
+    ".html",
+    ".htm",
+    ".ofx",
+    ".qfx",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".heic",
+    ".tiff",
+    ".bmp",
+}
+_IMAGE_DOC_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".tiff", ".bmp"}
 MAX_BATCH_UPLOAD_FILES = 20
 
 
@@ -90,24 +112,53 @@ def classify_document_category(filename: str, extracted_text: str) -> str:
     return "other"
 
 
-def extract_document_text(filename: str, content: bytes) -> str:
+def extract_document_text_with_meta(filename: str, content: bytes) -> tuple[str, dict[str, Any]]:
     if len(content) > MAX_PDF_BYTES:
         raise ApiError("PAYLOAD_TOO_LARGE", "Document exceeds 10 MB limit.", status_code=413)
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_DOC_EXTS:
-        raise ApiError("VALIDATION_ERROR", f"Unsupported file extension {ext!r}. Allowed: .pdf, .txt, .md, .csv, .xlsx, .ofx, .qfx", status_code=422)
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"Unsupported file extension {ext!r}. Allowed: {', '.join(sorted(ALLOWED_DOC_EXTS))}",
+            status_code=422,
+        )
+    meta: dict[str, Any] = {}
     if ext == ".pdf":
-        return extract_pdf_text(content)
+        text = extract_pdf_text(content)
+        if len(text.strip()) < 40:
+            from app.services.ocr_service import ocr_pdf_bytes
+
+            ocr_text, engine = ocr_pdf_bytes(content)
+            meta["ocr_engine"] = engine
+            if ocr_text:
+                text = ocr_text
+                meta["ocr_applied"] = True
+        return text, meta
     if ext == ".xlsx":
         from app.services.xlsx_parser import extract_xlsx_text
 
-        return extract_xlsx_text(content)
-    if ext in {".png", ".jpg", ".jpeg", ".webp"}:
-        return ""
+        return extract_xlsx_text(content), meta
+    if ext == ".docx":
+        from app.services.docx_parser import extract_docx_text
+
+        return extract_docx_text(content), meta
+    if ext in _IMAGE_DOC_EXTS:
+        from app.services.ocr_service import ocr_image_bytes
+
+        ocr_text, engine = ocr_image_bytes(content, ext=ext)
+        meta["ocr_engine"] = engine
+        if ocr_text:
+            meta["ocr_applied"] = True
+        return ocr_text, meta
     try:
-        return content.decode("utf-8-sig")
+        return content.decode("utf-8-sig"), meta
     except UnicodeDecodeError:
-        return content.decode("latin-1")
+        return content.decode("latin-1"), meta
+
+
+def extract_document_text(filename: str, content: bytes) -> str:
+    text, _meta = extract_document_text_with_meta(filename, content)
+    return text
 
 
 def _scoped_documents_stmt(ctx: ViewerContext, scope: ScopeType):
@@ -277,7 +328,20 @@ def register_vault_document(
     else:
         doc_date = date.today().isoformat()
 
-    extracted_text = raw_text if raw_text is not None else extract_document_text(safe_name, content_bytes)
+    extract_meta: dict[str, Any] = {}
+    if raw_text is not None:
+        extracted_text = raw_text
+    else:
+        extracted_text, extract_meta = extract_document_text_with_meta(safe_name, content_bytes)
+    merged_summary: dict[str, Any] | None = dict(structured_summary) if structured_summary else None
+    if extract_meta.get("ocr_applied") or extract_meta.get("ocr_engine"):
+        if merged_summary is None:
+            merged_summary = {}
+        if extract_meta.get("ocr_applied"):
+            merged_summary["ocr_applied"] = True
+        if extract_meta.get("ocr_engine"):
+            merged_summary["ocr_engine"] = extract_meta["ocr_engine"]
+    structured_summary = merged_summary
     max_ver = (
         db.scalar(
             select(func.max(VaultDocument.version_number)).where(
@@ -1019,8 +1083,12 @@ def update_document_metadata(
     *,
     title: str | None = None,
     filename: str | None = None,
+    category: str | None = None,
+    document_date: str | None = None,
+    visibility: str | None = None,
+    series_key: str | None = None,
 ) -> dict[str, Any]:
-    """Update a visible document's title/filename and propagate title changes to linked paystubs."""
+    """Update a visible document's metadata and propagate title changes to linked paystubs."""
     doc = get_visible_document_or_404(db, ctx, doc_id)
     if title is not None:
         clean_title = title.strip()[:240]
@@ -1032,6 +1100,30 @@ def update_document_metadata(
         if not clean_filename:
             raise ApiError("VALIDATION_ERROR", "Document filename cannot be empty.", status_code=400)
         doc.filename = clean_filename
+    if category is not None:
+        clean_cat = category.strip()
+        if clean_cat not in VALID_CATEGORIES:
+            raise ApiError(
+                "VALIDATION_ERROR",
+                f"Invalid category {clean_cat!r}. Allowed: {', '.join(VALID_CATEGORIES)}",
+                status_code=422,
+            )
+        doc.category = clean_cat
+    if document_date is not None:
+        try:
+            doc.document_date = date.fromisoformat(document_date.strip()).isoformat()
+        except ValueError:
+            raise ApiError("VALIDATION_ERROR", "document_date must be YYYY-MM-DD.", status_code=422)
+    if visibility is not None:
+        clean_vis = visibility.strip().lower()
+        if clean_vis not in ("household", "private"):
+            raise ApiError("VALIDATION_ERROR", "visibility must be 'household' or 'private'.", status_code=422)
+        doc.visibility = clean_vis
+    if series_key is not None:
+        clean_sk = _slugify_series(series_key)
+        if not clean_sk:
+            raise ApiError("VALIDATION_ERROR", "series_key cannot be empty.", status_code=422)
+        doc.series_key = clean_sk
 
     if title is not None:
         linked_stubs = list(
@@ -1047,7 +1139,16 @@ def update_document_metadata(
             action="document.update",
             target_type="vault_document",
             target_id=doc.id,
-            metadata_json=json.dumps({"title": doc.title, "filename": doc.filename}),
+            metadata_json=json.dumps(
+                {
+                    "title": doc.title,
+                    "filename": doc.filename,
+                    "category": doc.category,
+                    "document_date": doc.document_date,
+                    "visibility": doc.visibility,
+                    "series_key": doc.series_key,
+                }
+            ),
         )
     )
     db.commit()

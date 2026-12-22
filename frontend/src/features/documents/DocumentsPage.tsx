@@ -10,11 +10,13 @@ import {
   DocumentsListResponseSchema,
   ReanalyzeDocumentsResponseSchema,
   VaultDocumentDTOSchema,
+  VaultInsightsResponseSchema,
   type BatchDocumentUploadResponse,
   type DocumentCategory,
   type ReanalyzeDocumentsResponse,
   type VaultDocumentDTO,
 } from '../../types/api';
+import type { NavRoute } from '../../components/layout/AppShell';
 import { useUiStore } from '../../stores/ui-store';
 import { Button } from '../../components/ui/Button';
 import { DocumentPreviewModal } from '../../components/ui/DocumentPreviewModal';
@@ -25,10 +27,17 @@ import { TextInput } from '../../components/ui/TextInput';
 import { PendingActionsCard } from '../../components/widgets/PendingActionsCard';
 import { VAULT_CATEGORIES, VaultDocumentCard } from './VaultDocumentCard';
 
-export function DocumentsPage({ currentUserId }: { currentUserId: string }) {
+export function DocumentsPage({
+  currentUserId,
+  onNavigate,
+}: {
+  currentUserId: string;
+  onNavigate?: ((route: NavRoute) => void) | undefined;
+}) {
   const scope = useUiStore((s) => s.scope);
   const focusDocumentId = useUiStore((s) => s.focusDocumentId);
   const setFocusDocumentId = useUiStore((s) => s.setFocusDocumentId);
+  const setPendingAdvisorPrompt = useUiStore((s) => s.setPendingAdvisorPrompt);
   const queryClient = useQueryClient();
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | DocumentCategory>('all');
@@ -73,6 +82,14 @@ export function DocumentsPage({ currentUserId }: { currentUserId: string }) {
         schema: DocumentsListResponseSchema,
       });
     },
+  });
+
+  const insightsQuery = useQuery({
+    queryKey: ['documents', 'insights', scope],
+    queryFn: () =>
+      apiRequest(`/api/v1/documents/insights?scope=${scope}`, {
+        schema: VaultInsightsResponseSchema,
+      }),
   });
 
   const invalidateDocs = () => {
@@ -316,6 +333,84 @@ export function DocumentsPage({ currentUserId }: { currentUserId: string }) {
       {/* Document Clarifications */}
       <PendingActionsCard scope={scope} filterKind="clarification" />
 
+      {/* Proactive Vault Intelligence */}
+      {(insightsQuery.data?.insights.length ?? 0) > 0 && (
+        <section
+          data-testid="vault-intelligence-card"
+          className="rounded-[14px] border p-4 space-y-2.5"
+          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold">
+              <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--brand-primary)' }} />
+              <span>Vault Intelligence</span>
+            </div>
+            {insightsQuery.data?.summary && (
+              <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                {insightsQuery.data.summary.total_docs} docs
+                {insightsQuery.data.summary.ocr_count > 0
+                  ? ` · ${insightsQuery.data.summary.ocr_count} OCR`
+                  : ''}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {insightsQuery.data!.insights.slice(0, 3).map((ins) => (
+              <div
+                key={ins.id}
+                className="rounded-xl border p-3 flex flex-col justify-between gap-2 text-xs"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-surface-subtle)',
+                }}
+              >
+                <div className="space-y-0.5">
+                  <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    {ins.title}
+                  </div>
+                  <div className="text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                    {ins.detail}
+                  </div>
+                </div>
+                {(ins.action_kind === 'ask_advisor' || ins.advisor_prompt) && onNavigate ? (
+                  <button
+                    type="button"
+                    data-testid={`vault-insight-ask-${ins.id}`}
+                    onClick={() => {
+                      setPendingAdvisorPrompt(
+                        ins.advisor_prompt ??
+                          `Help me review this vault insight: ${ins.title}. ${ins.detail}`,
+                      );
+                      onNavigate('advisor');
+                    }}
+                    className="self-start rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                    style={{
+                      borderColor: 'var(--brand-primary)',
+                      backgroundColor: 'var(--brand-subtle)',
+                      color: 'var(--brand-primary)',
+                    }}
+                  >
+                    {ins.action_label}
+                  </button>
+                ) : ins.action_kind === 'open_document' && ins.document_id ? (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewDocId(ins.document_id ?? null)}
+                    className="self-start rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--brand-primary)',
+                    }}
+                  >
+                    {ins.action_label}
+                  </button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Unrouted Documents Callout Banner */}
       {unroutedDocs.length > 0 && (
         <div
@@ -414,13 +509,13 @@ export function DocumentsPage({ currentUserId }: { currentUserId: string }) {
           <FileDropzone
             multiple
             maxFiles={20}
-            accept=".pdf,.txt,.md,.csv,.xlsx,.ofx,.qfx,.png,.jpg,.jpeg,.webp,.gif"
+            accept=".pdf,.xlsx,.csv,.tsv,.docx,.txt,.md,.json,.html,.htm,.ofx,.qfx,.png,.jpg,.jpeg,.webp,.gif,.heic,.tiff,.bmp"
             selectedFile={null}
             selectedFiles={uploadFiles}
             disabled={uploadDoc.isPending}
             testId="vault-doc-dropzone"
             label={uploadDoc.isPending ? 'Uploading to vault…' : '+ Add files'}
-            hint="Drop PDF, CSV, XLSX, OFX, TXT, MD, or images"
+            hint="Drop PDF, XLSX, DOCX, CSV, OFX, TXT, MD, or images"
             onFileSelect={() => {}}
             onFilesSelect={handleFilesSelected}
           />
@@ -639,7 +734,11 @@ export function DocumentsPage({ currentUserId }: { currentUserId: string }) {
         )
       )}
 
-      <DocumentPreviewModal documentId={previewDocId} onClose={() => setPreviewDocId(null)} />
+      <DocumentPreviewModal
+        documentId={previewDocId}
+        onClose={() => setPreviewDocId(null)}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 }

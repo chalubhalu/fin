@@ -38,6 +38,10 @@ router = APIRouter(prefix="/api/v1", tags=["documents"])
 class DocumentUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=240)
     filename: str | None = Field(default=None, min_length=1, max_length=240)
+    category: str | None = Field(default=None, min_length=1, max_length=64)
+    document_date: str | None = Field(default=None, min_length=8, max_length=32)
+    visibility: str | None = Field(default=None, min_length=1, max_length=24)
+    series_key: str | None = Field(default=None, min_length=1, max_length=120)
 
 
 class NoteCreateRequest(BaseModel):
@@ -75,6 +79,17 @@ def get_documents(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return list_documents(db, ctx, scope=validate_scope(scope), category=category, q=q)
+
+
+@router.get("/documents/insights")
+def get_documents_insights(
+    scope: str = Query(default="household"),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.vault_intelligence import compute_vault_insights
+
+    return compute_vault_insights(db, ctx, scope=validate_scope(scope))
 
 
 @router.post("/documents/upload", status_code=201)
@@ -308,6 +323,10 @@ def patch_document_endpoint(
         doc_id,
         title=payload.title,
         filename=payload.filename,
+        category=payload.category,
+        document_date=payload.document_date,
+        visibility=payload.visibility,
+        series_key=payload.series_key,
     )
 
 

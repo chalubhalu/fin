@@ -636,6 +636,23 @@ def build_financial_context_snapshot(
     except Exception as exc:
         logger.warning("Advisor context slice '%s' failed: %s", "advisor", exc, exc_info=True)
 
+    # 7b. Proactive Vault Intelligence summary
+    try:
+        from app.services.vault_intelligence import compute_vault_insights
+
+        vi = compute_vault_insights(db, ctx, scope=scope)
+        vi_sum = vi.get("summary") or {}
+        vi_items = (vi.get("insights") or [])[:3]
+        vi_gaps = "; ".join(f"[{it.get('severity')}] {it.get('title')}" for it in vi_items if it.get("title"))
+        vi_snippet = (
+            f"Vault: {vi_sum.get('total_docs', 0)} docs "
+            f"(OCR: {vi_sum.get('ocr_count', 0)}, Unrouted: {vi_sum.get('unrouted_count', 0)})"
+            + (f". Alerts: {vi_gaps}" if vi_gaps else "")
+        )
+        _make_ledger_slice("vault_intelligence", "Vault Intelligence", "document coverage", vi_snippet, vi_snippet, "/documents")
+    except Exception as exc:
+        logger.warning("Advisor context slice '%s' failed: %s", "vault_intelligence", exc, exc_info=True)
+
     # 8. Deduplicated Vault Documents (top_k=10 -> up to 4 distinct document_ids)
     dedup_doc_slices: list[dict[str, Any]] = []
     try:
@@ -687,12 +704,12 @@ def build_financial_context_snapshot(
 
     # Order sources so the focused pillar is ALWAYS Source [1]
     order_by_preset: dict[str, list[str]] = {
-        "tax": ["tax", "tax_advantaged", "cashflow_model", "net_worth", "portfolio", "cashflow", "forecast", "advisor"],
-        "portfolio": ["portfolio", "net_worth", "tax", "tax_advantaged", "cashflow_model", "cashflow", "forecast", "advisor"],
-        "cashflow": ["cashflow", "cashflow_model", "net_worth", "tax", "tax_advantaged", "portfolio", "forecast", "advisor"],
-        "retirement": ["forecast", "portfolio", "net_worth", "cashflow_model", "cashflow", "tax", "tax_advantaged", "advisor"],
-        "documents": ["net_worth", "tax", "tax_advantaged", "portfolio", "cashflow", "cashflow_model", "forecast", "advisor"],
-        "all": ["net_worth", "portfolio", "cashflow", "cashflow_model", "tax", "tax_advantaged", "forecast", "advisor"],
+        "tax": ["tax", "tax_advantaged", "cashflow_model", "net_worth", "portfolio", "cashflow", "forecast", "vault_intelligence", "advisor"],
+        "portfolio": ["portfolio", "net_worth", "tax", "tax_advantaged", "cashflow_model", "cashflow", "forecast", "vault_intelligence", "advisor"],
+        "cashflow": ["cashflow", "cashflow_model", "net_worth", "tax", "tax_advantaged", "portfolio", "forecast", "vault_intelligence", "advisor"],
+        "retirement": ["forecast", "portfolio", "net_worth", "cashflow_model", "cashflow", "tax", "tax_advantaged", "vault_intelligence", "advisor"],
+        "documents": ["vault_intelligence", "net_worth", "tax", "tax_advantaged", "portfolio", "cashflow", "cashflow_model", "forecast", "advisor"],
+        "all": ["net_worth", "portfolio", "cashflow", "cashflow_model", "tax", "tax_advantaged", "forecast", "vault_intelligence", "advisor"],
     }
     ordered_keys = order_by_preset.get(preset, order_by_preset["all"])
 

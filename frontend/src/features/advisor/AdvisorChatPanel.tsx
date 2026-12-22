@@ -30,6 +30,7 @@ import {
   type ViewScope,
 } from '../../types/api';
 import type { NavRoute } from '../../components/layout/AppShell';
+import { useUiStore } from '../../stores/ui-store';
 import { DocumentPreviewModal } from '../../components/ui/DocumentPreviewModal';
 import { AdvisorMarkdown } from './AdvisorMarkdown';
 import { AdvisorActionsRail } from './AdvisorActionsRail';
@@ -117,6 +118,9 @@ export function AdvisorChatPanel({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const hasAutoResumedRef = useRef(false);
+  const pendingPromptHandledRef = useRef<string | null>(null);
+  const pendingAdvisorPrompt = useUiStore((s) => s.pendingAdvisorPrompt);
+  const setPendingAdvisorPrompt = useUiStore((s) => s.setPendingAdvisorPrompt);
 
   const promptsQuery = useQuery({
     queryKey: ['advisor', 'prompts', scope],
@@ -496,6 +500,17 @@ export function AdvisorChatPanel({
       setActiveThreadId(threads[0]!.id);
     }
   }, [threads, activeThreadId]);
+
+  useEffect(() => {
+    if (!pendingAdvisorPrompt || threadsQuery.isLoading || streaming) return;
+    if (pendingPromptHandledRef.current === pendingAdvisorPrompt) return;
+    pendingPromptHandledRef.current = pendingAdvisorPrompt;
+    const prompt = pendingAdvisorPrompt;
+    setPendingAdvisorPrompt(null);
+    void sendMessage({ content: prompt }).finally(() => {
+      pendingPromptHandledRef.current = null;
+    });
+  }, [pendingAdvisorPrompt, threadsQuery.isLoading, streaming, setPendingAdvisorPrompt]);
   const filteredThreads = useMemo(() => {
     const q = threadSearch.trim().toLowerCase();
     if (!q) return threads;

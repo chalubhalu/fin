@@ -44,6 +44,7 @@ interface UiPreferencesState {
   dashboardOrder: string[];
   hiddenDashboardWidgets: string[];
   dashboardCustomizeMode: boolean;
+  pendingAdvisorPrompt: string | null;
   setTheme: (theme: 'light' | 'dark') => void;
   toggleTheme: () => void;
   setPrivacyMode: (enabled: boolean) => void;
@@ -59,6 +60,7 @@ interface UiPreferencesState {
   toggleDashboardWidget: (widgetId: string) => void;
   resetDashboardLayout: () => void;
   setDashboardCustomizeMode: (enabled: boolean) => void;
+  setPendingAdvisorPrompt: (prompt: string | null) => void;
 }
 
 export const useUiStore = create<UiPreferencesState>()(
@@ -76,6 +78,7 @@ export const useUiStore = create<UiPreferencesState>()(
       dashboardOrder: [...DEFAULT_DASHBOARD_ORDER],
       hiddenDashboardWidgets: [],
       dashboardCustomizeMode: false,
+      pendingAdvisorPrompt: null,
       setTheme: (theme) => set({ theme }),
       toggleTheme: () => set((s) => ({ theme: s.theme === 'light' ? 'dark' : 'light' })),
       setPrivacyMode: (privacyMode) => set({ privacyMode }),
@@ -95,6 +98,7 @@ export const useUiStore = create<UiPreferencesState>()(
         set({ dashboardOrder: sanitized });
       },
       setDashboardCustomizeMode: (dashboardCustomizeMode) => set({ dashboardCustomizeMode }),
+      setPendingAdvisorPrompt: (pendingAdvisorPrompt) => set({ pendingAdvisorPrompt }),
       toggleDashboardWidget: (widgetId) =>
         set((s) => {
           if (!KNOWN_DASHBOARD_WIDGETS.has(widgetId)) return s;

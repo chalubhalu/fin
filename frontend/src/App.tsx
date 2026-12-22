@@ -651,7 +651,9 @@ function FinRoot() {
             {route === 'checklist' && (
               <ChecklistPage currentUserId={session.user.id} onNavigate={navigate} />
             )}
-            {route === 'documents' && <DocumentsPage currentUserId={session.user.id} />}
+            {route === 'documents' && (
+              <DocumentsPage currentUserId={session.user.id} onNavigate={navigate} />
+            )}
             {route === 'household' && <HouseholdPage session={session} />}
             {route === 'settings' && (
               <SettingsPage session={session} onLockVault={() => void handleLockVault()} />

@@ -149,14 +149,30 @@ def _mime_type_for_ext(file_ext: str) -> str:
         return "application/pdf"
     if ext == ".csv":
         return "text/csv; charset=utf-8"
+    if ext == ".tsv":
+        return "text/tab-separated-values; charset=utf-8"
     if ext == ".xlsx":
         return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    if ext == ".docx":
+        return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    if ext == ".json":
+        return "application/json"
+    if ext in (".html", ".htm"):
+        return "text/html; charset=utf-8"
     if ext == ".png":
         return "image/png"
     if ext in (".jpg", ".jpeg"):
         return "image/jpeg"
     if ext == ".webp":
         return "image/webp"
+    if ext == ".gif":
+        return "image/gif"
+    if ext == ".heic":
+        return "image/heic"
+    if ext == ".tiff":
+        return "image/tiff"
+    if ext == ".bmp":
+        return "image/bmp"
     return "text/plain; charset=utf-8"
 
 
@@ -178,6 +194,23 @@ def get_document_preview(db: Session, ctx: ViewerContext, doc_id: str) -> dict[s
         for u in db.scalars(select(User).where(User.household_id == ctx.household_id))
     }
     doc_dto = _document_dto(doc, notes, users_map)
+    sheets: list[dict[str, Any]] = []
+    if (doc.file_ext or "").lower() == ".xlsx" and doc.raw_content is not None:
+        try:
+            from app.services.xlsx_parser import parse_xlsx_sheets
+
+            parsed_sheets = parse_xlsx_sheets(bytes(doc.raw_content))
+            sheets = [
+                {
+                    "name": sname,
+                    "rows": srows[:250],
+                    "total_rows": len(srows),
+                    "col_count": max((len(r) for r in srows[:250]), default=0),
+                }
+                for sname, srows in parsed_sheets
+            ]
+        except Exception:
+            sheets = []
     return {
         "id": doc_dto["id"],
         "title": doc_dto["title"],
@@ -193,6 +226,7 @@ def get_document_preview(db: Session, ctx: ViewerContext, doc_id: str) -> dict[s
         "mime_type": _mime_type_for_ext(doc.file_ext),
         "structured_summary": doc_dto["structured_summary"],
         "notes": doc_dto["notes"],
+        "sheets": sheets,
         "chunks": [
             {
                 "id": c.id,

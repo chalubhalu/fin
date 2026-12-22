@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { DocumentsPage } from '../DocumentsPage';
 import { validateImportFile, validateStatementFile } from '../../../lib/csv';
+import { useUiStore } from '../../../stores/ui-store';
 
 describe('v2.17.0 / v3.15.0 DocumentsPage', () => {
   it('renames a document via PATCH /api/v1/documents/{id}', async () => {
@@ -471,6 +472,208 @@ describe('v2.17.0 / v3.15.0 DocumentsPage', () => {
       fireEvent.click(thumb);
       expect(await screen.findByRole('dialog')).toBeInTheDocument();
     } finally {
+      fetchSpy.mockRestore();
+      qc.clear();
+    }
+  });
+
+  it('v3.18.0: renders multi-sheet XLSX grid, metadata editor PATCH, OCR badge, and Vault Intelligence -> Advisor handoff', async () => {
+    useUiStore.setState({ pendingAdvisorPrompt: null });
+    const patchCalls: Array<Record<string, unknown>> = [];
+    const onNavigate = vi.fn();
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.endsWith('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'test-csrf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (method === 'PATCH' && url.endsWith('/api/v1/documents/doc-xlsx-1')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        patchCalls.push(body);
+        return new Response(
+          JSON.stringify({
+            id: 'doc-xlsx-1',
+            household_id: 'hh-1',
+            owner_user_id: 'user-1',
+            series_key: 'ledger-2026',
+            title: String(body['title'] ?? '2026 Budget Workbook'),
+            category: String(body['category'] ?? 'bank_credit_statements'),
+            document_date: String(body['document_date'] ?? '2026-11-15'),
+            version_number: 1,
+            filename: 'budget.xlsx',
+            file_ext: '.xlsx',
+            sha256: 'abc999',
+            byte_size: 8192,
+            visibility: String(body['visibility'] ?? 'private'),
+            notes_count: 0,
+            notes: [],
+            routed_targets: [],
+            pending_clarifications: [],
+            created_at: '2026-11-15T00:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/accounts')) {
+        return new Response(JSON.stringify({ scope: 'household', accounts: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/documents/insights')) {
+        return new Response(
+          JSON.stringify({
+            summary: {
+              total_docs: 1,
+              by_category: { portfolio_statements: 1 },
+              ocr_count: 1,
+              unrouted_count: 0,
+            },
+            insights: [
+              {
+                id: 'ins-missing-1040',
+                severity: 'warn',
+                title: 'Missing prior-year Tax Return',
+                detail: 'Upload your 2025 Form 1040 to unlock Safe Harbor checks.',
+                action_label: 'Ask Advisor',
+                action_kind: 'ask_advisor',
+                document_id: null,
+                advisor_prompt: 'What tax documents am I missing in my vault?',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/documents/doc-xlsx-1/preview')) {
+        return new Response(
+          JSON.stringify({
+            id: 'doc-xlsx-1',
+            title: '2026 Budget Workbook',
+            category: 'portfolio_statements',
+            document_date: '2026-11-01',
+            version_number: 1,
+            filename: 'budget.xlsx',
+            file_ext: '.xlsx',
+            byte_size: 8192,
+            visibility: 'household',
+            has_raw_file: true,
+            mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            structured_summary: { ocr_applied: true, ocr_engine: 'apple_vision' },
+            sheets: [
+              {
+                name: 'Summary',
+                rows: [
+                  ['Account', 'Balance'],
+                  ['Checking', '$12,500'],
+                ],
+                total_rows: 2,
+                col_count: 2,
+              },
+              {
+                name: 'Holdings',
+                rows: [
+                  ['Ticker', 'Value'],
+                  ['VOO', '$95,000'],
+                ],
+                total_rows: 2,
+                col_count: 2,
+              },
+            ],
+            notes: [],
+            chunks: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/documents')) {
+        return new Response(
+          JSON.stringify({
+            scope: 'household',
+            documents: [
+              {
+                id: 'doc-xlsx-1',
+                household_id: 'hh-1',
+                owner_user_id: 'user-1',
+                series_key: 'ledger-2026',
+                title: '2026 Budget Workbook',
+                category: 'portfolio_statements',
+                document_date: '2026-11-01',
+                version_number: 1,
+                filename: 'budget.xlsx',
+                file_ext: '.xlsx',
+                sha256: 'abc999',
+                byte_size: 8192,
+                visibility: 'household',
+                has_raw_file: true,
+                structured_summary: { ocr_applied: true, ocr_engine: 'apple_vision' },
+                notes_count: 0,
+                notes: [],
+                routed_targets: ['portfolio'],
+                pending_clarifications: [],
+                created_at: '2026-11-01T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <DocumentsPage currentUserId="user-1" onNavigate={onNavigate} />
+        </QueryClientProvider>,
+      );
+
+      // OCR badge renders on card
+      expect(await screen.findByTestId('doc-ocr-doc-xlsx-1')).toHaveTextContent('OCR');
+
+      // Vault Intelligence card renders & Ask Advisor sets pendingAdvisorPrompt + navigates
+      const intelCard = await screen.findByTestId('vault-intelligence-card');
+      expect(intelCard).toHaveTextContent('Missing prior-year Tax Return');
+      fireEvent.click(screen.getByTestId('vault-insight-ask-ins-missing-1040'));
+      expect(useUiStore.getState().pendingAdvisorPrompt).toBe(
+        'What tax documents am I missing in my vault?',
+      );
+      expect(onNavigate).toHaveBeenCalledWith('advisor');
+
+      // Open preview modal -> multi-sheet XLSX grid renders & switches sheets
+      fireEvent.click(screen.getByTestId('doc-preview-thumb-doc-xlsx-1'));
+      const xlsxTable = await screen.findByTestId('xlsx-preview-table');
+      expect(xlsxTable).toHaveTextContent('Checking');
+      expect(screen.getByTestId('preview-ocr-badge')).toHaveTextContent('OCR');
+
+      fireEvent.click(screen.getByTestId('xlsx-sheet-tab-1'));
+      expect(screen.getByTestId('xlsx-preview-table')).toHaveTextContent('VOO');
+
+      // Inline metadata editor submits PATCH with updated category, date, and visibility
+      fireEvent.click(screen.getByTestId('preview-edit-metadata-btn'));
+      const editor = screen.getByTestId('preview-metadata-editor');
+      fireEvent.change(editor.querySelector('select')!, {
+        target: { value: 'bank_credit_statements' },
+      });
+      fireEvent.click(screen.getByRole('radio', { name: 'Private' }));
+      fireEvent.click(screen.getByTestId('save-metadata-btn'));
+
+      await waitFor(() => {
+        expect(patchCalls).toHaveLength(1);
+        expect(patchCalls[0]).toMatchObject({
+          title: '2026 Budget Workbook',
+          category: 'bank_credit_statements',
+          document_date: '2026-11-01',
+          visibility: 'private',
+        });
+      });
+    } finally {
+      useUiStore.setState({ pendingAdvisorPrompt: null });
       fetchSpy.mockRestore();
       qc.clear();
     }

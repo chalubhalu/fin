@@ -108,6 +108,14 @@ export const BatchDocumentUploadResponseSchema = z.object({
 });
 export type BatchDocumentUploadResponse = z.infer<typeof BatchDocumentUploadResponseSchema>;
 
+export const XlsxSheetPreviewSchema = z.object({
+  name: z.string(),
+  rows: z.array(z.array(z.string())),
+  total_rows: z.number().int(),
+  col_count: z.number().int(),
+});
+export type XlsxSheetPreview = z.infer<typeof XlsxSheetPreviewSchema>;
+
 export const DocumentPreviewResponseSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -121,6 +129,7 @@ export const DocumentPreviewResponseSchema = z.object({
   has_raw_file: z.boolean(),
   mime_type: z.string().nullable().optional(),
   structured_summary: z.record(z.string(), z.unknown()).nullable().optional(),
+  sheets: z.array(XlsxSheetPreviewSchema).optional(),
   notes: z.array(DocumentNoteDTOSchema).default([]),
   chunks: z
     .array(
@@ -158,3 +167,26 @@ export const ReanalyzeDocumentsResponseSchema = z.object({
   results: z.array(ReanalyzeDocumentResultSchema).default([]),
 });
 export type ReanalyzeDocumentsResponse = z.infer<typeof ReanalyzeDocumentsResponseSchema>;
+
+export const VaultInsightItemSchema = z.object({
+  id: z.string(),
+  severity: z.enum(['info', 'warn']),
+  title: z.string(),
+  detail: z.string(),
+  action_label: z.string(),
+  action_kind: z.enum(['ask_advisor', 'upload', 'open_document']),
+  document_id: z.string().nullable().optional(),
+  advisor_prompt: z.string().nullable().optional(),
+});
+export type VaultInsightItem = z.infer<typeof VaultInsightItemSchema>;
+
+export const VaultInsightsResponseSchema = z.object({
+  summary: z.object({
+    total_docs: z.number().int(),
+    by_category: z.record(z.string(), z.number().int()),
+    ocr_count: z.number().int(),
+    unrouted_count: z.number().int(),
+  }),
+  insights: z.array(VaultInsightItemSchema),
+});
+export type VaultInsightsResponse = z.infer<typeof VaultInsightsResponseSchema>;

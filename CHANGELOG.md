@@ -2,6 +2,24 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.18.0] - 2026-12-21
+
+### Added
+- **Interactive Multi-Sheet `.xlsx` Preview (`backend/app/services/rag_preview.py`, `frontend/src/components/ui/DocumentPreviewModal.tsx`):**
+  - Returned structured `sheets[]` (`name`, `rows[:250]`, `total_rows`, `col_count`) from `GET /api/v1/documents/{id}/preview` using the hardened stdlib `parse_xlsx_sheets` parser.
+  - Added interactive spreadsheet grid (`xlsx-preview-table`) with sheet switcher tabs, row/column count badge, live search filter, sticky headers, and right-aligned tabular numeric cells.
+- **Expanded File Support & Hardened `.docx` Parser (`backend/app/services/docx_parser.py`, `rag_documents.py`, `DocumentsPage.tsx`):**
+  - Added zip-bomb/XXE-hardened stdlib `.docx` parser (`defusedxml`, 10 MB / 50 MB caps, `PK\x03\x04` signature check, `<!DOCTYPE`/`<!ENTITY` rejection) extracting paragraphs and tables.
+  - Expanded Vault `ALLOWED_DOC_EXTS` and `FileDropzone` `accept` to 20 formats (`.pdf`, `.txt`, `.md`, `.csv`, `.tsv`, `.xlsx`, `.docx`, `.json`, `.html`, `.htm`, `.ofx`, `.qfx`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.heic`, `.tiff`, `.bmp`).
+- **100% Local On-Device OCR (`backend/app/services/ocr_service.py`, `rag_documents.py`, `VaultDocumentCard.tsx`):**
+  - Added zero-egress OCR using macOS Apple Vision (`swift` + `VNRecognizeTextRequest` via `CommandLine.arguments[1]`, 15s timeout) with local `tesseract` fallback and automatic scanned-PDF OCR when extracted text is `< 40` chars.
+  - Persists `ocr_applied` / `ocr_engine` in `structured_summary_json` and displays quiet `OCR` badges on Vault cards and preview modal.
+- **Full Document Metadata Editing (`backend/app/routers/documents.py`, `rag_documents.py`, `DocumentPreviewModal.tsx`):**
+  - Extended `PATCH /api/v1/documents/{id}` and added an inline **Edit** panel inside `DocumentPreviewModal` for **Title, Category, Document Date, Visibility (`Household` / `Private`), and Series Key**.
+- **Proactive Vault Intelligence Linked to Advisor (`backend/app/services/vault_intelligence.py`, `advisor_chat_service.py`, `DocumentsPage.tsx`, `AdvisorChatPanel.tsx`):**
+  - Added `GET /api/v1/documents/insights` detecting missing W-2/paystubs, missing prior-year 1040, stale `>60d` statements, unrouted files, and OCR-ready docs.
+  - Added compact **Vault Intelligence** strip with 1-click **`Ask Advisor`** handoff (`useUiStore.pendingAdvisorPrompt`), `Ask Advisor` button in `DocumentPreviewModal`, and a dedicated **`vault_intelligence`** ledger slice inside Advisor context.
+
 ## [3.17.1] - 2026-12-21
 
 ### Fixed
