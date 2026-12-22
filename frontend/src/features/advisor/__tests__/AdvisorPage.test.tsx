@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AdvisorPage } from '../AdvisorPage';
 import { VaultAskBar } from '../../../components/ui/VaultAskBar';
@@ -405,6 +405,10 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
         screen.getByText('100% local encrypted search & Gemma 4 synthesis — zero cloud LLM calls'),
       ).toBeInTheDocument();
 
+      // Monothread auto-resumes latest thread ('Existing Tax Thread') on mount; clicking + New resets to empty state
+      expect(await screen.findByText('Safe Harbor Table')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('advisor-header-new-btn'));
+
       // Starter prompt click creates thread & sends prompt
       const starterBtn = await screen.findByTestId('advisor-starter-p-1');
       fireEvent.click(starterBtn);
@@ -414,7 +418,8 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
 
       // Open History drawer and switch to existing historical thread: renders GFM table and Add to Checklist
       fireEvent.click(screen.getByTestId('advisor-history-toggle'));
-      fireEvent.click(await screen.findByText('Existing Tax Thread'));
+      const historyDrawer = await screen.findByTestId('advisor-history-drawer');
+      fireEvent.click(within(historyDrawer).getByText('Existing Tax Thread'));
       expect(await screen.findByText('Safe Harbor Table')).toBeInTheDocument();
       expect(screen.getByRole('table')).toHaveTextContent('Federal');
 
@@ -815,9 +820,9 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
       expect(await screen.findByText('Ask about your money')).toBeInTheDocument();
 
       const input = screen.getByTestId('advisor-chat-input');
+      expect(screen.queryByTestId('advisor-focus-select')).toBeNull();
       const composerForm = input.closest('form');
-      expect(composerForm?.className).toContain('bottom-[calc(4rem+env(safe-area-inset-bottom))]');
-      expect(composerForm?.className).toContain('md:bottom-0');
+      expect(composerForm?.className).toContain('shrink-0 pt-2 pb-0');
       fireEvent.change(input, { target: { value: 'Check my VTI and W-2' } });
       fireEvent.click(screen.getByTestId('advisor-send-btn'));
 

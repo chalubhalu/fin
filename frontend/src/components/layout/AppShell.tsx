@@ -16,6 +16,7 @@ import {
   Plus,
   Search,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   TrendingUp,
@@ -123,6 +124,7 @@ export function AppShell({
   const togglePrivacyMode = useUiStore((s) => s.togglePrivacyMode);
   const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
+  const setDashboardCustomizeMode = useUiStore((s) => s.setDashboardCustomizeMode);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
@@ -272,6 +274,20 @@ export function AppShell({
           style={{ borderColor: 'var(--border-subtle)' }}
           aria-label="Utility navigation"
         >
+          <button
+            type="button"
+            data-testid="sidebar-customize-dashboard-btn"
+            onClick={() => {
+              setDashboardCustomizeMode(true);
+              onNavigate('overview');
+            }}
+            className="w-full flex items-center gap-3 rounded-[10px] px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            <SlidersHorizontal className="h-4 w-4 shrink-0" />
+            {!sidebarCollapsed && <span>Customize Dashboard</span>}
+          </button>
+
           {FOOTER_NAV.map((item) => {
             const Icon = item.icon;
             const active = activeWorkspace === item.id;
@@ -645,6 +661,28 @@ export function AppShell({
                 <span>Lock</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              data-testid="mobile-more-customize"
+              onClick={() => {
+                setMoreOpen(false);
+                setDashboardCustomizeMode(true);
+                onNavigate('overview');
+              }}
+              className="w-full flex items-center justify-between rounded-xl border px-3 py-2 text-xs font-medium cursor-pointer"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-surface-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <span className="flex items-center gap-2">
+                <SlidersHorizontal className="h-4 w-4" />
+                <span>Customize Dashboard</span>
+              </span>
+              <span style={{ color: 'var(--brand-primary)' }}>Edit</span>
+            </button>
 
             <div className="grid grid-cols-2 gap-2">
               {mobileMoreItems.map((item) => {

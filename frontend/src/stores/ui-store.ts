@@ -43,6 +43,7 @@ interface UiPreferencesState {
   focusDocumentId: string | null;
   dashboardOrder: string[];
   hiddenDashboardWidgets: string[];
+  dashboardCustomizeMode: boolean;
   setTheme: (theme: 'light' | 'dark') => void;
   toggleTheme: () => void;
   setPrivacyMode: (enabled: boolean) => void;
@@ -57,6 +58,7 @@ interface UiPreferencesState {
   setDashboardOrder: (order: string[]) => void;
   toggleDashboardWidget: (widgetId: string) => void;
   resetDashboardLayout: () => void;
+  setDashboardCustomizeMode: (enabled: boolean) => void;
 }
 
 export const useUiStore = create<UiPreferencesState>()(
@@ -73,6 +75,7 @@ export const useUiStore = create<UiPreferencesState>()(
       focusDocumentId: null,
       dashboardOrder: [...DEFAULT_DASHBOARD_ORDER],
       hiddenDashboardWidgets: [],
+      dashboardCustomizeMode: false,
       setTheme: (theme) => set({ theme }),
       toggleTheme: () => set((s) => ({ theme: s.theme === 'light' ? 'dark' : 'light' })),
       setPrivacyMode: (privacyMode) => set({ privacyMode }),
@@ -91,6 +94,7 @@ export const useUiStore = create<UiPreferencesState>()(
         }
         set({ dashboardOrder: sanitized });
       },
+      setDashboardCustomizeMode: (dashboardCustomizeMode) => set({ dashboardCustomizeMode }),
       toggleDashboardWidget: (widgetId) =>
         set((s) => {
           if (!KNOWN_DASHBOARD_WIDGETS.has(widgetId)) return s;

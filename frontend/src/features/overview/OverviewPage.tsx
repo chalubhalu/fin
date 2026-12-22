@@ -792,27 +792,6 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                     />
                   </span>
                 </span>
-                {untrackedAccounts.length > 0 && (
-                  <button
-                    type="button"
-                    data-testid="untracked-portfolios-pill"
-                    onClick={() => setUntrackedExpanded((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium cursor-pointer"
-                    style={{
-                      borderColor: 'var(--border-subtle)',
-                      backgroundColor: 'var(--status-stale-bg)',
-                      color: 'var(--status-stale)',
-                    }}
-                  >
-                    <span>
-                      {untrackedAccounts.length} Constant-Value / Unknown Portfolio
-                      {untrackedAccounts.length === 1 ? '' : 's'}
-                    </span>
-                    <ChevronDown
-                      className={`h-3 w-3 transition-transform ${untrackedExpanded ? 'rotate-180' : ''}`}
-                    />
-                  </button>
-                )}
               </div>
             </div>
 

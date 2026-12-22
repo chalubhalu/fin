@@ -353,15 +353,26 @@ def _compute_tax_estimate_uncached(
             .order_by(VaultDocument.document_date.desc(), VaultDocument.version_number.desc(), VaultDocument.created_at.desc())
         )
     )
+    _filed_return_nonzero_keys = (
+        "fed_agi_minor",
+        "fed_wages_minor",
+        "fed_total_tax_minor",
+        "ca_total_tax_minor",
+        "fed_refund_minor",
+        "fed_owed_minor",
+    )
     for tdoc in tax_docs:
         pkt = ensure_tax_packet_parsed(db, tdoc, commit=True)
         if int(pkt.get("tax_year") or 0) == tax_year:
+            actuals = pkt.get("actuals") or {}
+            if not any(int(actuals.get(k) or 0) != 0 for k in _filed_return_nonzero_keys):
+                continue
             filed_return = {
                 "document_id": tdoc.id,
                 "document_title": tdoc.title,
                 "tax_year": tax_year,
                 "page_count": int(pkt.get("page_count") or 0),
-                "actuals": pkt.get("actuals", {}),
+                "actuals": actuals,
                 "sub_documents": pkt.get("sub_documents", []),
                 "insights": pkt.get("insights", []),
             }

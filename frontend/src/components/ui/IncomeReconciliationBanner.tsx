@@ -43,7 +43,7 @@ export function IncomeReconciliationBanner({
           type="button"
           data-testid="income-reconciliation-cta"
           onClick={() => onNavigate(targetRoute)}
-          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer shrink-0"
+          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer shrink-0 whitespace-nowrap"
           style={{
             borderColor: 'var(--border-strong)',
             backgroundColor: 'var(--bg-surface)',

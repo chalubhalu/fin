@@ -5,10 +5,10 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import PaystubSnapshot
+from app.db.models import PaystubSnapshot, User
 from app.db.repository import ScopeType, ViewerContext
 
 _RSU_TOKENS = ("rsu", "gsu", "equity", "stock", "vest", "espp")
@@ -100,50 +100,56 @@ def reconcile_income_sources(
         }
 
     abs_gap = abs(gap_minor)
-    rsu_thresh = max(500_000, int(0.1 * max(cf_annual_gross, 1)))
-    drift_thresh = max(500_000, int(0.1 * max(cf_annual_gross, tx_gross, 1)))
+    if scope == "household":
+        expected_partner_count = max(
+            1,
+            int(
+                db.scalar(
+                    select(func.count()).select_from(User).where(User.household_id == ctx.household_id)
+                )
+                or 1
+            ),
+        )
+    else:
+        expected_partner_count = 1
 
-    if cf_stream_count > tx_count and tx_count >= 0 and gap_minor > 500_000:
+    reconciled_pct = 0.30 if has_rsu_stream else 0.25
+    reconciled_thresh = max(500_000, int(reconciled_pct * max(cf_annual_gross, tx_gross, 1)))
+
+    if tx_count < expected_partner_count and cf_annual_gross > 0:
         status = "missing_tax_w2"
         summary = (
-            f"Cashflow models {cf_stream_count} income stream{'s' if cf_stream_count != 1 else ''} "
-            f"({_fmt_usd(cf_annual_gross)}/yr) but Taxes only has {tx_count} paystub/W-2 "
-            f"({_fmt_usd(tx_gross)}/yr) — difference: {_fmt_usd(gap_minor)}/yr."
+            f"Taxes has YTD paystubs for {tx_count} of {expected_partner_count} "
+            f"household partner{'s' if expected_partner_count != 1 else ''} "
+            f"({_fmt_usd(tx_gross)}/yr) vs Cashflow {_fmt_usd(cf_annual_gross)}/yr — "
+            f"difference: {_fmt_usd(abs_gap)}/yr."
         )
         action_label = "Upload Missing Paystub / W-2"
         action_route = "/documents"
-    elif tx_count > cf_stream_count and gap_minor < -500_000:
+    elif tx_count > 0 and cf_stream_count == 0 and gap_minor < -500_000:
         status = "missing_cashflow_stream"
         summary = (
             f"Taxes has {tx_count} income source{'s' if tx_count != 1 else ''} "
-            f"({_fmt_usd(tx_gross)}/yr) but Cashflow only models {cf_stream_count} stream{'s' if cf_stream_count != 1 else ''} "
-            f"({_fmt_usd(cf_annual_gross)}/yr) — difference: {_fmt_usd(abs_gap)}/yr."
+            f"({_fmt_usd(tx_gross)}/yr) but Cashflow models 0 streams "
+            f"— difference: {_fmt_usd(abs_gap)}/yr."
         )
         action_label = "Update Cashflow Model"
         action_route = "/cashflow"
-    elif has_rsu_stream and abs_gap > rsu_thresh:
-        status = "rsu_gap"
-        summary = (
-            f"Cashflow ({_fmt_usd(cf_annual_gross)}/yr, incl. RSU/equity) differs from Taxes "
-            f"({_fmt_usd(tx_gross)}/yr) by {_fmt_usd(abs_gap)}/yr."
-        )
-        action_label = "Review Paystubs & RSU Vesting"
-        action_route = "/documents" if gap_minor > 0 else "/cashflow"
-    elif abs_gap > drift_thresh:
-        status = "amount_drift"
-        summary = (
-            f"Cashflow annualized gross ({_fmt_usd(cf_annual_gross)}/yr) differs from Tax estimate "
-            f"({_fmt_usd(tx_gross)}/yr) by {_fmt_usd(abs_gap)}/yr."
-        )
-        action_label = "Review Tax Docs" if gap_minor > 0 else "Update Cashflow Model"
-        action_route = "/documents" if gap_minor > 0 else "/cashflow"
-    else:
+    elif abs_gap <= reconciled_thresh:
         status = "reconciled"
         summary = (
             f"Cashflow ({_fmt_usd(cf_annual_gross)}/yr) and Taxes ({_fmt_usd(tx_gross)}/yr) are aligned."
         )
         action_label = None
         action_route = None
+    else:
+        status = "rsu_gap" if has_rsu_stream else "amount_drift"
+        summary = (
+            f"Cashflow projects {_fmt_usd(cf_annual_gross)}/yr vs {_fmt_usd(tx_gross)}/yr "
+            f"annualized from YTD paystubs — difference {_fmt_usd(abs_gap)}/yr (often RSU/bonus timing)."
+        )
+        action_label = "Review Cashflow Model"
+        action_route = "/cashflow"
 
     return {
         "status": status,

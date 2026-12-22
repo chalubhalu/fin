@@ -144,6 +144,7 @@ class Account(Base):
     sync_health: Mapped[str] = mapped_column(String(20), nullable=False, default="manual")
     last_synced_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
     earliest_trusted_sync_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    proxy_symbol: Mapped[str | None] = mapped_column(String(16), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)

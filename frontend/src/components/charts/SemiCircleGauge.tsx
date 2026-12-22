@@ -149,14 +149,14 @@ function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId, headerRight }
                   className="space-y-1 cursor-pointer"
                   style={{ opacity: dimmed ? 0.45 : 1 }}
                 >
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="flex items-center gap-2 min-w-0">
                       <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: b.color }} />
-                      <span className="font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>
+                      <span className="font-medium truncate min-w-0" style={{ color: 'var(--text-primary)' }}>
                         {b.label}
                       </span>
                     </span>
-                    <span className="font-semibold tabular-nums shrink-0 text-right">
+                    <span className="font-semibold tabular-nums shrink-0 whitespace-nowrap text-right">
                       <SensitiveValue kind="money" amountMinor={b.value_minor} showCents={false} />{' '}
                       <span style={{ color: 'var(--text-muted)' }}>({formatBpsPercent(b.pct_bps)})</span>
                     </span>
@@ -203,13 +203,17 @@ export function buildHoldingsGaugeBuckets(
 
   const top7 = positive.slice(0, 7);
   const rest = positive.slice(7);
-  const buckets: GaugeAllocationBucket[] = top7.map((h, idx) => ({
-    key: h.symbol || `holding-${idx}`,
-    label: h.symbol && h.name ? `${h.symbol} · ${h.name}` : h.symbol || h.name || 'Holding',
-    value_minor: h.market_value_minor,
-    pct_bps: Math.round((h.market_value_minor / totalMinor) * 10000),
-    color: HOLDING_GAUGE_COLORS[idx % HOLDING_GAUGE_COLORS.length]!,
-  }));
+  const buckets: GaugeAllocationBucket[] = top7.map((h, idx) => {
+    const sym = h.symbol?.trim();
+    const shortName = h.name ? (h.name.length > 18 ? `${h.name.slice(0, 17)}…` : h.name) : 'Holding';
+    return {
+      key: sym || `holding-${idx}`,
+      label: sym || shortName,
+      value_minor: h.market_value_minor,
+      pct_bps: Math.round((h.market_value_minor / totalMinor) * 10000),
+      color: HOLDING_GAUGE_COLORS[idx % HOLDING_GAUGE_COLORS.length]!,
+    };
+  });
 
   if (rest.length > 0) {
     const restMinor = rest.reduce((sum, h) => sum + h.market_value_minor, 0);

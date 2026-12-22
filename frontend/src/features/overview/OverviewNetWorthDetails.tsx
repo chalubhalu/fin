@@ -55,45 +55,6 @@ export function OverviewNetWorthDetails({
 }: OverviewNetWorthDetailsProps) {
   return (
     <>
-      {untrackedExpanded && untrackedAccounts.length > 0 && (
-        <div
-          data-testid="untracked-portfolios-list"
-          className="rounded-xl border px-3 py-2 text-xs space-y-1.5"
-          style={{
-            borderColor: 'var(--border-subtle)',
-            backgroundColor: 'var(--bg-surface-subtle)',
-          }}
-        >
-          <div className="font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Constant-Value / Unknown Portfolios (held at last verified balance)
-          </div>
-          <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-            {untrackedAccounts.map((acct) => (
-              <div
-                key={acct.account_id}
-                className="py-1 flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <span className="font-medium">
-                    {acct.account_name ?? acct.name ?? acct.account_id}
-                  </span>
-                  <span className="ml-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    {acct.pricing_note ?? acct.reason ?? 'Holdings unknown — assumed constant'}
-                  </span>
-                </div>
-                <span className="font-semibold tabular-nums shrink-0">
-                  <SensitiveValue
-                    kind="money"
-                    amountMinor={acct.value_minor ?? acct.current_balance_minor ?? 0}
-                    showCents={false}
-                  />
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {inspectedDate && (
         <div
           data-testid="nw-date-breakdown"

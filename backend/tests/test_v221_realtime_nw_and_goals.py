@@ -38,7 +38,7 @@ def test_realtime_net_worth_live_holdings_constant_untracked_and_crash_guardrail
             },
         ).json()["id"]
 
-        # 2. Constant-untracked 401(k) account (0 holdings)
+        # 2. Constant-untracked 401(k) account (0 holdings, explicit CONSTANT proxy)
         k401_id = c.post(
             "/api/v1/accounts/manual",
             headers={"X-CSRF-Token": csrf},
@@ -50,6 +50,7 @@ def test_realtime_net_worth_live_holdings_constant_untracked_and_crash_guardrail
                 "is_liability": False,
                 "current_balance_minor": 5_000_000,
                 "visibility": "household",
+                "proxy_symbol": "CONSTANT",
             },
         ).json()["id"]
 

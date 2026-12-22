@@ -37,6 +37,7 @@ export function EditAccountModal({
   );
   const [visibility, setVisibility] = useState<'household' | 'private'>(account.visibility);
   const [ownership, setOwnership] = useState<'individual' | 'shared'>(account.ownership_scope);
+  const [proxySymbol, setProxySymbol] = useState(account.proxy_symbol ?? 'VOO');
   const [localError, setLocalError] = useState<string | null>(null);
 
   const errorMsg = localError ?? serverError;
@@ -62,6 +63,9 @@ export function EditAccountModal({
         ? { custom_institution_name: customInst.trim() }
         : { custom_institution_name: null }),
       account_class: accountClass,
+      ...(accountClass === 'investment' || accountClass === 'retirement'
+        ? { proxy_symbol: proxySymbol }
+        : {}),
       is_liability: accountClass === 'credit' || accountClass === 'loan',
       currency,
       current_balance_minor: minor,
@@ -193,6 +197,21 @@ export function EditAccountModal({
               <option value="private">Private</option>
             </Select>
           </div>
+
+          {(accountClass === 'investment' || accountClass === 'retirement') && (
+            <Select
+              label="Fallback Benchmark Proxy (when holdings are unsynced)"
+              value={proxySymbol}
+              onChange={(e) => setProxySymbol(e.target.value)}
+              data-testid="account-proxy-select"
+            >
+              <option value="VOO">VOO (S&amp;P 500 — Default)</option>
+              <option value="VTI">VTI (US Total Market)</option>
+              <option value="VXUS">VXUS (Intl Equity)</option>
+              <option value="BND">BND (US Bonds)</option>
+              <option value="CONSTANT">CONSTANT (Hold Flat)</option>
+            </Select>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" size="sm" onClick={onClose}>

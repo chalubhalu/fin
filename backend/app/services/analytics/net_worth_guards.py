@@ -414,6 +414,21 @@ def _compute_realtime_net_worth_uncached(db: Session, ctx: ViewerContext, scope:
     guarded_ids = {a["account_id"] for a in crash_anomalies}
     eff_bal_by_acc: dict[str, int] = {}
 
+    proxy_symbols_needed = {
+        (a.proxy_symbol or "VOO").strip().upper()
+        for a in accounts
+        if not a.is_liability
+    }
+    proxy_symbols_needed.discard("CONSTANT")
+    proxy_quotes_by_sym: dict[str, SecurityQuote] = {}
+    if proxy_symbols_needed:
+        for sec, sq in db.execute(
+            select(Security, SecurityQuote)
+            .join(SecurityQuote, SecurityQuote.security_id == Security.id)
+            .where(Security.symbol.in_(proxy_symbols_needed))
+        ).all():
+            proxy_quotes_by_sym[sec.symbol.upper()] = sq
+
     for acc in accounts:
         split_bps = get_account_split_bps(db, acc, ctx.user_id, scope)
         acc_holdings = holdings_by_acc.get(acc.id, [])
@@ -426,6 +441,7 @@ def _compute_realtime_net_worth_uncached(db: Session, ctx: ViewerContext, scope:
 
         acc_day_change = 0
         reason: str | None = None
+        effective_proxy_symbol: str | None = acc.proxy_symbol
         if acc.is_liability or not is_inv:
             pricing_mode = "cash_or_liability"
             raw_val = guarded_bal_by_acc.get(acc.id, acc.current_balance_minor)
@@ -437,8 +453,18 @@ def _compute_realtime_net_worth_uncached(db: Session, ctx: ViewerContext, scope:
             ]
             holdings_total = sum(h.market_value_minor for h, _s, _q in quoted_holdings)
             if acc.id in guarded_ids:
-                pricing_mode = "constant_untracked" if not quoted_holdings else "live_holdings"
                 raw_val = guarded_bal_by_acc[acc.id]
+                if quoted_holdings:
+                    pricing_mode = "live_holdings"
+                else:
+                    eff_proxy = (acc.proxy_symbol or "VOO").strip().upper()
+                    effective_proxy_symbol = eff_proxy
+                    if eff_proxy == "CONSTANT":
+                        pricing_mode = "constant_untracked"
+                        reason = "Holdings unknown — held flat (CONSTANT)"
+                    else:
+                        pricing_mode = "proxy_benchmark"
+                        reason = f"Modeled via {eff_proxy} benchmark proxy (guard active)"
             elif quoted_holdings and holdings_total > 0:
                 pricing_mode = "live_holdings"
                 live_priced_count += 1
@@ -457,9 +483,28 @@ def _compute_realtime_net_worth_uncached(db: Session, ctx: ViewerContext, scope:
                         except Exception:
                             pass
             else:
-                pricing_mode = "constant_untracked"
-                reason = "Holdings unknown — assumed constant"
                 raw_val = guarded_bal_by_acc.get(acc.id, acc.current_balance_minor)
+                eff_proxy = (acc.proxy_symbol or "VOO").strip().upper()
+                effective_proxy_symbol = eff_proxy
+                if eff_proxy == "CONSTANT":
+                    pricing_mode = "constant_untracked"
+                    reason = "Holdings unknown — held flat (CONSTANT)"
+                else:
+                    pricing_mode = "proxy_benchmark"
+                    reason = f"Modeled via {eff_proxy} benchmark proxy"
+                    pq = proxy_quotes_by_sym.get(eff_proxy)
+                    if pq is not None and pq.price_decimal and pq.previous_close_decimal:
+                        try:
+                            cur_p = Decimal(pq.price_decimal)
+                            prev_p = Decimal(pq.previous_close_decimal)
+                            if cur_p > 0 and prev_p > 0 and raw_val > 0:
+                                acc_day_change = int(
+                                    (Decimal(raw_val) * (cur_p - prev_p) / prev_p).quantize(
+                                        Decimal("1"), rounding=ROUND_HALF_EVEN
+                                    )
+                                )
+                        except Exception:
+                            pass
 
         eff_bal_by_acc[acc.id] = raw_val
         attr_val = attribute_minor(raw_val, split_bps)
@@ -477,6 +522,7 @@ def _compute_realtime_net_worth_uncached(db: Session, ctx: ViewerContext, scope:
             "institution_id": acc.institution_id,
             "account_class": acc.account_class,
             "pricing_mode": pricing_mode,
+            "proxy_symbol": effective_proxy_symbol,
             "value_minor": attr_val,
             "day_change_minor": attr_day,
             "reason": reason,

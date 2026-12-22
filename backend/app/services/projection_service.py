@@ -180,7 +180,17 @@ def compute_10y_weighted_return(
         elif cls == "crypto":
             b_key = "crypto"
         elif cls in ("investment", "retirement", "529", "hsa"):
-            b_key = "us_equity"
+            proxy = (a.proxy_symbol or "VOO").strip().upper()
+            if proxy == "CONSTANT":
+                b_key = "cash"
+            elif proxy in ("VXUS", "VEA", "VWO", "IXUS", "EFA"):
+                b_key = "intl_equity"
+            elif proxy in ("BND", "AGG", "TLT", "SHY", "SGOV", "BSV", "VBTLX"):
+                b_key = "fixed_income"
+            elif proxy in ("VNQ", "SCHH", "IYR"):
+                b_key = "real_estate"
+            else:
+                b_key = "us_equity"
         else:
             b_key = "other"
         bucket_values[b_key] = bucket_values.get(b_key, 0) + val_minor
@@ -448,7 +458,7 @@ def get_assumptions_payload(db: Session, ctx: ViewerContext, scope: ScopeType = 
         )
 
     bounded_10y = max(300, min(1400, int(hist_10y["weighted_return_10y_bps"])))
-    using_10y_mix_default = bool(ps.use_unified_return and ps.unified_return_bps == 700 and len(saved) == 0)
+    using_10y_mix_default = bool(ps.use_unified_return and ps.unified_return_bps == 700)
     effective_unified_return_bps = bounded_10y if using_10y_mix_default else ps.unified_return_bps
 
     return {
@@ -722,7 +732,6 @@ def _simulate_forecast_uncached(
         override_unified_return_bps is None
         and use_unified_return
         and ps.unified_return_bps == 700
-        and len(saved) == 0
     )
     effective_unified_return_bps = (
         int(override_unified_return_bps)

@@ -117,6 +117,7 @@ export function AdvisorChatPanel({
   const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const hasAutoResumedRef = useRef(false);
 
   const promptsQuery = useQuery({
     queryKey: ['advisor', 'prompts', scope],
@@ -486,6 +487,16 @@ export function AdvisorChatPanel({
   };
 
   const threads = threadsQuery.data?.threads ?? [];
+  useEffect(() => {
+    if (
+      !hasAutoResumedRef.current &&
+      activeThreadId === null &&
+      threads.length > 0
+    ) {
+      hasAutoResumedRef.current = true;
+      setActiveThreadId(threads[0]!.id);
+    }
+  }, [threads, activeThreadId]);
   const filteredThreads = useMemo(() => {
     const q = threadSearch.trim().toLowerCase();
     if (!q) return threads;
@@ -522,7 +533,7 @@ export function AdvisorChatPanel({
   return (
     <div
       data-testid="advisor-chat-panel"
-      className="relative flex flex-col min-h-[calc(100dvh-10.5rem-env(safe-area-inset-bottom))] md:min-h-[calc(100dvh-8.5rem)] max-w-[760px] mx-auto w-full"
+      className="h-[calc(100dvh-8.5rem-env(safe-area-inset-bottom))] md:h-[calc(100dvh-6rem)] flex flex-col max-w-[760px] mx-auto w-full"
     >
       {/* Sleek Minimal Header */}
       <header className="flex items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -557,6 +568,7 @@ export function AdvisorChatPanel({
             type="button"
             data-testid="advisor-header-new-btn"
             onClick={() => {
+              hasAutoResumedRef.current = true;
               setActiveThreadId(null);
               setChatError(null);
               setEditingMsgId(null);
@@ -609,6 +621,7 @@ export function AdvisorChatPanel({
                 type="button"
                 data-testid="advisor-new-chat-btn"
                 onClick={() => {
+                  hasAutoResumedRef.current = true;
                   setActiveThreadId(null);
                   setChatError(null);
                   createThread.mutate({ scope, context_preset: contextPreset });
@@ -827,7 +840,7 @@ export function AdvisorChatPanel({
       )}
 
       {/* Open Single-Column Reading Canvas */}
-      <div className="flex-1 overflow-y-auto py-5 pb-4 md:pb-3 space-y-6">
+      <div className="flex-1 min-h-0 overflow-y-auto py-5 pb-2 space-y-6">
         {messages.length === 0 && !streaming ? (
           <div className="py-10 sm:py-16 flex flex-col items-center text-center space-y-5">
             <div className="space-y-1.5">
@@ -1138,14 +1151,13 @@ export function AdvisorChatPanel({
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Elevated Minimal Rounded-2xl Composer Bar */}
+      {/* Elevated Minimal Rounded-2xl Composer Pill */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           handleSend();
         }}
-        className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] md:bottom-0 z-10 pt-2 pb-2"
-        style={{ backgroundColor: 'var(--bg-canvas)' }}
+        className="shrink-0 pt-2 pb-0"
       >
         {editingMsgId && (
           <div
@@ -1169,8 +1181,28 @@ export function AdvisorChatPanel({
           </div>
         )}
 
+        {llmDisabled && (
+          <div
+            data-testid="advisor-model-status"
+            className="mb-1.5 flex items-center justify-between px-3 py-1 rounded-lg text-[11px]"
+            style={{
+              backgroundColor: 'var(--status-stale-bg)',
+              color: 'var(--status-stale)',
+            }}
+          >
+            <span>Local AI is offline — showing deterministic summaries</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('settings')}
+              className="font-medium underline cursor-pointer"
+            >
+              Settings
+            </button>
+          </div>
+        )}
+
         <div
-          className="rounded-2xl border px-3.5 pt-2.5 pb-2 shadow-sm space-y-2"
+          className="rounded-2xl border px-3 py-2 flex items-end gap-2 shadow-sm"
           style={{
             borderColor: 'var(--border-strong)',
             backgroundColor: 'var(--bg-surface)',
@@ -1184,51 +1216,11 @@ export function AdvisorChatPanel({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={handleKeyDown}
-            className="w-full resize-none bg-transparent text-base sm:text-sm outline-none leading-relaxed"
+            className="flex-1 resize-none bg-transparent text-base sm:text-sm outline-none leading-relaxed py-1.5"
             style={{ color: 'var(--text-primary)' }}
           />
 
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <label className="sr-only" htmlFor="advisor-focus-select">
-                Focus
-              </label>
-              <select
-                id="advisor-focus-select"
-                data-testid="advisor-focus-select"
-                value={contextPreset}
-                onChange={(e) => setContextPreset(e.target.value as AdvisorContextPreset)}
-                className="rounded-lg border px-2 py-1 text-[11px] font-medium bg-transparent cursor-pointer"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                {CONTEXT_PRESETS.map((cp) => (
-                  <option key={cp.value} value={cp.value}>
-                    Focus: {cp.label}
-                  </option>
-                ))}
-              </select>
-
-              <span
-                data-testid="advisor-model-status"
-                className="inline-flex items-center gap-1.5 text-[11px] truncate"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <span
-                  className="h-1.5 w-1.5 rounded-full shrink-0"
-                  style={{
-                    backgroundColor: llmDisabled
-                      ? 'var(--status-stale)'
-                      : 'var(--fin-gain)',
-                  }}
-                />
-                <span className="truncate">
-                  {llmDisabled ? 'Offline' : llm?.model ?? 'gemma4:e4b'}
-                </span>
-              </span>
-            </div>
+          <div className="shrink-0">
 
             {streaming ? (
               <button

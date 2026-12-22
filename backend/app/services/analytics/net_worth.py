@@ -314,6 +314,46 @@ def compute_net_worth_history(
     intraday_fetcher: Any | None = None,
 ) -> dict:
     """Compute Net Worth history with normalized wealth-start-date interpolation, growth %, CAGR, and optional forward forecast."""
+    if intraday_fetcher is None:
+        from app.services.read_cache import cached_call
+
+        return cached_call(
+            "net_worth_history",
+            ctx,
+            scope,
+            (id(db.get_bind()), range_key, bool(include_projection), int(projection_years)),
+            lambda: _compute_net_worth_history_uncached(
+                db,
+                ctx,
+                scope,
+                range_key,
+                include_projection=include_projection,
+                projection_years=projection_years,
+                intraday_fetcher=None,
+            ),
+        )
+    return _compute_net_worth_history_uncached(
+        db,
+        ctx,
+        scope,
+        range_key,
+        include_projection=include_projection,
+        projection_years=projection_years,
+        intraday_fetcher=intraday_fetcher,
+    )
+
+
+def _compute_net_worth_history_uncached(
+    db: Session,
+    ctx: ViewerContext,
+    scope: ScopeType,
+    range_key: str,
+    *,
+    include_projection: bool = False,
+    projection_years: int = 5,
+    intraday_fetcher: Any | None = None,
+) -> dict:
+    """Compute Net Worth history with normalized wealth-start-date interpolation, growth %, CAGR, and optional forward forecast."""
     cache_key: tuple[Any, ...] | None = None
     if intraday_fetcher is None:
         from sqlalchemy import func as sa_func

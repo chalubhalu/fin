@@ -2,6 +2,33 @@
 
 All notable changes to **Fin** are documented in this file.
 
+## [3.14.0] - 2026-12-21
+
+### Added
+- **Default `VOO` Benchmark Proxy for Unknown Portfolios (`Account.proxy_symbol`, Alembic `0005_v3140_account_proxy_symbol.py`):**
+  - Unknown investment & retirement accounts without individual holdings now default to **`VOO`** (`pricing_mode: "proxy_benchmark"`, applying cached `SecurityQuote` day-change %, excluded from `untracked_accounts`).
+  - Added **Fallback Benchmark Proxy** `<Select>` (`VOO`, `VTI`, `VXUS`, `BND`, `CONSTANT`) in `EditAccountModal` and respected `proxy_symbol` in `compute_10y_weighted_return()`.
+
+### Improved
+- **Instant Default Overview Load (`net_worth.py`, `OverviewPage.tsx`, `App.tsx`):**
+  - Cached `compute_net_worth_history` in `read_cache.py` (`30s` write-invalidated TTL; warm `p50=1.91ms / p95=12.64ms`).
+  - Removed eager 6-range `useEffect` burst on Overview mount (ranges prefetch on `onPointerDown` / `onMouseEnter`) and delayed idle background route warmup to `2000ms`.
+- **Compact Collapsible `ScopeSwitcher` (`ScopeSwitcher.tsx`):**
+  - Collapsed to show only the selected scope pill (`● Household ▾`) by default, opening a clean dropdown on click.
+- **Dashboard `Customize` Moved to `More` / Sidebar (`ui-store.ts`, `AppShell.tsx`, `OverviewPage.tsx`):**
+  - Removed default-visible `Customize` button and constant-value warning from Overview; added `Customize Dashboard` inside mobile `More` and desktop sidebar footer.
+- **Muse-Style Monothread Advisor & Flush Composer (`AdvisorChatPanel.tsx`):**
+  - Auto-resumes latest thread by default (`hasAutoResumedRef`), removed useless `Focus` selector, simplified composer to a single horizontal pill anchored flush above the mobile bottom tab bar.
+- **Simpler, Dynamic Taxes View (`TaxPage.tsx`):**
+  - Removed hardcoded `CA` / `MFJ` text, rendered dynamic `state_code` / `state_name` & `filing_status_label`, led with `Estimated {taxYear} Tax Position`, and wired `onNavigate` into `<IncomeReconciliationBanner />` so every warning always has an actionable CTA.
+- **Single-Line Holdings Allocation (`SemiCircleGauge.tsx`):**
+  - Formatted Holdings labels as clean ticker symbols without repetition and enforced single-line `truncate` + `shrink-0 whitespace-nowrap` rows.
+
+### Fixed
+- **Plan Modeler `7.00%` vs `10Y Mix` Alignment (`projection_service.py`):** Removed `len(saved) == 0` guard so legacy default `700` bps always auto-adopts bounded `10Y Mix` unless explicitly overridden or customized.
+- **False-Positive `missing_tax_w2` & Phantom `$0` Tax Return (`income_reconciliation.py`, `tax_service.py`):** Compares uploaded YTD paystubs against `expected_partner_count` (not split Cashflow streams) and filters all-`$0` non-return PDF packets from `filed_return`.
+- **Mobile Viewport-Clamped `DatePicker` / `MonthPicker` (`DatePicker.tsx`):** Centered modal sheet with `datepicker-backdrop` on `< sm` so calendar columns (`Fr`, `Sa`) never clip off-screen.
+
 ## [3.13.0] - 2026-12-21
 
 ### Added

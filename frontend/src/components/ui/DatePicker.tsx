@@ -239,10 +239,17 @@ export function DatePicker({
       </div>
 
       {open && (
+        <>
+        <div
+          data-testid="datepicker-backdrop"
+          onClick={() => setOpen(false)}
+          className="fixed inset-0 bg-black/30 z-40 sm:hidden"
+          aria-hidden="true"
+        />
         <div
           role="dialog"
           aria-label={ariaLabel ? `${ariaLabel} calendar` : 'Choose date'}
-          className="absolute left-0 mt-1.5 w-[276px] rounded-xl border p-3 shadow-lg z-50"
+          className="fixed inset-x-4 top-1/2 -translate-y-1/2 mx-auto w-auto max-w-[340px] z-50 sm:absolute sm:inset-x-auto sm:top-full sm:translate-y-0 sm:left-0 sm:mx-0 sm:mt-1.5 sm:w-[296px] rounded-xl border p-3 shadow-lg"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
@@ -372,6 +379,7 @@ export function DatePicker({
             )}
           </div>
         </div>
+        </>
       )}
     </div>
   );
@@ -444,10 +452,17 @@ export function MonthPicker({
       </button>
 
       {open && (
+        <>
+        <div
+          data-testid="datepicker-backdrop"
+          onClick={() => setOpen(false)}
+          className="fixed inset-0 bg-black/30 z-40 sm:hidden"
+          aria-hidden="true"
+        />
         <div
           role="dialog"
           aria-label={ariaLabel ? `${ariaLabel} calendar` : 'Choose month'}
-          className="absolute left-0 mt-1.5 w-[256px] rounded-xl border p-3 shadow-lg z-50"
+          className="fixed inset-x-4 top-1/2 -translate-y-1/2 mx-auto w-auto max-w-[300px] z-50 sm:absolute sm:inset-x-auto sm:top-full sm:translate-y-0 sm:left-0 sm:mx-0 sm:mt-1.5 sm:w-[248px] rounded-xl border p-3 shadow-lg"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
@@ -521,6 +536,7 @@ export function MonthPicker({
             </button>
           </div>
         </div>
+        </>
       )}
     </div>
   );

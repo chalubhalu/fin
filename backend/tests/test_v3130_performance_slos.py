@@ -158,6 +158,7 @@ def test_cuj_slos_telemetry_headers_and_write_invalidation(seeded_slo_vault) -> 
         ("health", lambda: c.get("/api/v1/health"), 15.0),
         ("auth_me", lambda: c.get("/api/v1/auth/me"), 15.0),
         ("overview_realtime_warm", lambda: c.get("/api/v1/net-worth/realtime", params={"scope": "household"}), 40.0),
+        ("overview_history_warm", lambda: c.get("/api/v1/net-worth/history", params={"range": "1Y", "scope": "household"}), 50.0),
         ("portfolio_warm", lambda: c.get("/api/v1/portfolio/summary", params={"scope": "household"}), 40.0),
         ("cashflow_warm", lambda: c.get("/api/v1/cashflow/summary", params={"month": month_str, "scope": "household"}), 50.0),
         ("tax_warm", lambda: c.get("/api/v1/tax/estimate", params={"tax_year": tax_yr, "scope": "household"}), 50.0),
@@ -257,3 +258,107 @@ def test_drip_compounding_asset_classification_and_legacy_700_auto_align(seeded_
     assert fc_drip_off["projected_reinvested_dividends_minor"] == 0
     assert fc_drip_on["annual_dividend_income_minor"] > 0
     assert fc_drip_on["ending_nominal_net_worth_minor"] > fc_drip_off["ending_nominal_net_worth_minor"]
+
+
+def test_v3140_700_align_with_saved_assumptions_and_voo_proxy_default(seeded_slo_vault) -> None:
+    app, c, csrf, chk_id = seeded_slo_vault
+    from app.db.models import AccountProjectionAssumption, Security, SecurityQuote
+
+    # 1) Create an unknown retirement account (no holdings) — should default to VOO proxy_benchmark
+    unk_r = c.post(
+        "/api/v1/accounts/manual",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "institution_id": "fidelity",
+            "name": "Synthetic Unheld 401k",
+            "account_class": "retirement",
+            "account_subtype": "401k",
+            "is_liability": False,
+            "current_balance_minor": 10_000_000,  # $100,000
+            "visibility": "household",
+        },
+    )
+    assert unk_r.status_code == 201, unk_r.text
+    unk_id = unk_r.json()["id"]
+
+    # Seed cached VOO quote (+2.00% today: 500 -> 510) + an AccountProjectionAssumption row
+    with Session(app.state.vault_runtime.engine) as db:
+        user = db.scalar(select(User).where(User.email == "alex@example.com"))
+        assert user is not None
+        voo = db.scalar(select(Security).where(Security.symbol == "VOO"))
+        if voo is None:
+            voo = Security(symbol="VOO", name="Vanguard S&P 500 ETF", asset_class="us_equities")
+            db.add(voo)
+            db.flush()
+        db.add(
+            SecurityQuote(
+                security_id=voo.id,
+                price_decimal="510.0000",
+                previous_close_decimal="500.0000",
+                source="yfinance",
+                is_stale=False,
+            )
+        )
+        # Insert legacy saved AccountProjectionAssumption row AND unified_return_bps=700
+        db.add(
+            AccountProjectionAssumption(
+                household_id=user.household_id,
+                account_id=chk_id,
+                expected_annual_return_bps=400,
+                monthly_contribution_minor=0,
+            )
+        )
+        ps = db.scalar(select(ProjectionSettings).where(ProjectionSettings.household_id == user.household_id))
+        if ps is None:
+            db.add(ProjectionSettings(household_id=user.household_id, unified_return_bps=700))
+        else:
+            ps.unified_return_bps = 700
+            ps.use_unified_return = True
+        db.commit()
+
+    from app.services.read_cache import clear_read_cache
+    clear_read_cache()
+
+    # 2) Even with AccountProjectionAssumption rows present, unified_return_bps=700 auto-aligns to 10Y Mix
+    assump = c.get("/api/v1/projections/assumptions", params={"scope": "household"}).json()
+    h10 = assump["historical_10y_model"]
+    expected_10y = max(300, min(1400, h10["weighted_return_10y_bps"]))
+    assert assump["using_10y_mix_default"] is True
+    assert assump["effective_unified_return_bps"] == expected_10y
+    assert assump["effective_unified_return_bps"] != 700
+
+    fc = c.get("/api/v1/projections/forecast", params={"scope": "household"}).json()
+    assert fc["using_10y_mix_default"] is True
+    assert fc["effective_unified_return_bps"] == expected_10y
+
+    # 3) Realtime NW models unknown 401k via VOO proxy (+2% = +$2,000), NOT in untracked_accounts
+    rt = c.get("/api/v1/net-worth/realtime", params={"scope": "household"}).json()
+    unk_dto = next(a for a in rt["accounts"] if a["account_id"] == unk_id)
+    assert unk_dto["pricing_mode"] == "proxy_benchmark"
+    assert unk_dto["proxy_symbol"] == "VOO"
+    assert unk_dto["day_change_minor"] == 200_000  # +2.00% of $100,000
+    assert all(u["account_id"] != unk_id for u in rt["untracked_accounts"])
+
+    # 4) PATCH proxy_symbol to "CONSTANT" switches to constant_untracked and moves into untracked_accounts
+    p_const = c.patch(
+        f"/api/v1/accounts/{unk_id}",
+        headers={"X-CSRF-Token": csrf},
+        json={"proxy_symbol": "constant"},
+    )
+    assert p_const.status_code == 200, p_const.text
+    assert p_const.json()["proxy_symbol"] == "CONSTANT"
+
+    rt_const = c.get("/api/v1/net-worth/realtime", params={"scope": "household"}).json()
+    unk_dto2 = next(a for a in rt_const["accounts"] if a["account_id"] == unk_id)
+    assert unk_dto2["pricing_mode"] == "constant_untracked"
+    assert unk_dto2["proxy_symbol"] == "CONSTANT"
+    assert unk_dto2["day_change_minor"] == 0
+    assert any(u["account_id"] == unk_id for u in rt_const["untracked_accounts"])
+
+    # 5) Invalid proxy_symbol rejected with 422
+    p_bad = c.patch(
+        f"/api/v1/accounts/{unk_id}",
+        headers={"X-CSRF-Token": csrf},
+        json={"proxy_symbol": "BAD SYMBOL!"},
+    )
+    assert p_bad.status_code == 422

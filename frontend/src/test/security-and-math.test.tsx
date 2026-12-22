@@ -4278,12 +4278,8 @@ describe('v2.21.0 Realtime Portfolio Net Worth, Account Pricing Modes & Age-Awar
       expect(anomalyBanner).toHaveTextContent('Legacy Brokerage');
       expect(anomalyBanner).toHaveTextContent('$25,000');
 
-      const untrackedPill = screen.getByTestId('untracked-portfolios-pill');
-      expect(untrackedPill).toHaveTextContent('1 Constant-Value / Unknown Portfolio');
-      fireEvent.click(untrackedPill);
-      const untrackedList = await screen.findByTestId('untracked-portfolios-list');
-      expect(untrackedList).toHaveTextContent('Employer 401(k)');
-      expect(untrackedList).toHaveTextContent('$180,000');
+      // v3.14.0: Constant-value warning pill hidden on Net Worth view
+      expect(screen.queryByTestId('untracked-portfolios-pill')).toBeNull();
 
       // Privacy mode masks intraday, untracked, and crash anomaly amounts
       act(() => {
@@ -4291,7 +4287,6 @@ describe('v2.21.0 Realtime Portfolio Net Worth, Account Pricing Modes & Age-Awar
       });
       expect(dayBadge).toHaveTextContent('$•••,•••');
       expect(dayBadge).not.toHaveTextContent('3,450');
-      expect(untrackedList).toHaveTextContent('$•••,•••');
       expect(anomalyBanner).toHaveTextContent('$•••,•••');
       act(() => {
         useUiStore.setState({ privacyMode: false });

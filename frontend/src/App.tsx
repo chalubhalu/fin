@@ -436,17 +436,16 @@ function FinRoot() {
         prefetchRouteData(queryClient, target, scope);
       }
     };
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof win.requestIdleCallback === 'function') {
-      const idleId = win.requestIdleCallback(warmTopRoutes);
-      return () => {
-        win.cancelIdleCallback?.(idleId);
+    const timer = setTimeout(() => {
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void) => number;
       };
-    }
-    const timer = setTimeout(warmTopRoutes, 400);
+      if (typeof win.requestIdleCallback === 'function') {
+        win.requestIdleCallback(warmTopRoutes);
+      } else {
+        warmTopRoutes();
+      }
+    }, 2000);
     return () => clearTimeout(timer);
   }, [session]);
 
@@ -626,6 +625,7 @@ function FinRoot() {
             )}
             {route === 'tax' && (
               <TaxPage
+                onNavigate={navigate}
                 {...(deepTaxYear !== undefined ? { initialTaxYear: deepTaxYear } : {})}
                 onTaxYearChange={(yr) => {
                   setDeepTaxYear(yr);

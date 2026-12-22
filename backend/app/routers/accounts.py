@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime, UTC
 from typing import Literal
 
@@ -46,6 +47,24 @@ from app.services.portfolio_math import (
 router = APIRouter(prefix="/api/v1", tags=["accounts"])
 
 
+_PROXY_SYMBOL_RE = re.compile(r"^[A-Z0-9.-]{1,16}$")
+
+
+def _normalize_proxy_symbol(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    clean = raw.strip().upper()
+    if not clean:
+        return None
+    if not _PROXY_SYMBOL_RE.match(clean):
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"Invalid proxy_symbol {raw!r}. Use 1-16 uppercase letters, digits, '.', or '-' (or 'CONSTANT').",
+            status_code=422,
+        )
+    return clean
+
+
 class ManualAccountCreate(BaseModel):
     institution_id: str | None = Field(default=None, max_length=64)
     custom_institution_name: str | None = Field(default=None, max_length=160)
@@ -57,6 +76,7 @@ class ManualAccountCreate(BaseModel):
     currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
     current_balance_minor: int = 0
     visibility: Literal["private", "household"] = "household"
+    proxy_symbol: str | None = Field(default=None, max_length=16)
 
 
 class AccountPatch(BaseModel):
@@ -72,6 +92,7 @@ class AccountPatch(BaseModel):
     is_active: bool | None = None
     is_hidden: bool | None = None
     current_balance_minor: int | None = None
+    proxy_symbol: str | None = Field(default=None, max_length=16)
 
 
 class MergeJointRequest(BaseModel):
@@ -168,6 +189,7 @@ def _account_dto(db: Session, acc: Account, user_id: str, scope: Literal["househ
         "split_bps": split_bps,
         "sync_health": acc.sync_health or "manual",
         "last_synced_at": acc.last_synced_at,
+        "proxy_symbol": acc.proxy_symbol,
         "is_stale": is_account_stale(acc),
         "is_active": acc.is_active is not False,
     }
@@ -209,6 +231,7 @@ def post_manual_account(
         visibility=payload.visibility,
         currency=payload.currency.upper(),
         current_balance_minor=payload.current_balance_minor,
+        proxy_symbol=_normalize_proxy_symbol(payload.proxy_symbol),
         sync_health="manual",
         last_synced_at=now_iso,
     )
@@ -306,6 +329,8 @@ def patch_account(
         acc.is_active = payload.is_active
     if payload.is_hidden is not None:
         acc.is_hidden = payload.is_hidden
+    if payload.proxy_symbol is not None:
+        acc.proxy_symbol = _normalize_proxy_symbol(payload.proxy_symbol)
     if payload.current_balance_minor is not None:
         acc.current_balance_minor = payload.current_balance_minor
         acc.last_synced_at = datetime.now(UTC).isoformat()

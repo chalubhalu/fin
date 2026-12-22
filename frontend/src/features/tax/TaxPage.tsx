@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Calculator, CheckCircle2, Trash2 } from 'lucide-react';
 import { apiRequest, ApiError } from '../../lib/api-client';
+import type { NavRoute } from '../../components/layout/AppShell';
 import { DatePicker } from '../../components/ui/DatePicker';
 import {
   HouseholdSummaryResponseSchema,
@@ -38,9 +39,11 @@ import { formatBpsPercent, formatMinorToInputString, parseAmountToMinor } from '
 export function TaxPage({
   initialTaxYear,
   onTaxYearChange,
+  onNavigate,
 }: {
   initialTaxYear?: number;
   onTaxYearChange?: (year: number) => void;
+  onNavigate?: (route: NavRoute) => void;
 } = {}) {
   const queryClient = useQueryClient();
   const [taxYear, setTaxYear] = useState(initialTaxYear ?? 2026);
@@ -328,16 +331,13 @@ export function TaxPage({
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Calculator className="h-5 w-5" style={{ color: 'var(--brand-primary)' }} />
-          <div>
-            <h2 className="text-base font-semibold">
-              Quarterly Tax Liability Estimator ({estFsShort} · {estStateName})
-            </h2>
-            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              {headerSubtitle}
-            </p>
-          </div>
+        <div>
+          <h2 className="text-base font-semibold">
+            Estimated {taxYear} Tax Position
+          </h2>
+          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+            {estFsShort} · {estStateName}
+          </p>
         </div>
         <select
           aria-label="Tax Year"
@@ -365,7 +365,10 @@ export function TaxPage({
         </div>
       )}
 
-      <IncomeReconciliationBanner reconciliation={est?.income_reconciliation} />
+      <IncomeReconciliationBanner
+        reconciliation={est?.income_reconciliation}
+        onNavigate={onNavigate}
+      />
       {statusMsg && (
         <div
           className="rounded-lg px-3 py-2 text-xs font-medium"
@@ -462,7 +465,7 @@ export function TaxPage({
 
               <div>
                 <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  CA Total Tax
+                  {estStateCode} Total Tax
                 </div>
                 <div className="text-sm font-semibold mt-0.5 tabular-nums" data-testid="filed-ca-tax">
                   {a.ca_total_tax_minor != null ? (
@@ -480,7 +483,7 @@ export function TaxPage({
 
               <div>
                 <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {isRefund ? 'Refund' : 'Owed'} (Fed + CA)
+                  {isRefund ? 'Refund' : 'Owed'} ({hasStateTax ? `Fed + ${estStateCode}` : 'Federal'})
                 </div>
                 <div
                   className="text-sm font-semibold mt-0.5 tabular-nums"

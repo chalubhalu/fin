@@ -48,6 +48,7 @@ export const AccountDTOSchema = z.object({
   last_synced_at: z.string().nullable(),
   is_stale: z.boolean(),
   is_active: z.boolean(),
+  proxy_symbol: z.string().nullable().optional(),
   liability_detail: AccountLiabilityDetailSchema.nullable().optional(),
 });
 export type AccountDTO = z.infer<typeof AccountDTOSchema>;
