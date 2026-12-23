@@ -137,14 +137,20 @@ def _kw_matches(kw: str, haystack: str) -> bool:
     return kw in haystack
 
 
+def is_estate_or_legal_document(filename: str, title: str = "", text: str = "") -> bool:
+    """Return True if filename, title, or text indicates an Estate, Legal, or Identity document."""
+    haystack = f"{filename or ''} {title or ''} {(text or '')[:4000]}".lower()
+    return any(_kw_matches(kw, haystack) for kw in _ESTATE_LEGAL_IDENTITY_KEYWORDS)
+
+
 def classify_document_category(filename: str, extracted_text: str) -> str:
     """Deterministically classify a document from its filename and extracted text."""
     ext = Path(filename).suffix.lower()
     if ext in (".ofx", ".qfx"):
         return "bank_credit_statements"
-    haystack = f"{filename} {extracted_text[:4000]}".lower()
-    if any(_kw_matches(kw, haystack) for kw in _ESTATE_LEGAL_IDENTITY_KEYWORDS):
+    if is_estate_or_legal_document(filename, "", extracted_text):
         return "other"
+    haystack = f"{filename} {extracted_text[:4000]}".lower()
     rules: list[tuple[str, tuple[str, ...]]] = [
         (
             "paystubs_w2",
@@ -795,6 +801,32 @@ def list_documents(
         else:
             stmt = stmt.where(VaultDocument.folder_id == clean_fid)
     docs = list(db.scalars(stmt))
+
+    # Self-heal legacy pre-v3.21.0 Estate/Legal docs misclassified as statements
+    healed_any = False
+    for d in docs:
+        if d.category in ("portfolio_statements", "bank_credit_statements") and is_estate_or_legal_document(
+            d.filename, d.title
+        ):
+            d.category = "other"
+            if d.structured_summary_json:
+                try:
+                    summ = json.loads(d.structured_summary_json)
+                    if isinstance(summ, dict):
+                        summ.pop("suggested_account", None)
+                        pipe = summ.get("_pipeline")
+                        if isinstance(pipe, dict) and isinstance(pipe.get("pending_clarifications"), list):
+                            pipe["pending_clarifications"] = [
+                                c for c in pipe["pending_clarifications"] if "could not match" not in str(c).lower()
+                            ]
+                        d.structured_summary_json = json.dumps(summ)
+                except Exception:
+                    pass
+            healed_any = True
+    if healed_any:
+        db.commit()
+        if category and category in VALID_CATEGORIES and category != "other":
+            docs = [d for d in docs if d.category == category]
 
     doc_ids = [d.id for d in docs]
     notes_by_doc: dict[str, list[DocumentNote]] = {d_id: [] for d_id in doc_ids}

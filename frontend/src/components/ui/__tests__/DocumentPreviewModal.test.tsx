@@ -330,4 +330,78 @@ describe('v3.3.1 DocumentPreviewModal non-PDF document preview', () => {
       qc.clear();
     }
   });
+
+  it('intercepts Download and Open PDF using authenticated fetch with credentials: include and Blob URL', async () => {
+    const fetchCalls: Array<{ url: string; credentials?: RequestCredentials | undefined }> = [];
+    const createObjectURLSpy = vi.fn().mockReturnValue('blob:https://fin.local/test-pdf');
+    const revokeObjectURLSpy = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: createObjectURLSpy,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: revokeObjectURLSpy,
+      configurable: true,
+      writable: true,
+    });
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue({} as Window);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      fetchCalls.push({ url, credentials: init?.credentials });
+      if (url.endsWith('/preview')) {
+        return new Response(
+          JSON.stringify(
+            makePreviewDoc({
+              id: 'doc-auth-pdf',
+              title: 'Tax Return',
+              filename: 'tax.pdf',
+              file_ext: '.pdf',
+              mime_type: 'application/pdf',
+              page_count: 2,
+            }),
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/content')) {
+        return new Response(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+      return new Response('', { status: 200 });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <DocumentPreviewModal documentId="doc-auth-pdf" onClose={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      const dlBtn = await screen.findByTestId('preview-download-btn');
+      fireEvent.click(dlBtn);
+      await waitFor(() => {
+        expect(
+          fetchCalls.some((c) => c.url.endsWith('/api/v1/documents/doc-auth-pdf/content') && c.credentials === 'include'),
+        ).toBe(true);
+      });
+      expect(createObjectURLSpy).toHaveBeenCalled();
+
+      const openPdfBtn = await screen.findByTestId('preview-open-pdf-btn');
+      fireEvent.click(openPdfBtn);
+      await waitFor(() => {
+        expect(openSpy).toHaveBeenCalledWith(
+          'blob:https://fin.local/test-pdf',
+          '_blank',
+          'noopener,noreferrer',
+        );
+      });
+    } finally {
+      qc.clear();
+    }
+  });
 });

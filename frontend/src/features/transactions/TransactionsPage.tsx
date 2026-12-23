@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api-client';
+import { openOrShareAuthenticatedDocument } from '../../lib/document-download';
 import { exportTransactionsCsv } from '../../lib/csv';
 import {
   AccountsListResponseSchema,
@@ -795,6 +796,13 @@ const BAYES_MIN_CONFIDENCE_BPS = 7500;
                                 href={`/api/v1/documents/${encodeURIComponent(tx.receipt_document_id)}/content`}
                                 target="_blank"
                                 rel="noopener noreferrer"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  void openOrShareAuthenticatedDocument(
+                                    tx.receipt_document_id!,
+                                    `receipt-${tx.id}`,
+                                  );
+                                }}
                                 className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
                                 style={{
                                   backgroundColor: 'var(--fin-gain-bg)',

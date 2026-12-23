@@ -48,13 +48,20 @@ def compute_vault_insights(
     unrouted_docs: list[VaultDocument] = []
     empty_visual_docs: list[VaultDocument] = []
 
+    from app.services.rag_documents import is_estate_or_legal_document
+
     for d in docs:
         summ = _safe_summary(d)
         if summ.get("ocr_applied"):
             ocr_docs.append(d)
         pipeline = summ.get("_pipeline") if isinstance(summ.get("_pipeline"), dict) else {}
         routed = pipeline.get("routed_targets") or ["rag"]
-        if d.category in _STATEMENT_CATEGORIES and (not routed or routed == ["rag"]):
+        if (
+            d.category in _STATEMENT_CATEGORIES
+            and d.category != "other"
+            and not is_estate_or_legal_document(d.filename, d.title)
+            and (not routed or routed == ["rag"])
+        ):
             unrouted_docs.append(d)
         if (d.file_ext or "").lower() in _IMAGE_OR_PDF_EXTS and int(d.raw_text_char_count or 0) == 0:
             empty_visual_docs.append(d)

@@ -3,6 +3,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, FileText, Pencil, Search, Sparkles, X } from 'lucide-react';
 import { apiRequest, ApiError } from '../../lib/api-client';
 import {
+  downloadAuthenticatedDocument,
+  openOrShareAuthenticatedDocument,
+} from '../../lib/document-download';
+import {
   DocumentPreviewResponseSchema,
   VaultDocumentDTOSchema,
   type DocumentCategory,
@@ -252,23 +256,30 @@ function ExcelSheetGrid({
           backgroundColor: 'var(--bg-surface)',
         }}
       >
-        <table className="w-full border-collapse text-xs" data-testid={tableTestId}>
-          <thead className="sticky top-0 z-10">
-            <tr className="bg-slate-100 dark:bg-slate-800">
-              <th className="sticky left-0 z-20 w-9 px-2 py-1 text-center font-mono text-[10px] font-semibold text-slate-400 bg-slate-100 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700">
+        <table className="w-full border-separate border-spacing-0 text-xs" data-testid={tableTestId}>
+          <thead>
+            <tr>
+              <th
+                className="sticky left-0 top-0 z-30 w-9 h-7 px-2 py-1 text-center font-mono text-[10px] font-semibold border-b border-r border-slate-200 dark:border-slate-700"
+                style={{ backgroundColor: 'var(--bg-surface-elevated)', color: 'var(--text-muted)' }}
+              >
                 #
               </th>
               {Array.from({ length: colCount }, (_, colIdx) => (
                 <th
                   key={colIdx}
-                  className="px-3 py-1 text-center font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400 border-b border-r border-slate-200 dark:border-slate-700"
+                  className="sticky top-0 z-20 h-7 px-3 py-1 text-center font-mono text-[10px] font-semibold border-b border-r border-slate-200 dark:border-slate-700"
+                  style={{ backgroundColor: 'var(--bg-surface-elevated)', color: 'var(--text-muted)' }}
                 >
                   {toColLetter(colIdx)}
                 </th>
               ))}
             </tr>
-            <tr style={{ backgroundColor: 'rgba(29, 111, 66, 0.08)' }}>
-              <th className="sticky left-0 z-20 px-2 py-2 text-center font-mono text-[11px] text-slate-400 bg-slate-50 dark:bg-slate-800/90 border-b border-r border-slate-200 dark:border-slate-700">
+            <tr>
+              <th
+                className="sticky left-0 top-7 z-30 px-2 py-2 text-center font-mono text-[11px] border-b border-r border-slate-200 dark:border-slate-700"
+                style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-muted)' }}
+              >
                 1
               </th>
               {Array.from({ length: colCount }, (_, colIdx) => {
@@ -277,8 +288,8 @@ function ExcelSheetGrid({
                 return (
                   <th
                     key={colIdx}
-                    className="px-3 py-2 text-left font-semibold whitespace-nowrap border-b border-r border-slate-200 dark:border-slate-700"
-                    style={{ color: '#1D6F42' }}
+                    className="sticky top-7 z-20 px-3 py-2 text-left font-semibold whitespace-nowrap border-b border-r border-slate-200 dark:border-slate-700"
+                    style={{ backgroundColor: 'var(--bg-surface-subtle)', color: '#1D6F42' }}
                   >
                     <button
                       type="button"
@@ -322,7 +333,10 @@ function ExcelSheetGrid({
                     backgroundColor: rowIdx % 2 === 1 ? 'var(--bg-surface-subtle)' : 'transparent',
                   }}
                 >
-                  <td className="sticky left-0 z-10 px-2 py-1.5 text-center font-mono text-[11px] text-slate-400 bg-slate-50 dark:bg-slate-800/80 border-b border-r border-slate-200 dark:border-slate-700">
+                  <td
+                    className="sticky left-0 z-10 px-2 py-1.5 text-center font-mono text-[11px] border-b border-r border-slate-200 dark:border-slate-700"
+                    style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-muted)' }}
+                  >
                     {rowIdx + 2}
                   </td>
                   {Array.from({ length: colCount }, (_, colIdx) => {
@@ -359,10 +373,12 @@ function ExcelSheetGrid({
 
 export function DocumentPreviewModal({
   documentId,
+  initialPage = 1,
   onClose,
   onNavigate,
 }: {
   documentId: string | null;
+  initialPage?: number | undefined;
   onClose: () => void;
   onNavigate?: ((route: NavRoute) => void) | undefined;
 }) {
@@ -377,17 +393,20 @@ export function DocumentPreviewModal({
   const [metaDate, setMetaDate] = useState('');
   const [metaVisibility, setMetaVisibility] = useState<'household' | 'private'>('household');
   const [metaError, setMetaError] = useState<string | null>(null);
-  const [pdfPage, setPdfPage] = useState(1);
+  const [pdfPage, setPdfPage] = useState(() => Math.max(1, initialPage));
   const [pdfPageFailed, setPdfPageFailed] = useState(false);
+  const [downloadBusy, setDownloadBusy] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   useEffect(() => {
     setActiveSheetIdx(0);
     setCsvFilter('');
     setEditMetaOpen(false);
     setMetaError(null);
-    setPdfPage(1);
+    setPdfPage(Math.max(1, initialPage));
     setPdfPageFailed(false);
-  }, [documentId]);
+    setDownloadError(null);
+  }, [documentId, initialPage]);
 
   const query = useQuery({
     queryKey: ['documents', 'preview', documentId],
@@ -521,33 +540,44 @@ export function DocumentPreviewModal({
         }}
       >
         <div
-          className="px-3.5 sm:px-5 py-3 border-b flex flex-wrap items-center justify-between gap-2.5"
+          className="px-3.5 sm:px-5 py-3 border-b space-y-2.5"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <FileText className="h-4 w-4 shrink-0" style={{ color: 'var(--brand-primary)' }} />
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold truncate">{doc?.title ?? 'Loading document…'}</h3>
-              {doc && (
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  <span>
-                    v{doc.version_number} · {doc.document_date} · {doc.filename}
-                  </span>
-                  {Boolean(doc.structured_summary?.['ocr_applied']) && (
-                    <span
-                      data-testid="preview-ocr-badge"
-                      className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
-                      style={{
-                        backgroundColor: 'var(--bg-surface-subtle)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      OCR
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <FileText className="h-4 w-4 shrink-0" style={{ color: 'var(--brand-primary)' }} />
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-semibold truncate">{doc?.title ?? 'Loading document…'}</h3>
+                {doc && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    <span className="truncate">
+                      v{doc.version_number} · {doc.document_date} · {doc.filename}
                     </span>
-                  )}
-                </div>
-              )}
+                    {Boolean(doc.structured_summary?.['ocr_applied']) && (
+                      <span
+                        data-testid="preview-ocr-badge"
+                        className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--bg-surface-subtle)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        OCR
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close preview"
+              className="p-1.5 rounded-lg cursor-pointer shrink-0"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -557,7 +587,7 @@ export function DocumentPreviewModal({
               onChange={setTab}
               options={[
                 { value: 'rendered', label: 'Rendered' },
-                { value: 'extracted', label: 'Extracted Text' },
+                { value: 'extracted', label: 'Text' },
                 { value: 'notes', label: `Notes (${doc?.notes.length ?? 0})` },
               ]}
             />
@@ -604,22 +634,25 @@ export function DocumentPreviewModal({
               <a
                 href={contentUrl}
                 download={doc.filename}
-                className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
+                data-testid="preview-download-btn"
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (!documentId || downloadBusy) return;
+                  setDownloadBusy(true);
+                  setDownloadError(null);
+                  void downloadAuthenticatedDocument(documentId, doc.filename)
+                    .catch((err) => {
+                      setDownloadError(err instanceof Error ? err.message : 'Download failed.');
+                    })
+                    .finally(() => setDownloadBusy(false));
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer"
                 style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>Download</span>
+                <span>{downloadBusy ? 'Downloading…' : 'Download'}</span>
               </a>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close preview"
-              className="p-1.5 rounded-lg cursor-pointer"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              <X className="h-4 w-4" />
-            </button>
           </div>
         </div>
 
@@ -717,6 +750,16 @@ export function DocumentPreviewModal({
         )}
 
         <div className="flex-1 overflow-y-auto p-3.5 sm:p-5">
+          {downloadError && (
+            <div
+              role="alert"
+              data-testid="preview-download-error"
+              className="mb-3 rounded-lg px-3 py-2 text-xs font-medium"
+              style={{ backgroundColor: 'var(--status-error-bg)', color: 'var(--status-error)' }}
+            >
+              {downloadError}
+            </div>
+          )}
           {query.isLoading ? (
             <div className="h-[420px] flex items-center justify-center text-xs" style={{ color: 'var(--text-muted)' }}>
               Decrypting document from SQLCipher vault…
@@ -863,7 +906,19 @@ export function DocumentPreviewModal({
                           href={contentUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-xs font-semibold hover:underline"
+                          data-testid="preview-open-pdf-btn"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            if (!documentId || downloadBusy) return;
+                            setDownloadBusy(true);
+                            setDownloadError(null);
+                            void openOrShareAuthenticatedDocument(documentId, doc.filename, doc.title)
+                              .catch((err) => {
+                                setDownloadError(err instanceof Error ? err.message : 'Unable to open PDF.');
+                              })
+                              .finally(() => setDownloadBusy(false));
+                          }}
+                          className="text-xs font-semibold hover:underline cursor-pointer"
                           style={{ color: 'var(--brand-primary)' }}
                         >
                           Open PDF

@@ -22,6 +22,7 @@ import {
 } from '../../lib/tax-jurisdictions';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
 import { InfoTooltip } from '../../components/ui/InfoTooltip';
+import { DocumentPreviewModal } from '../../components/ui/DocumentPreviewModal';
 import { Button } from '../../components/ui/Button';
 import { CurrencyInput, formatCurrencyInputDisplay } from '../../components/ui/CurrencyInput';
 import { FileDropzone } from '../../components/ui/FileDropzone';
@@ -48,6 +49,7 @@ export function TaxPage({
 } = {}) {
   const queryClient = useQueryClient();
   const [taxYear, setTaxYear] = useState(initialTaxYear ?? 2026);
+  const [previewDoc, setPreviewDoc] = useState<{ id: string; page?: number | null } | null>(null);
 
   useEffect(() => {
     if (initialTaxYear !== undefined) {
@@ -434,6 +436,10 @@ export function TaxPage({
                 href={documentPageHref(fr.document_id, 1)}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setPreviewDoc({ id: fr.document_id, page: 1 });
+                }}
                 className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium hover:opacity-85"
                 style={{ borderColor: 'var(--border-subtle)', color: 'var(--brand-primary)' }}
               >
@@ -547,11 +553,16 @@ export function TaxPage({
               </div>
             </div>
 
-            <TaxPacketInsightsList documentId={fr.document_id} insights={fr.insights} />
+            <TaxPacketInsightsList
+              documentId={fr.document_id}
+              insights={fr.insights}
+              onOpenDocument={(docId, page) => setPreviewDoc({ id: docId, page: page ?? null })}
+            />
             <TaxSubDocumentsList
               documentId={fr.document_id}
               subDocuments={fr.sub_documents}
               defaultExpanded={false}
+              onOpenDocument={(docId, page) => setPreviewDoc({ id: docId, page: page ?? null })}
             />
           </section>
         );
@@ -1324,6 +1335,11 @@ export function TaxPage({
           </form>
         </section>
       </div>
+      <DocumentPreviewModal
+        documentId={previewDoc?.id ?? null}
+        initialPage={previewDoc?.page ?? 1}
+        onClose={() => setPreviewDoc(null)}
+      />
     </div>
   );
 }

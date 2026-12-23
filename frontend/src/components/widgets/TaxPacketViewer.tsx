@@ -70,9 +70,11 @@ function matchesSubDocFilter(sub: TaxSubDocument, filter: SubDocFilter): boolean
 export function TaxPacketInsightsList({
   documentId,
   insights,
+  onOpenDocument,
 }: {
   documentId: string;
   insights: TaxPacketInsight[];
+  onOpenDocument?: (docId: string, pageStart?: number | null) => void;
 }) {
   if (insights.length === 0) return null;
 
@@ -113,6 +115,11 @@ export function TaxPacketInsightsList({
                     target="_blank"
                     rel="noopener noreferrer"
                     data-testid={`insight-citation-${ins.id}`}
+                    onClick={(e) => {
+                      if (!onOpenDocument) return;
+                      e.preventDefault();
+                      onOpenDocument(documentId, ins.page_start ?? 1);
+                    }}
                     className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold hover:opacity-85"
                     style={{
                       backgroundColor: toneStyle.bg,
@@ -140,11 +147,13 @@ export function TaxSubDocumentsList({
   subDocuments,
   compact = false,
   defaultExpanded = true,
+  onOpenDocument,
 }: {
   documentId: string;
   subDocuments: TaxSubDocument[];
   compact?: boolean;
   defaultExpanded?: boolean;
+  onOpenDocument?: (docId: string, pageStart?: number | null) => void;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [filter, setFilter] = useState<SubDocFilter>('all');
@@ -360,6 +369,11 @@ export function TaxSubDocumentsList({
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid={`open-subdoc-page-${sub.sub_doc_id}`}
+                  onClick={(e) => {
+                    if (!onOpenDocument) return;
+                    e.preventDefault();
+                    onOpenDocument(documentId, sub.page_start);
+                  }}
                   className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium shrink-0 hover:opacity-85"
                   style={{
                     borderColor: 'var(--border-subtle)',

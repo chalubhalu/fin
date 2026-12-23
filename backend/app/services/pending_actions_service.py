@@ -82,8 +82,12 @@ def get_pending_actions(db: Session, ctx: ViewerContext, scope: ScopeType = "hou
     actions: list[dict[str, Any]] = []
 
     # 1. Document Clarifications (strictly scoped via _scoped_documents_stmt -> SEC-24..SEC-26)
+    from app.services.rag_documents import is_estate_or_legal_document
+
     docs = list(db.scalars(_scoped_documents_stmt(ctx, scope).order_by(VaultDocument.created_at.desc())))
     for doc in docs:
+        if doc.category == "other" or is_estate_or_legal_document(doc.filename, doc.title):
+            continue
         if not doc.structured_summary_json:
             continue
         try:

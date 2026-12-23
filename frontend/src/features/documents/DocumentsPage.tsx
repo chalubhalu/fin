@@ -536,8 +536,8 @@ export function DocumentsPage({
         </section>
       )}
 
-      {/* Unrouted Documents Callout Banner */}
-      {unroutedDocs.length > 0 && (
+      {/* Unrouted Documents Callout Banner (hidden when Vault Intelligence is already shown) */}
+      {unroutedDocs.length > 0 && (insightsQuery.data?.insights.length ?? 0) === 0 && (
         <div
           data-testid="unrouted-docs-banner"
           className="rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
@@ -631,19 +631,46 @@ export function DocumentsPage({
         )}
 
         <form onSubmit={handleUploadSubmit} className="space-y-3">
-          <FileDropzone
-            multiple
-            maxFiles={20}
-            accept=".pdf,.xlsx,.csv,.tsv,.docx,.txt,.md,.json,.html,.htm,.ofx,.qfx,.png,.jpg,.jpeg,.webp,.gif,.heic,.tiff,.bmp"
-            selectedFile={null}
-            selectedFiles={uploadFiles}
-            disabled={uploadDoc.isPending}
-            testId="vault-doc-dropzone"
-            label={uploadDoc.isPending ? 'Uploading to vault…' : '+ Add files'}
-            hint="Drop PDF, XLSX, DOCX, CSV, OFX, TXT, MD, or images"
-            onFileSelect={() => {}}
-            onFilesSelect={handleFilesSelected}
-          />
+          <label
+            className="sm:hidden flex items-center justify-between gap-2 rounded-xl border border-dashed px-3.5 py-3 text-xs font-medium cursor-pointer"
+            style={{
+              borderColor: 'var(--border-strong)',
+              backgroundColor: 'var(--bg-surface-subtle)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <span>{uploadDoc.isPending ? 'Uploading to vault…' : '+ Add files to Vault'}</span>
+            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              PDF · XLSX · CSV
+            </span>
+            <input
+              type="file"
+              multiple
+              accept=".pdf,.xlsx,.csv,.tsv,.docx,.txt,.md,.json,.html,.htm,.ofx,.qfx,.png,.jpg,.jpeg,.webp,.gif,.heic,.tiff,.bmp"
+              disabled={uploadDoc.isPending}
+              onChange={(e) => {
+                const picked = Array.from(e.target.files ?? []);
+                if (picked.length > 0) handleFilesSelected(picked);
+                e.currentTarget.value = '';
+              }}
+              className="sr-only"
+            />
+          </label>
+          <div className="hidden sm:block">
+            <FileDropzone
+              multiple
+              maxFiles={20}
+              accept=".pdf,.xlsx,.csv,.tsv,.docx,.txt,.md,.json,.html,.htm,.ofx,.qfx,.png,.jpg,.jpeg,.webp,.gif,.heic,.tiff,.bmp"
+              selectedFile={null}
+              selectedFiles={uploadFiles}
+              disabled={uploadDoc.isPending}
+              testId="vault-doc-dropzone"
+              label={uploadDoc.isPending ? 'Uploading to vault…' : '+ Add files'}
+              hint="Drop PDF, XLSX, DOCX, CSV, OFX, TXT, MD, or images"
+              onFileSelect={() => {}}
+              onFilesSelect={handleFilesSelected}
+            />
+          </div>
 
           {showUploadOptions && (
             <div className="space-y-3 pt-1">
@@ -772,7 +799,7 @@ export function DocumentsPage({
 
       {/* Category Filter Tabs + Substring Search */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="flex items-center gap-1.5 text-xs overflow-x-auto no-scrollbar flex-nowrap pb-1">
+        <div className="flex items-center gap-1.5 text-xs overflow-x-auto no-scrollbar flex-nowrap pb-1 pr-4">
           {VAULT_CATEGORIES.map((c) => (
             <button
               key={c.value}
@@ -790,7 +817,19 @@ export function DocumentsPage({
           ))}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {unroutedDocs.length > 0 && (insightsQuery.data?.insights.length ?? 0) > 0 && (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={reanalyzeAll.isPending}
+              onClick={() => reanalyzeAll.mutate()}
+              data-testid="analyze-incorporate-btn"
+            >
+              Analyze &amp; Incorporate ({unroutedDocs.length})
+            </Button>
+          )}
           <Button
             type="button"
             variant="secondary"
@@ -1093,7 +1132,9 @@ export function DocumentsPage({
             >
               {activeFolderId
                 ? 'This folder is empty. Upload files here or move existing documents into this folder.'
-                : 'No documents yet. Drop a PDF, CSV, or statement above to add it to your vault.'}
+                : childFolders.length > 0 && allDocs.length > 0
+                  ? 'All files are organized in folders above.'
+                  : 'No documents yet. Drop a PDF, CSV, or statement above to add it to your vault.'}
             </div>
           ) : null;
         }

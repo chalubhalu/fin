@@ -347,3 +347,65 @@ def test_vault_folders_crud_nesting_moves_cycles_delete_reparent_and_scoping(tmp
         assert f_priv.status_code == 201
         partner_folders = c.get("/api/v1/documents/folders?scope=partner").json()["folders"]
         assert all(f["id"] != f_priv.json()["id"] for f in partner_folders)
+
+
+def test_legacy_estate_legal_doc_self_heals_on_list_and_clears_alerts(tmp_path: Path) -> None:
+    """Legacy pre-v3.21.0 'Nomination of Guardian' row misclassified as portfolio_statements self-heals to 'other'."""
+    from app.services.pending_actions_service import get_pending_actions
+    from app.services.vault_intelligence import compute_vault_insights
+
+    app = create_app(Settings(data_dir=tmp_path / "vault_heal", secure_cookies=False))
+    with TestClient(app, base_url="http://127.0.0.1:8420") as c:
+        init_and_get_csrf(c, email="alex@example.com")
+        with Session(app.state.vault_runtime.engine) as db:
+            alex = db.scalar(select(User).where(User.email == "alex@example.com"))
+            assert alex is not None
+            ctx = ViewerContext(user_id=alex.id, household_id=alex.household_id, session_id="s-heal")
+
+            legacy_doc = VaultDocument(
+                household_id=alex.household_id,
+                owner_user_id=alex.id,
+                series_key="nomination-of-guardian",
+                version_number=1,
+                category="portfolio_statements",
+                title="Nomination of Guardian (Family)",
+                document_date="2026-01-10",
+                filename="Nomination_of_Guardian.pdf",
+                file_ext=".pdf",
+                sha256="b" * 64,
+                byte_size=500,
+                visibility="household",
+                structured_summary_json=json.dumps(
+                    {
+                        "suggested_account": {"name": "Ally Retirement"},
+                        "_pipeline": {
+                            "routed_targets": ["rag"],
+                            "pending_clarifications": [
+                                "Could not match 'Nomination_of_Guardian.pdf' to an investment account."
+                            ],
+                        },
+                    }
+                ),
+                raw_text_char_count=300,
+            )
+            db.add(legacy_doc)
+            db.commit()
+
+            # Even BEFORE list_documents runs, pending_actions and vault_intelligence suppress alerts for Estate/Legal docs
+            pa_before = get_pending_actions(db, ctx, scope="household")
+            assert not any(a.get("document_id") == legacy_doc.id for a in pa_before.get("actions") or [])
+            vi_before = compute_vault_insights(db, ctx, scope="household")
+            assert not any(i.get("id") == "vault-unrouted-statements" for i in vi_before.get("insights") or [])
+
+        # Calling GET /api/v1/documents self-heals the DB row to category='other' and clears stale clarification
+        res = c.get("/api/v1/documents?scope=household")
+        assert res.status_code == 200
+        docs = res.json()["documents"]
+        assert len(docs) == 1
+        assert docs[0]["category"] == "other"
+        assert docs[0]["pending_clarifications"] == []
+
+        with Session(app.state.vault_runtime.engine) as db:
+            healed = db.scalar(select(VaultDocument).where(VaultDocument.series_key == "nomination-of-guardian"))
+            assert healed is not None
+            assert healed.category == "other"
