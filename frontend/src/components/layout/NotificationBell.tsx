@@ -36,7 +36,13 @@ function resolveRoute(raw: string | null | undefined): NavRoute {
   return ROUTE_MAP[cleaned] ?? 'accounts';
 }
 
-export function NotificationBell({ onNavigate }: { onNavigate: (route: NavRoute) => void }) {
+export function NotificationBell({
+  onNavigate,
+  onNavigateDeepLink,
+}: {
+  onNavigate: (route: NavRoute) => void;
+  onNavigateDeepLink?: ((target: string) => void) | undefined;
+}) {
   const scope = useUiStore((s) => s.scope);
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -145,7 +151,11 @@ export function NotificationBell({ onNavigate }: { onNavigate: (route: NavRoute)
       return;
     }
     setOpen(false);
-    onNavigate(resolveRoute(item.cta_route));
+    if (onNavigateDeepLink && item.cta_route) {
+      onNavigateDeepLink(item.cta_route);
+    } else {
+      onNavigate(resolveRoute(item.cta_route));
+    }
   };
 
   return (

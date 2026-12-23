@@ -1,30 +1,24 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Info, Sparkles } from 'lucide-react';
-import type { TaxEstimateResponse, TaxScenarioRequest } from '../../types/api';
+import type { TaxEstimateResponse } from '../../types/api';
 import { formatBpsPercent } from '../../lib/money';
 import { useUiStore } from '../../stores/ui-store';
 import type { NavRoute } from '../../components/layout/AppShell';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { SensitiveValue } from '../../components/ui/SensitiveValue';
 import { TaxFormTraceCard } from './TaxFormTraceCard';
-import { TaxScenarioSandbox } from './TaxScenarioSandbox';
 
 export function TaxIntelligencePanel({
   est,
   taxYear,
-  scope,
   onNavigate,
 }: {
   est: TaxEstimateResponse;
   taxYear: number;
-  scope: string;
+  scope?: string;
   onNavigate?: ((route: NavRoute) => void) | undefined;
 }) {
-  const [tab, setTab] = useState<'insights' | 'sandbox' | 'trace'>('insights');
-  const [presetSignal, setPresetSignal] = useState<{
-    key: number;
-    deltas: Partial<TaxScenarioRequest>;
-  } | null>(null);
+  const [tab, setTab] = useState<'insights' | 'trace'>('insights');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [activeChecklistIdx, setActiveChecklistIdx] = useState<number | null>(null);
   const setPendingAdvisorPrompt = useUiStore((s) => s.setPendingAdvisorPrompt);
@@ -37,24 +31,20 @@ export function TaxIntelligencePanel({
     onNavigate?.('advisor');
   };
 
-  const openWhatIf = (deltas: Partial<TaxScenarioRequest>) => {
-    setPresetSignal({ key: Date.now(), deltas });
-    setTab('sandbox');
-  };
-
   const mr = est.marginal_rates ?? null;
+  const ded = est.deduction_summary ?? null;
+  const util = est.tax_advantaged_utilization ?? null;
   const cliffs = est.cliff_radar ?? [];
   const diagnostics = est.diagnostics ?? [];
   const checklist = est.document_carryover_checklist ?? [];
   const yoy = est.yoy_comparison ?? null;
   const trace = est.form_trace ?? null;
 
-  const hasContent = Boolean(mr || cliffs.length || diagnostics.length || trace || yoy);
+  const hasContent = Boolean(mr || ded || util || cliffs.length || diagnostics.length || trace || yoy);
   if (!hasContent) return null;
 
-  const availableTabs: { value: 'insights' | 'sandbox' | 'trace'; label: string }[] = [
+  const availableTabs: { value: 'insights' | 'trace'; label: string }[] = [
     { value: 'insights', label: 'Insights & Brackets' },
-    { value: 'sandbox', label: 'What-If Sandbox' },
     ...(trace ? [{ value: 'trace' as const, label: 'Form Trace' }] : []),
   ];
 
@@ -151,14 +141,6 @@ export function TaxIntelligencePanel({
                         }}
                       >
                         Ask Advisor →
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openWhatIf({ delta_pretax_401k_minor: 500_000 })}
-                        className="rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
-                        style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
-                      >
-                        Model in What-If
                       </button>
                     </div>
                   </div>
@@ -306,6 +288,176 @@ export function TaxIntelligencePanel({
             </div>
           )}
 
+          {(ded || util) && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              {ded && (
+                <div
+                  data-testid="tax-deduction-strategy"
+                  className="rounded-xl border p-3.5 space-y-2"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggle('deduction-strategy')}
+                    aria-expanded={Boolean(expanded['deduction-strategy'])}
+                    className="w-full text-left space-y-1.5 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">Deduction Strategy (Standard vs. Itemized)</span>
+                      {expanded['deduction-strategy'] ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                      )}
+                    </div>
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      Chosen: <strong className="text-[var(--text-primary)] capitalize">{ded.fed_chosen_type}</strong> · SALT Cap:{' '}
+                      <SensitiveValue kind="money" amountMinor={ded.salt_cap_minor} showCents={false} />
+                    </div>
+                  </button>
+                  {expanded['deduction-strategy'] && (
+                    <div
+                      data-testid="tax-deduction-strategy-details"
+                      className="pt-2 border-t space-y-2 text-[11px]"
+                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                    >
+                      <div className="grid grid-cols-2 gap-2 tabular-nums">
+                        <div>
+                          Standard: <strong className="text-[var(--text-primary)]"><SensitiveValue kind="money" amountMinor={ded.fed_standard_minor} showCents={false} /></strong>
+                        </div>
+                        <div>
+                          Itemized: <strong className="text-[var(--text-primary)]"><SensitiveValue kind="money" amountMinor={ded.fed_itemized_minor} showCents={false} /></strong>
+                        </div>
+                        <div>
+                          SALT Capped Loss: <strong className="text-[var(--text-primary)]"><SensitiveValue kind="money" amountMinor={ded.salt_capped_loss_minor} showCents={false} /></strong>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          askAdvisor(
+                            `Review my ${taxYear} Standard vs Itemized deduction strategy (${ded.fed_chosen_type} chosen) and SALT cap impact.`,
+                          )
+                        }
+                        className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                        style={{
+                          borderColor: 'var(--brand-primary)',
+                          backgroundColor: 'var(--brand-subtle)',
+                          color: 'var(--brand-primary)',
+                        }}
+                      >
+                        Ask Advisor →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {util && (
+                <div
+                  data-testid="tax-advantaged-room"
+                  className="rounded-xl border p-3.5 space-y-2"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggle('tax-advantaged-room')}
+                    aria-expanded={Boolean(expanded['tax-advantaged-room'])}
+                    className="w-full text-left space-y-1.5 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">Tax-Advantaged Room &amp; Withholding Efficiency</span>
+                      {expanded['tax-advantaged-room'] ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                      )}
+                    </div>
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      {(() => {
+                        const hsaRem = Math.max(0, util.household_hsa?.hsa_remaining_minor ?? 0);
+                        const allMaxed =
+                          hsaRem === 0 &&
+                          util.per_partner.every((p) => {
+                            const ee401kRem = Math.max(0, p.ee_401k_remaining_minor ?? 0);
+                            const megaRem =
+                              (p.aftertax_401k_minor ?? 0) > 0
+                                ? Math.max(0, (p.remaining_415c_minor ?? 0) - ee401kRem)
+                                : 0;
+                            return ee401kRem === 0 && megaRem === 0;
+                          });
+                        return allMaxed ? (
+                          <span>All eligible accounts maxed</span>
+                        ) : (
+                          <span>
+                            HSA Room:{' '}
+                            <SensitiveValue kind="money" amountMinor={hsaRem} showCents={false} />
+                          </span>
+                        );
+                      })()}
+                    </div>
+                  </button>
+                  {expanded['tax-advantaged-room'] && (
+                    <div
+                      data-testid="tax-advantaged-room-details"
+                      className="pt-2 border-t space-y-2 text-[11px]"
+                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                    >
+                      {util.per_partner.map((p, idx) => {
+                        const ee401kRem = Math.max(0, p.ee_401k_remaining_minor ?? 0);
+                        const megaRem =
+                          (p.aftertax_401k_minor ?? 0) > 0
+                            ? Math.max(0, (p.remaining_415c_minor ?? 0) - ee401kRem)
+                            : 0;
+                        return (
+                          <div key={p.partner_user_id ?? idx} className="space-y-0.5 tabular-nums">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>{p.partner_name ?? `Partner ${idx + 1}`} 401(k) Room</span>
+                              <strong className="text-[var(--text-primary)]">
+                                <SensitiveValue kind="money" amountMinor={ee401kRem} showCents={false} />
+                              </strong>
+                            </div>
+                            {megaRem > 0 && (
+                              <div className="flex items-center justify-between gap-2">
+                                <span>{p.partner_name ?? `Partner ${idx + 1}`} Mega Backdoor Room</span>
+                                <strong className="text-[var(--text-primary)]">
+                                  <SensitiveValue kind="money" amountMinor={megaRem} showCents={false} />
+                                </strong>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {est.net_balance_due_minor < -500_000 && (
+                        <div style={{ color: 'var(--fin-gain)' }}>
+                          Overwithheld by{' '}
+                          <SensitiveValue kind="money" amountMinor={Math.abs(est.net_balance_due_minor)} showCents={false} /> (~
+                          <SensitiveValue kind="money" amountMinor={Math.round(Math.abs(est.net_balance_due_minor) / 12)} showCents={false} />/mo take-home opportunity).
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          askAdvisor(
+                            `Review my ${taxYear} remaining 401(k), Mega Backdoor Roth, and HSA room plus withholding efficiency.`,
+                          )
+                        }
+                        className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                        style={{
+                          borderColor: 'var(--brand-primary)',
+                          backgroundColor: 'var(--brand-subtle)',
+                          color: 'var(--brand-primary)',
+                        }}
+                      >
+                        Ask Advisor →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {cliffs.length > 0 && (
             <div className="space-y-2" data-testid="tax-cliff-radar">
               <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
@@ -321,14 +473,6 @@ export function TaxIntelligencePanel({
                         : { bg: 'var(--status-fresh-bg)', color: 'var(--status-fresh)', label: 'Below' };
                   const cliffKey = `cliff-${c.id}`;
                   const isOpen = Boolean(expanded[cliffKey]);
-                  const whatIfPreset: Partial<TaxScenarioRequest> | null =
-                    c.id.includes('charit') || c.id.includes('salt')
-                      ? { delta_charitable_minor: 2_500_000 }
-                      : c.id.includes('niit') || c.id.includes('medicare') || c.id.includes('401')
-                        ? { delta_pretax_401k_minor: 500_000 }
-                        : c.id.includes('ltcg')
-                          ? { delta_ltcg_minor: 5_000_000 }
-                          : null;
                   return (
                     <div
                       key={c.id}
@@ -425,16 +569,6 @@ export function TaxIntelligencePanel({
                             >
                               Ask Advisor →
                             </button>
-                            {whatIfPreset && (
-                              <button
-                                type="button"
-                                onClick={() => openWhatIf(whatIfPreset)}
-                                className="rounded-lg border px-2 py-1 text-[11px] font-medium cursor-pointer"
-                                style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
-                              >
-                                Model in What-If
-                              </button>
-                            )}
                           </div>
                         </div>
                       )}
@@ -500,20 +634,6 @@ export function TaxIntelligencePanel({
                             </span>
                           )}
                           <div className="flex flex-wrap gap-2">
-                            {d.action_kind === 'what_if' && d.what_if_preset && (
-                              <button
-                                type="button"
-                                onClick={() => openWhatIf(d.what_if_preset ?? {})}
-                                className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
-                                style={{
-                                  borderColor: 'var(--brand-primary)',
-                                  backgroundColor: 'var(--brand-subtle)',
-                                  color: 'var(--brand-primary)',
-                                }}
-                              >
-                                {d.action_label || 'Model in What-If'}
-                              </button>
-                            )}
                             {d.action_kind === 'setup' && (
                               <button
                                 type="button"
@@ -541,7 +661,7 @@ export function TaxIntelligencePanel({
                                 color: 'var(--brand-primary)',
                               }}
                             >
-                              Ask Advisor →
+                              {d.action_kind === 'advisor' && d.action_label ? d.action_label : 'Ask Advisor →'}
                             </button>
                           </div>
                         </div>
@@ -727,15 +847,6 @@ export function TaxIntelligencePanel({
             </div>
           )}
         </div>
-      )}
-
-      {tab === 'sandbox' && (
-        <TaxScenarioSandbox
-          taxYear={taxYear}
-          scope={scope}
-          presetSignal={presetSignal}
-          onAskAdvisor={askAdvisor}
-        />
       )}
 
       {tab === 'trace' && trace && <TaxFormTraceCard trace={trace} onAskAdvisor={askAdvisor} />}

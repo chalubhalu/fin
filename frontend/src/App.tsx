@@ -181,18 +181,24 @@ interface DeepLinkState {
   taxYear?: number;
   accountId?: string;
   documentId?: string;
+  section?: string;
 }
 
-function parseDeepLink(pathname: string): DeepLinkState {
-  const clean = pathname.replace(/^\/+|\/+$/g, '');
+function parseDeepLink(rawTarget: string): DeepLinkState {
+  const [pathAndQuery = '', rawHash = ''] = rawTarget.split('#');
+  const [rawPathname = '', rawQuery = ''] = pathAndQuery.split('?');
+  const searchParams = new URLSearchParams(rawQuery);
+  const hashSection = rawHash.trim() || undefined;
+  const clean = rawPathname.replace(/^\/+|\/+$/g, '');
   if (!clean || clean.toLowerCase() === 'index.html') return { route: 'overview' };
   const parts = clean.split('/');
   const head = (parts[0] ?? '').toLowerCase();
   const tail = parts[1];
 
   if (head === 'taxes' || head === 'tax') {
-    const parsedYr = tail ? Number(tail) : NaN;
-    if (parsedYr === 2025 || parsedYr === 2026) {
+    const rawYr = tail ?? searchParams.get('year') ?? '';
+    const parsedYr = rawYr ? Number(rawYr) : NaN;
+    if (Number.isInteger(parsedYr) && parsedYr >= 2015 && parsedYr <= 2035) {
       return { route: 'tax', taxYear: parsedYr };
     }
     return { route: 'tax' };
@@ -203,10 +209,15 @@ function parseDeepLink(pathname: string): DeepLinkState {
   if (head === 'documents' || head === 'vault') {
     return tail ? { route: 'documents', documentId: decodeURIComponent(tail) } : { route: 'documents' };
   }
+  if (head === 'settings') {
+    const querySection = searchParams.get('section');
+    const section = hashSection || (querySection === 'audit' ? 'finance-audit' : querySection ?? undefined);
+    return section ? { route: 'settings', section } : { route: 'settings' };
+  }
   if (head === 'plan') return { route: 'forecast' };
 
   return (VALID_ROUTES as readonly string[]).includes(head)
-    ? { route: head as NavRoute }
+    ? { route: head as NavRoute, ...(hashSection ? { section: hashSection } : {}) }
     : { route: 'overview' };
 }
 
@@ -228,7 +239,9 @@ function FinRoot() {
   const [session, setSession] = useState<AuthMeResponse | null>(null);
   const [booting, setBooting] = useState(true);
   const initialDeepLink =
-    typeof window !== 'undefined' ? parseDeepLink(window.location.pathname) : { route: 'overview' as NavRoute };
+    typeof window !== 'undefined'
+      ? parseDeepLink(`${window.location.pathname}${window.location.search}${window.location.hash}`)
+      : { route: 'overview' as NavRoute };
   const [route, setRoute] = useState<NavRoute>(initialDeepLink.route);
   const [deepTaxYear, setDeepTaxYear] = useState<number | undefined>(initialDeepLink.taxYear);
   const [deepAccountId, setDeepAccountId] = useState<string | null>(initialDeepLink.accountId ?? null);
@@ -274,6 +287,26 @@ function FinRoot() {
     [pushPathIfAllowed],
   );
 
+  const navigateDeepLink = useCallback(
+    (target: string) => {
+      const parsed = parseDeepLink(target);
+      setDeepTaxYear(parsed.route === 'tax' ? parsed.taxYear : undefined);
+      setDeepAccountId(parsed.route === 'accounts' ? (parsed.accountId ?? null) : null);
+      if (parsed.route === 'documents' && parsed.documentId) {
+        setFocusDocumentId(parsed.documentId);
+      }
+      startTransition(() => setRoute(parsed.route));
+      pushPathIfAllowed(target.startsWith('/') ? target : pathForRoute(parsed.route));
+      if (parsed.section && typeof window !== 'undefined') {
+        const sectionId = parsed.section;
+        window.requestAnimationFrame(() => {
+          document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
+        });
+      }
+    },
+    [pushPathIfAllowed, setFocusDocumentId],
+  );
+
   const handleSelectTaxYear = useCallback(
     (year: number) => {
       setDeepTaxYear(year);
@@ -302,7 +335,7 @@ function FinRoot() {
 
   useEffect(() => {
     const onPopState = () => {
-      const parsed = parseDeepLink(window.location.pathname);
+      const parsed = parseDeepLink(`${window.location.pathname}${window.location.search}${window.location.hash}`);
       setDeepTaxYear(parsed.taxYear);
       setDeepAccountId(parsed.accountId ?? null);
       if (parsed.documentId) setFocusDocumentId(parsed.documentId);
@@ -594,6 +627,7 @@ function FinRoot() {
       <AppShell
         activeRoute={route}
         onNavigate={navigate}
+        onNavigateDeepLink={navigateDeepLink}
         onSelectTaxYear={handleSelectTaxYear}
         onSelectAccount={handleSelectAccount}
         onPrefetchRoute={handlePrefetchRoute}

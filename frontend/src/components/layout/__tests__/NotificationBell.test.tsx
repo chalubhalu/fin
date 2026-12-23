@@ -211,4 +211,54 @@ describe('v3.9.2 NotificationBell & Home Stale Banner Removal', () => {
       qc.clear();
     }
   });
+
+  it('calls onNavigateDeepLink with precise cta_route such as /tax/2025 when provided', async () => {
+    useUiStore.setState({ scope: 'household' });
+    const onNavigate = vi.fn();
+    const onNavigateDeepLink = vi.fn();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          unread_count: 1,
+          snoozed_count: 0,
+          cap_limit: 8,
+          notifications: [
+            {
+              key: 'tax_return_rsi:2025',
+              category: 'tax',
+              severity: 'high',
+              title: '2025 Filed Return Needs Review',
+              detail: 'CA effective rate anomaly detected.',
+              cta_label: 'Review 2025 Return',
+              cta_route: '/tax/2025',
+              cta_action: 'navigate',
+              dismiss_count: 0,
+              state: 'active',
+              snooze_until: null,
+              recurrence_hint: 'Active until resolved',
+              fingerprint: 'rsi:2025',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <NotificationBell onNavigate={onNavigate} onNavigateDeepLink={onNavigateDeepLink} />
+        </QueryClientProvider>,
+      );
+
+      fireEvent.click(await screen.findByTestId('notifications-bell-btn'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Review 2025 Return' }));
+      expect(onNavigateDeepLink).toHaveBeenCalledWith('/tax/2025');
+      expect(onNavigate).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+      qc.clear();
+    }
+  });
 });

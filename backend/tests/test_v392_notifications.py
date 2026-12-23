@@ -76,7 +76,7 @@ def test_stale_account_smart_backoff_auto_mute_escalation_and_restore(notif_env)
     stale_n = next(n for n in d0["notifications"] if n["key"] == f"stale_account:{acc_id}")
     assert stale_n["state"] == "active"
     assert stale_n["cta_action"] == "navigate"
-    assert stale_n["cta_route"] == "accounts"
+    assert stale_n["cta_route"] == f"/accounts/{acc_id}"
     fp = stale_n["fingerprint"]
 
     # 2) Smart dismiss 1 -> snoozed (14d for manual stale)

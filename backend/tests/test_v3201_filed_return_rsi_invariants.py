@@ -87,10 +87,10 @@ _SYNTHETIC_MULTI_COPY_PACKET_TEXT = "\f".join(
 
 def test_multi_copy_cpa_packet_zero_double_counting_and_line_1z_priority() -> None:
     """Duplicate Form 1040, CA Form 540, and identical W-2 copies extract exact single-copy values with 0 warnings."""
-    assert TAX_PACKET_PARSER_VERSION == 6
+    assert TAX_PACKET_PARSER_VERSION == 7
     pkt = parse_tax_packet("2025_cpa_packet.pdf", None, _SYNTHETIC_MULTI_COPY_PACKET_TEXT, document_title="2025 CPA Tax Packet")
 
-    assert pkt["parser_version"] == 6
+    assert pkt["parser_version"] == 7
     assert pkt["tax_year"] == 2025
     act = pkt["actuals"]
 
@@ -196,9 +196,9 @@ def test_v2_cached_packet_auto_repairs_audit_21_checks_and_advisor_labels(tmp_pa
             db.add(doc)
             db.commit()
 
-            # ensure_tax_packet_parsed sees parser_version=2 < 6 -> auto re-parses & repairs!
+            # ensure_tax_packet_parsed sees parser_version=2 < 7 -> auto re-parses & repairs!
             repaired = ensure_tax_packet_parsed(db, doc, commit=True)
-            assert repaired["parser_version"] == 6
+            assert repaired["parser_version"] == 7
             assert repaired["actuals"]["fed_wages_minor"] == 34_000_000
             assert repaired["actuals"]["fed_total_tax_minor"] == 6_300_000
 
@@ -218,7 +218,7 @@ def test_v2_cached_packet_auto_repairs_audit_21_checks_and_advisor_labels(tmp_pa
             # Now inject a corrupted v3 packet -> audit fails check #21 AND Advisor surfaces [VALIDATION WARNING: ...]
             corrupt_v3 = {
                 "tax_packet": {
-                    "parser_version": 6,
+                    "parser_version": 7,
                     "tax_year": 2024,
                     "page_count": 2,
                     "actuals": {
@@ -296,7 +296,7 @@ def test_v3222_form1040_line11_vs_line15_ca540_w2_box12_and_advisor_tax_context(
     )
 
     pkt = parse_tax_packet("2025_authentic_packet.txt", b"", authentic_packet, document_title="2025 Filed Return")
-    assert pkt["parser_version"] == 6
+    assert pkt["parser_version"] == 7
     act = pkt["actuals"]
     assert act["fed_agi_minor"] == 37_500_000
     assert act["fed_taxable_income_minor"] == 34_350_000
@@ -356,7 +356,7 @@ def test_v3222_form1040_line11_vs_line15_ca540_w2_box12_and_advisor_tax_context(
             # Prior-year filed return with unextracted ca_taxable_income_minor == 0 and W-2 Box 12 values
             prior_pkt = {
                 "tax_packet": {
-                    "parser_version": 6,
+                    "parser_version": 7,
                     "tax_year": cur_yr - 1,
                     "page_count": 3,
                     "actuals": {
@@ -501,7 +501,7 @@ def test_v3232_cover_sheet_not_ca540_wide_layout_1040_and_ca540_line64() -> None
     )
 
     pkt = parse_tax_packet("2025_cpa_wide_packet.pdf", b"", packet, document_title="2025 CPA Packet")
-    assert pkt["parser_version"] == 6
+    assert pkt["parser_version"] == 7
 
     # Page 2 must be classified as Tax Return Summary, NEVER CA Form 540
     page2_subdocs = [s for s in pkt["sub_documents"] if s["page_start"] <= 2 <= s["page_end"]]
@@ -672,7 +672,7 @@ def test_v3232_ensure_tax_packet_parsed_clears_polluted_prior_year_ca_tax(tmp_pa
             db.commit()
 
             repaired = ensure_tax_packet_parsed(db, doc, commit=True)
-            assert repaired["parser_version"] == 6
+            assert repaired["parser_version"] == 7
             assert repaired["actuals"]["fed_total_tax_minor"] == 6_300_000
             assert repaired["actuals"]["ca_total_tax_minor"] == 0
 
@@ -713,7 +713,7 @@ def test_v3233_ca540_line64_vs_line100_cross_reference_and_plausibility() -> Non
     )
 
     pkt = parse_tax_packet("2025_ca540_xref.pdf", b"", ca_packet, document_title="2025 CPA Return")
-    assert pkt["parser_version"] == 6
+    assert pkt["parser_version"] == 7
     act = pkt["actuals"]
     assert act["ca_agi_minor"] == 89_000_000
     assert act["ca_taxable_income_minor"] == 87_500_000
@@ -795,7 +795,7 @@ def test_v3233_account_qa_endpoint_watchdog_zero_pii_and_notification_bell(tmp_p
             ctx = ViewerContext(user_id=alex.id, household_id=alex.household_id, session_id="s-v3233")
             bad_pkt = {
                 "tax_packet": {
-                    "parser_version": 6,
+                    "parser_version": 7,
                     "tax_year": 2025,
                     "page_count": 3,
                     "actuals": {
@@ -835,6 +835,72 @@ def test_v3233_account_qa_endpoint_watchdog_zero_pii_and_notification_bell(tmp_p
 
         r_notif = c.get("/api/v1/notifications", params={"scope": "household", "include_snoozed": "true"})
         assert r_notif.status_code == 200, r_notif.text
-        notif_keys = {n["key"] for n in r_notif.json()["notifications"]}
-        assert "tax_return_rsi:2025" in notif_keys
-        assert "account_qa_fail" in notif_keys
+        notifs = r_notif.json()["notifications"]
+        by_key = {n["key"]: n for n in notifs}
+        assert "tax_return_rsi:2025" in by_key
+        assert by_key["tax_return_rsi:2025"]["cta_route"] == "/tax/2025"
+        assert by_key["tax_return_rsi:2025"]["cta_label"] == "Review 2025 Return"
+        assert "account_qa_fail" in by_key
+        assert by_key["account_qa_fail"]["cta_route"] == "/settings#finance-audit"
+
+
+def test_v3234_ca540_side2_footer_with_inline_schedule_p_and_refund_owed_mutual_exclusion() -> None:
+    """v3.23.4: CA Form 540 Side 2 mentioning 'Attach Schedule P (540)' stays grouped as CA Form 540; refund vs owed reconciles cleanly."""
+    packet = "\f".join(
+        [
+            # Page 1: Form 1040 where both overpaid and amount-you-owe tokens appear (e.g., worksheet/boilerplate)
+            (
+                "Form 1040 U.S. Individual Income Tax Return 2025\n"
+                "1z Add lines 1a through 1h ............................ 1z   820,000.00\n"
+                "11a Adjusted gross income ............................. 11a  890,000.00\n"
+                "15 Taxable income ..................................... 15   858,500.00\n"
+                "24 Add lines 22 and 23. This is your total tax ........ 24   245,000.00\n"
+                "25d Federal income tax withheld ....................... 25d  250,000.00\n"
+                "34 Amount you overpaid ................................ 34     5,000.00\n"
+                "37 Amount you owe ..................................... 37       200.00\n"
+            ),
+            # Page 2: CA Form 540 Side 1
+            (
+                "TAXABLE YEAR 2025 California Resident Income Tax Return FORM 540 Side 1\n"
+                "17 Combine line 13 and line 16. This is your California adjusted gross income ● 17 890,000\n"
+                "19 Subtract line 18 from line 17. This is your taxable income ● 19 875,000\n"
+            ),
+            # Page 3: CA Form 540 Side 2 mentioning Schedule P (540) inline, with "Form 540 2025 Side 2" only in the footer!
+            (
+                "Your name: Alex Synthetic   SSN: 000-00-0000\n"
+                "31 Tax ● 31 76,062\n"
+                "61 Alternative minimum tax. Attach Schedule P (540) ● 61 0\n"
+                "64 Add line 48, line 61, line 62, and line 63. This is your total tax ● 64 76,062\n"
+                "\n" + (" " * 20) + "Form 540 2025 Side 2\n"
+            ),
+            # Page 4: CA Form 540 Side 3 with both overpaid and tax due tokens (paid < tax -> owed wins)
+            (
+                "Your name: Alex Synthetic\n"
+                "71 California income tax withheld ● 71 70,719\n"
+                "97 Overpaid tax ● 97 1,000\n"
+                "100 If line 64 is more than line 78, subtract line 78 from line 64. Tax due ● 100 5,343\n"
+                "\n" + (" " * 20) + "Form 540 2025 Side 3\n"
+            ),
+        ]
+    )
+
+    pkt = parse_tax_packet("2025_ca540_side2_footer.pdf", b"", packet, document_title="2025 CPA Return")
+    assert pkt["parser_version"] == 7
+
+    # Pages 2-4 must all be grouped into CA Form 540 (never split into CA Schedule P (540))
+    ca_subs = [s for s in pkt["sub_documents"] if s["form_type"] == "CA Form 540"]
+    assert len(ca_subs) == 1
+    assert ca_subs[0]["page_start"] == 2
+    assert ca_subs[0]["page_end"] == 4
+    assert not any(s["form_type"] == "CA Schedule P (540)" for s in pkt["sub_documents"])
+
+    act = pkt["actuals"]
+    assert act["ca_total_tax_minor"] == 7_606_200
+    # Federal: withheld ($250k) > tax ($245k) -> refund kept, owed zeroed
+    assert act["fed_refund_minor"] == 500_000
+    assert act["fed_owed_minor"] == 0
+    # California: withheld ($70,719) < tax ($76,062) -> owed kept, refund zeroed
+    assert act["ca_owed_minor"] == 534_300
+    assert act["ca_refund_minor"] == 0
+    # Zero mutual-exclusion violations
+    assert not any(w.get("code") == "FILED_RETURN_MUTUAL_EXCLUSION_REFUND_OWED" for w in pkt["validation_warnings"])

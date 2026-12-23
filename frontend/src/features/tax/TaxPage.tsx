@@ -38,6 +38,7 @@ import { NumberInput } from '../../components/ui/NumberInput';
 import { TextInput } from '../../components/ui/TextInput';
 import { Select } from '../../components/ui/Select';
 import { formatBpsPercent, formatMinorToInputString, parseAmountToMinor } from '../../lib/money';
+import { useUiStore } from '../../stores/ui-store';
 
 export function TaxPage({
   initialTaxYear,
@@ -51,6 +52,13 @@ export function TaxPage({
   const queryClient = useQueryClient();
   const [taxYear, setTaxYear] = useState(initialTaxYear ?? 2026);
   const [previewDoc, setPreviewDoc] = useState<{ id: string; page?: number | null } | null>(null);
+  const [expandedKpi, setExpandedKpi] = useState<'gross' | 'liability' | 'withheld' | 'net' | null>(null);
+  const setPendingAdvisorPrompt = useUiStore((s) => s.setPendingAdvisorPrompt);
+
+  const askTaxAdvisor = (prompt: string) => {
+    setPendingAdvisorPrompt(prompt);
+    onNavigate?.('advisor');
+  };
 
   useEffect(() => {
     if (initialTaxYear !== undefined) {
@@ -677,12 +685,24 @@ export function TaxPage({
           <FederalStateTaxCard estimate={est} />
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div
-              className="rounded-[14px] border p-4"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            <button
+              type="button"
+              data-testid="tax-kpi-gross"
+              aria-expanded={expandedKpi === 'gross'}
+              onClick={() => setExpandedKpi((prev) => (prev === 'gross' ? null : 'gross'))}
+              className="rounded-[14px] border p-4 text-left cursor-pointer hover:opacity-90 transition-opacity"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: expandedKpi === 'gross' ? 'var(--brand-primary)' : 'var(--border-subtle)',
+              }}
             >
-              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Annualized Gross / AGI
+              <div className="flex items-center justify-between gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                <span>Annualized Gross / AGI</span>
+                {expandedKpi === 'gross' ? (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                )}
               </div>
               <div className="text-xl font-semibold mt-1">
                 <SensitiveValue kind="money" amountMinor={est.annualized_gross_minor} showCents={false} />
@@ -690,14 +710,26 @@ export function TaxPage({
               <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                 AGI: <SensitiveValue kind="money" amountMinor={est.agi_minor} showCents={false} />
               </div>
-            </div>
+            </button>
 
-            <div
-              className="rounded-[14px] border p-4"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            <button
+              type="button"
+              data-testid="tax-kpi-liability"
+              aria-expanded={expandedKpi === 'liability'}
+              onClick={() => setExpandedKpi((prev) => (prev === 'liability' ? null : 'liability'))}
+              className="rounded-[14px] border p-4 text-left cursor-pointer hover:opacity-90 transition-opacity"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: expandedKpi === 'liability' ? 'var(--brand-primary)' : 'var(--border-subtle)',
+              }}
             >
-              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Total Liability ({isNonUs ? 'Exempt' : hasStateTax ? `Fed + ${estStateCode}` : 'Federal Only'})
+              <div className="flex items-center justify-between gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                <span>Total Liability ({isNonUs ? 'Exempt' : hasStateTax ? `Fed + ${estStateCode}` : 'Federal Only'})</span>
+                {expandedKpi === 'liability' ? (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                )}
               </div>
               <div className="text-xl font-semibold mt-1" data-testid="tax-total-liability">
                 <SensitiveValue kind="money" amountMinor={est.total_liability_minor} showCents={false} />
@@ -717,14 +749,26 @@ export function TaxPage({
                   <> · No State Tax</>
                 )}
               </div>
-            </div>
+            </button>
 
-            <div
-              className="rounded-[14px] border p-4"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+            <button
+              type="button"
+              data-testid="tax-kpi-withheld"
+              aria-expanded={expandedKpi === 'withheld'}
+              onClick={() => setExpandedKpi((prev) => (prev === 'withheld' ? null : 'withheld'))}
+              className="rounded-[14px] border p-4 text-left cursor-pointer hover:opacity-90 transition-opacity"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: expandedKpi === 'withheld' ? 'var(--brand-primary)' : 'var(--border-subtle)',
+              }}
             >
-              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Projected Withholding
+              <div className="flex items-center justify-between gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                <span>Projected Withholding</span>
+                {expandedKpi === 'withheld' ? (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                )}
               </div>
               <div className="text-xl font-semibold mt-1" style={{ color: 'var(--fin-gain)' }}>
                 <SensitiveValue
@@ -736,14 +780,30 @@ export function TaxPage({
               <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                 Safe Harbor: <SensitiveValue kind="money" amountMinor={est.safe_harbor_target_minor} showCents={false} />
               </div>
-            </div>
+            </button>
 
             <div
               className="rounded-[14px] border p-4"
-              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: expandedKpi === 'net' ? 'var(--brand-primary)' : 'var(--border-subtle)',
+              }}
             >
-              <div className="flex items-center gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                <span>{est.net_balance_due_minor < 0 ? 'Estimated Refund' : 'Net Balance Due'}</span>
+              <div className="flex items-center justify-between gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                <button
+                  type="button"
+                  data-testid="tax-kpi-net"
+                  aria-expanded={expandedKpi === 'net'}
+                  onClick={() => setExpandedKpi((prev) => (prev === 'net' ? null : 'net'))}
+                  className="flex items-center gap-1 text-left cursor-pointer hover:opacity-85 min-w-0"
+                >
+                  <span className="truncate">{est.net_balance_due_minor < 0 ? 'Estimated Refund' : 'Net Balance Due'}</span>
+                  {expandedKpi === 'net' ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                </button>
                 <InfoTooltip
                   label="Net Balance Due vs Safe Harbor"
                   content="Net Balance Due (or Estimated Refund if negative) is estimated total tax minus projected withholding. Safe Harbor is the minimum required (100%–110% of prior-year tax or 90% of current-year tax) to avoid underpayment penalties."
@@ -752,8 +812,9 @@ export function TaxPage({
                 />
               </div>
               <div
-                className="text-xl font-semibold mt-1"
+                className="text-xl font-semibold mt-1 cursor-pointer"
                 data-testid="tax-net-due"
+                onClick={() => setExpandedKpi((prev) => (prev === 'net' ? null : 'net'))}
                 style={{
                   color: est.net_balance_due_minor > 0 ? 'var(--fin-loss)' : 'var(--fin-gain)',
                 }}
@@ -774,6 +835,242 @@ export function TaxPage({
               </div>
             </div>
           </div>
+
+          {expandedKpi && (
+            <div
+              data-testid="tax-kpi-drawer"
+              className="rounded-[14px] border p-4 space-y-3 text-xs"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--brand-primary)' }}
+            >
+              {expandedKpi === 'gross' && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-sm">Gross Income &amp; AGI Breakdown ({taxYear})</div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        askTaxAdvisor(
+                          `Analyze my ${taxYear} gross income, pre-tax 401(k)/HSA deductions, and Federal vs ${estStateCode} AGI bridge. Where can I reduce taxable AGI?`,
+                        )
+                      }
+                      className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                      style={{
+                        borderColor: 'var(--brand-primary)',
+                        backgroundColor: 'var(--brand-subtle)',
+                        color: 'var(--brand-primary)',
+                      }}
+                    >
+                      Ask Advisor →
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>W-2 / Paystub Gross</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.income_breakdown?.w2_gross_total_minor ?? est.annualized_gross_minor} showCents={false} /></div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Other / Invest Income</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.income_breakdown?.other_income_minor ?? 0} showCents={false} /></div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Pre-Tax 401(k)</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.pretax_401k_minor ?? est.pretax_deductions_minor} showCents={false} /></div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Pre-Tax HSA</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.pretax_hsa_minor ?? 0} showCents={false} /></div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Sec 125 Health / FSA</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.pretax_health_fsa_minor ?? 0} showCents={false} /></div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Employer 401(k) Match</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.employer_401k_match_minor ?? 0} showCents={false} /></div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>After-Tax 401(k) (MBDR)</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.aftertax_401k_minor ?? 0} showCents={false} /></div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Federal AGI</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.agi_minor} showCents={false} /></div>
+                    </div>
+                  </div>
+                  {est.hsa_state_nonconforming && (
+                    <div className="text-[11px]" style={{ color: 'var(--status-stale)' }}>
+                      Note: {estStateCode} does not conform to Federal HSA pre-tax treatment — HSA contributions are added back to State AGI.
+                    </div>
+                  )}
+                </>
+              )}
+
+              {expandedKpi === 'liability' && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-sm">Tax Liability Breakdown ({taxYear})</div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        askTaxAdvisor(
+                          `Explain my ${taxYear} Federal regular tax, LTCG tax, Schedule 2 surtaxes (NIIT & Additional Medicare), ${estStateCode} tax, and FICA breakdown.`,
+                        )
+                      }
+                      className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                      style={{
+                        borderColor: 'var(--brand-primary)',
+                        backgroundColor: 'var(--brand-subtle)',
+                        color: 'var(--brand-primary)',
+                      }}
+                    >
+                      Ask Advisor →
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Federal Regular Tax</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.fed_regular_tax_minor ?? est.fed_liability_minor} showCents={false} /></div>
+                    </div>
+                    {(est.fed_ltcg_tax_minor ?? 0) > 0 && (
+                      <div>
+                        <div style={{ color: 'var(--text-muted)' }}>Federal LTCG Tax</div>
+                        <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.fed_ltcg_tax_minor ?? 0} showCents={false} /></div>
+                      </div>
+                    )}
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Schedule 2 (NIIT + Addl Med)</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.schedule_2_total_minor ?? ((est.niit_minor ?? 0) + (est.additional_medicare_minor ?? 0))} showCents={false} /></div>
+                    </div>
+                    {hasStateTax && (
+                      <div>
+                        <div style={{ color: 'var(--text-muted)' }}>{estStateCode} State Tax</div>
+                        <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.state_liability_minor ?? est.ca_liability_minor} showCents={false} /></div>
+                      </div>
+                    )}
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>FICA (SS + Medicare)</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.fica_total_liability_minor ?? ((est.ss_liability_minor ?? 0) + (est.medicare_liability_minor ?? 0))} showCents={false} /></div>
+                    </div>
+                    {est.marginal_rates && (
+                      <div>
+                        <div style={{ color: 'var(--text-muted)' }}>Combined Marginal Rate</div>
+                        <div className="font-semibold">{formatBpsPercent(est.marginal_rates.combined_ordinary_marginal_bps)}</div>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {expandedKpi === 'withheld' && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-sm">Withholding &amp; Safe Harbor Split ({taxYear})</div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        askTaxAdvisor(
+                          `Review my ${taxYear} Federal and ${estStateCode} withholding vs safe harbor targets and tell me if I need quarterly estimated payments or W-4 changes.`,
+                        )
+                      }
+                      className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                      style={{
+                        borderColor: 'var(--brand-primary)',
+                        backgroundColor: 'var(--brand-subtle)',
+                        color: 'var(--brand-primary)',
+                      }}
+                    >
+                      Ask Advisor →
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Federal Withheld</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.projected_fed_withheld_minor} showCents={false} /></div>
+                    </div>
+                    {(est.additional_medicare_withheld_credit_minor ?? 0) > 0 && (
+                      <div>
+                        <div style={{ color: 'var(--text-muted)' }}>Form 1040 Line 25c Credit</div>
+                        <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.additional_medicare_withheld_credit_minor ?? 0} showCents={false} /></div>
+                      </div>
+                    )}
+                    {hasStateTax && (
+                      <div>
+                        <div style={{ color: 'var(--text-muted)' }}>{estStateCode} Withheld</div>
+                        <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.projected_state_withheld_minor ?? est.projected_ca_withheld_minor} showCents={false} /></div>
+                      </div>
+                    )}
+                    {est.federal_safe_harbor && (
+                      <div>
+                        <div style={{ color: 'var(--text-muted)' }}>IRS Safe Harbor Target</div>
+                        <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.federal_safe_harbor.target_minor} showCents={false} /></div>
+                      </div>
+                    )}
+                    {est.state_safe_harbor && hasStateTax && (
+                      <div>
+                        <div style={{ color: 'var(--text-muted)' }}>{estStateCode} Safe Harbor Target</div>
+                        <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.state_safe_harbor.target_minor} showCents={false} /></div>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {expandedKpi === 'net' && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-sm">
+                      {est.net_balance_due_minor < 0 ? 'Estimated Refund' : 'Net Balance Due'} Breakdown ({taxYear})
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        askTaxAdvisor(
+                          est.net_balance_due_minor < -500_000
+                            ? `I am projected to receive a ${taxYear} tax refund over $5,000. How should I tune my W-4 withholding to unlock monthly take-home cashflow without triggering safe harbor penalties?`
+                            : `Review my ${taxYear} Federal vs ${estStateCode} balance due/refund and safe-harbor gap.`,
+                        )
+                      }
+                      className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                      style={{
+                        borderColor: 'var(--brand-primary)',
+                        backgroundColor: 'var(--brand-subtle)',
+                        color: 'var(--brand-primary)',
+                      }}
+                    >
+                      {est.net_balance_due_minor < -500_000 ? 'Ask Advisor how to tune W-4 →' : 'Ask Advisor →'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Federal Balance</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.fed_liability_minor - est.projected_fed_withheld_minor} signed showCents={false} /></div>
+                    </div>
+                    {hasStateTax && (
+                      <div>
+                        <div style={{ color: 'var(--text-muted)' }}>{estStateCode} Balance</div>
+                        <div className="font-semibold"><SensitiveValue kind="money" amountMinor={(est.state_liability_minor ?? est.ca_liability_minor) - (est.projected_state_withheld_minor ?? est.projected_ca_withheld_minor)} signed showCents={false} /></div>
+                      </div>
+                    )}
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Combined Net</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.net_balance_due_minor} signed showCents={false} /></div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Safe Harbor Gap</div>
+                      <div className="font-semibold"><SensitiveValue kind="money" amountMinor={est.safe_harbor_gap_minor} showCents={false} /></div>
+                    </div>
+                  </div>
+                  {est.net_balance_due_minor < -500_000 && (
+                    <div className="text-[11px]" style={{ color: 'var(--fin-gain)' }}>
+                      Withholding efficiency tip: tuning your W-4 could unlock ~
+                      <SensitiveValue kind="money" amountMinor={Math.round(Math.abs(est.net_balance_due_minor) / 12)} showCents={false} />
+                      /mo in take-home pay while staying above safe harbor.
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           <TaxIntelligencePanel
             est={est}

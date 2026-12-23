@@ -798,6 +798,35 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
           { quarter: 'Q3', due_date: '2026-09-15', recommended_payment_minor: 0, fed_recommended_minor: 0, state_recommended_minor: 0 },
           { quarter: 'Q4', due_date: '2027-01-15', recommended_payment_minor: 0, fed_recommended_minor: 0, state_recommended_minor: 0 },
         ],
+        deduction_summary: {
+          fed_standard_minor: 3_150_000,
+          fed_itemized_minor: 2_800_000,
+          fed_chosen_type: 'standard',
+          salt_cap_minor: 4_000_000,
+          salt_capped_loss_minor: 0,
+        },
+        tax_advantaged_utilization: {
+          tax_year: 2026,
+          per_partner: [
+            {
+              partner_user_id: 'u-1',
+              partner_name: 'Partner A',
+              ee_401k_minor: 1_900_000,
+              ee_401k_limit_minor: 2_450_000,
+              ee_401k_remaining_minor: 550_000,
+              ee_401k_maxed: false,
+              aftertax_401k_minor: 500_000,
+              remaining_415c_minor: 1_200_000,
+              maxed_415c: false,
+            },
+          ],
+          household_hsa: {
+            total_hsa_minor: 700_000,
+            hsa_limit_minor: 875_000,
+            hsa_remaining_minor: 175_000,
+            hsa_maxed: false,
+          },
+        },
       };
 
       if (url.includes('/api/v1/auth/csrf')) {
@@ -883,11 +912,31 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
       expect(screen.getByTestId('ca-high-income-safe-harbor-notice')).toHaveTextContent('California $1M+ AGI rule');
       expect(screen.getByTestId('prior-year-auto-linked-pill')).toHaveTextContent('Auto-linked from Filed Return');
 
+      // Tap all 4 KPI cards and verify next-level drawer + Ask Advisor handoff
+      fireEvent.click(screen.getByTestId('tax-kpi-gross'));
+      expect(screen.getByTestId('tax-kpi-drawer')).toHaveTextContent('Gross Income & AGI Breakdown');
+      fireEvent.click(screen.getByTestId('tax-kpi-liability'));
+      expect(screen.getByTestId('tax-kpi-drawer')).toHaveTextContent('Tax Liability Breakdown');
+      fireEvent.click(screen.getByTestId('tax-kpi-withheld'));
+      expect(screen.getByTestId('tax-kpi-drawer')).toHaveTextContent('Withholding & Safe Harbor Split');
+      fireEvent.click(screen.getByTestId('tax-kpi-net'));
+      expect(screen.getByTestId('tax-kpi-drawer')).toHaveTextContent('Estimated Refund Breakdown');
+
       // Insights tab
       const panel = screen.getByTestId('tax-intelligence-panel');
       expect(panel).toHaveTextContent('24.00%');
       expect(panel).toHaveTextContent('9.30%');
       expect(panel).toHaveTextContent('NIIT ($250k)');
+      expect(screen.queryByRole('radio', { name: 'What-If Sandbox' })).not.toBeInTheDocument();
+
+      // Expand Deduction Strategy & Tax-Advantaged Room cards
+      fireEvent.click(screen.getByRole('button', { name: /Deduction Strategy/i }));
+      expect(screen.getByTestId('tax-deduction-strategy-details')).toHaveTextContent('$31,500');
+      fireEvent.click(screen.getByRole('button', { name: /Tax-Advantaged Room/i }));
+      const roomDetails = screen.getByTestId('tax-advantaged-room-details');
+      expect(roomDetails).toHaveTextContent('Partner A 401(k) Room');
+      expect(roomDetails).toHaveTextContent('$5,500');
+      expect(roomDetails).toHaveTextContent('$6,500');
 
       // Expand Combined Marginal Rates & Bracket Headroom
       fireEvent.click(screen.getByRole('button', { name: /Combined Marginal Rates/i }));
@@ -904,15 +953,6 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
       fireEvent.click(cliffAskBtn!);
       expect(useUiStore.getState().pendingAdvisorPrompt).toContain('NIIT ($250k)');
       expect(onNavigate).toHaveBeenCalledWith('advisor');
-
-      // Switch to What-If Sandbox
-      fireEvent.click(screen.getByRole('radio', { name: 'What-If Sandbox' }));
-      fireEvent.click(screen.getByRole('button', { name: /Max 401\(k\)/i }));
-      await waitFor(() => {
-        expect(scenarioCalls.length).toBeGreaterThan(0);
-      });
-      expect(screen.getByTestId('tax-scenario-sandbox')).toHaveTextContent('$3,500');
-      expect(screen.getByRole('button', { name: /Ask Advisor about this scenario/i })).toBeInTheDocument();
 
       // Switch to Form Trace & tap line for Advisor handoff
       fireEvent.click(screen.getByRole('radio', { name: 'Form Trace' }));

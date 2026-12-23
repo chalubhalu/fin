@@ -10,7 +10,7 @@ from typing import Any
 import pdfplumber
 from pypdf import PdfReader
 
-TAX_PACKET_PARSER_VERSION = 6
+TAX_PACKET_PARSER_VERSION = 7
 
 _LINE_REF_GUARD = r"(?<!from\s)(?<!on\s)(?<!if\s)(?<!than\s)(?<!of\s)(?<!to\s)(?<!enter\s)"
 
@@ -191,6 +191,8 @@ _OFFICIAL_FORM_HEADERS: tuple[str, ...] = (
 def _classify_page_form(page_text: str) -> dict[str, str]:
     low = re.sub(r"\s+", " ", (page_text or "").lower()).strip()
     head = low[:650]
+    tail = low[-500:]
+    top250 = low[:250]
     issuer = _detect_issuer(page_text)
     if any(m in head for m in _COVER_SUMMARY_MARKERS) and not any(h in head for h in _OFFICIAL_FORM_HEADERS):
         return {
@@ -199,6 +201,25 @@ def _classify_page_form(page_text: str) -> dict[str, str]:
             "title": "Tax Return Summary",
             "issuer": issuer,
         }
+    # Official CA Form 540 Side 1–5 often prints "Form 540 2025 Side 2" in the footer while mentioning
+    # "Attach Schedule P (540)" / "Schedule CA (540)" inline. Detect explicit CA 540 side markers BEFORE schedules.
+    is_ca_schedule_header = bool(
+        re.search(
+            r"(?<!attach\s)(?<!see\s)(?<!from\s)(?<!complete\s)(?<!use\s)\b(?:schedule\s+(?:ca|d|p)\s*\(540\)|form\s*5805)\b",
+            top250,
+        )
+    )
+    if not is_ca_schedule_header:
+        if re.search(
+            r"\b(?:form\s*)?540\b[^\n]{0,30}\bside\s*[1-5]\b|\bside\s*[1-5]\b[^\n]{0,30}\b(?:form\s*)?540\b|california\s+resident\s+income\s+tax\s+return",
+            f"{head} {tail}",
+        ):
+            return {
+                "form_type": "CA Form 540",
+                "category_group": "state_return",
+                "title": "California Resident Income Tax Return — Form 540",
+                "issuer": issuer,
+            }
     has_1040_in_head = "form 1040" in head
     has_authentic_540_in_head = "california resident income tax return" in head or "540 side" in head
     for region in (head, low):
@@ -256,7 +277,12 @@ def _extract_tax_line_money(text: str, prefixes: list[str]) -> int:
             rest = text[m.end() :]
             if rest.startswith("\n"):
                 next_line = rest[1:].split("\n", 1)[0][:280]
-                if next_line.strip() and not re.match(r"^\s*(?:line\s*\d+|\d{1,3}[a-z]?\s+[A-Za-z])", next_line, re.IGNORECASE):
+                is_refund_prefix = bool(re.search(r"overpaid|refund", prefix, re.IGNORECASE))
+                if (
+                    next_line.strip()
+                    and not re.match(r"^\s*(?:line\s*\d+|[●■•]?\s*\d{1,3}[a-z]?\s+[A-Za-z])", next_line, re.IGNORECASE)
+                    and not (is_refund_prefix and re.search(r"amount\s+you\s+owe|tax\s+due", next_line, re.IGNORECASE))
+                ):
                     val2 = _extract_rightmost_valid_money(next_line)
                     if val2 != 0:
                         return val2
@@ -300,9 +326,11 @@ def _extract_subdoc_metrics(form_type: str, text: str) -> dict[str, Any]:
                 "ca_total_tax_minor",
                 [
                     r"add\s+line\s*48,\s*line\s*61,\s*line\s*62,\s*and\s+line\s*63",
+                    r"add\s+line\s*48[^\n]{0,70}line\s*63",
                     r"add\s+lines?\s*48[^\n]{0,45}63",
                     r"this\s+is\s+your\s+total\s+tax",
                     r"(?:^|\n)\s*64\s+(?:add\s+line|total\s+tax)",
+                    r"total\s+tax[^\n]{0,40}[●■•]?\s*64\b",
                     r"[●■•]\s*64\b",
                     rf"{_LINE_REF_GUARD}\bline\s*64\b",
                     r"ca\s+total\s+tax",
@@ -611,22 +639,42 @@ def parse_tax_packet(
     fed_withheld = _from_primary_form("Form 1040", "withheld_minor") or _from_additive_forms(("Form W-2",), "fed_withheld_minor") or _extract_tax_line_money(joined_text, [r"federal\s+income\s+tax\s+withheld"])
     fed_est_paid = _from_primary_form("Form 1040", "estimated_paid_minor") or _extract_tax_line_money(joined_text, [r"estimated\s+tax\s+payments"])
     has_1040 = bool(sub_by_form.get("Form 1040"))
+    def _reconcile_refund_vs_owed(refund: int, owed: int, total_tax: int, total_paid: int) -> tuple[int, int]:
+        """Enforce mutual exclusion: a return cannot simultaneously have positive refund and positive amount owed."""
+        if refund > 0 and owed > 0:
+            if total_tax > 0 and total_paid > 0:
+                return (refund, 0) if total_paid >= total_tax else (0, owed)
+            return (refund, 0) if refund >= owed else (0, owed)
+        return (refund, owed)
+
     fed_refund = _from_primary_form("Form 1040", "refund_minor") or _extract_tax_line_money(
         joined_text, [r"federal\s+refund"] if has_1040 else [r"federal\s+refund", r"overpaid"]
     )
     fed_owed = _from_primary_form("Form 1040", "owed_minor") or _extract_tax_line_money(
         joined_text, [r"federal\s+tax\s+owed"] if has_1040 else [r"federal\s+tax\s+owed", r"amount\s+you\s+owe"]
     )
+    fed_refund, fed_owed = _reconcile_refund_vs_owed(fed_refund, fed_owed, fed_total_tax, fed_withheld + fed_est_paid)
 
     ca_agi = _from_primary_form("CA Form 540", "ca_agi_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s+adjusted\s+gross\s+income", r"california\s+agi"])
     ca_taxable = _from_primary_form("CA Form 540", "ca_taxable_income_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s+taxable\s+income"])
-    ca_total_tax = _from_primary_form("CA Form 540", "ca_total_tax_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s*540[^\n]*tax", r"ca\s*total\s*tax", r"total\s*ca\s*tax"])
+    ca_total_tax = _from_primary_form("CA Form 540", "ca_total_tax_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(
+        joined_text,
+        [
+            r"add\s+line\s*48,\s*line\s*61,\s*line\s*62[^\n]{0,40}line\s*63",
+            r"california\s+total\s+tax",
+            r"(?:california|ca\s*540)\s+tax\s+liability",
+            r"ca\s*540[^\n]*tax",
+            r"ca\s*total\s*tax",
+            r"total\s*ca\s*tax",
+        ],
+    )
     if fed_total_tax > 0 and ca_total_tax == fed_total_tax:
         ca_total_tax = 0
     ca_denom_check = ca_agi if ca_agi > 0 else fed_agi
     if ca_denom_check > 0 and ca_total_tax > 0 and (ca_total_tax / float(ca_denom_check)) > 0.15:
         ca_total_tax = 0
     ca_withheld = _from_primary_form("CA Form 540", "ca_withheld_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s+income\s+tax\s+withheld", r"california\s+tax\s+withheld"])
+    ca_est_paid = _from_primary_form("CA Form 540", "ca_estimated_paid_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi)
     ca_refund = _from_primary_form("CA Form 540", "ca_refund_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s+refund"])
     ca_owed = _from_primary_form("CA Form 540", "ca_owed_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s+tax\s+due"])
     ca_line31 = _from_primary_form("CA Form 540", "ca_line31_tax_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi)
@@ -643,6 +691,7 @@ def parse_tax_packet(
                 )
                 if alt_ca > 0 and alt_ca != fed_total_tax and (ca_denom_check == 0 or 0.025 < (alt_ca / float(ca_denom_check)) <= 0.15):
                     ca_total_tax = alt_ca
+    ca_refund, ca_owed = _reconcile_refund_vs_owed(ca_refund, ca_owed, ca_total_tax, ca_withheld + ca_est_paid)
 
     ord_divs = _from_additive_forms(("Form 1099-DIV", "Consolidated 1099"), "ordinary_dividends_minor") or _extract_tax_line_money(joined_text, [r"ordinary\s+dividends"])
     qual_divs = _from_additive_forms(("Form 1099-DIV", "Consolidated 1099"), "qualified_dividends_minor") or _extract_tax_line_money(joined_text, [r"qualified\s+dividends"])

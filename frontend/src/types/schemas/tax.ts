@@ -522,6 +522,55 @@ export const TaxEstimateResponseSchema = z.object({
         .passthrough(),
     )
     .optional(),
+  pretax_401k_minor: z.number().int().optional(),
+  pretax_hsa_minor: z.number().int().optional(),
+  hsa_er_seed_minor: z.number().int().optional(),
+  tax_advantaged_utilization: z
+    .object({
+      tax_year: z.number().int().optional(),
+      per_partner: z
+        .array(
+          z
+            .object({
+              partner_user_id: z.string().optional(),
+              partner_name: z.string().optional(),
+              ee_401k_minor: z.number().int().optional(),
+              ee_401k_limit_minor: z.number().int().optional(),
+              ee_401k_remaining_minor: z.number().int().optional(),
+              ee_401k_maxed: z.boolean().optional(),
+              er_401k_match_minor: z.number().int().optional(),
+              aftertax_401k_minor: z.number().int().optional(),
+              total_415c_minor: z.number().int().optional(),
+              limit_415c_minor: z.number().int().optional(),
+              remaining_415c_minor: z.number().int().optional(),
+              maxed_415c: z.boolean().optional(),
+              hsa_ee_minor: z.number().int().optional(),
+              hsa_er_seed_minor: z.number().int().optional(),
+              health_fsa_minor: z.number().int().optional(),
+              pretax_401k_minor: z.number().int().optional(),
+              limit_401k_minor: z.number().int().optional(),
+              remaining_401k_minor: z.number().int().optional(),
+              mega_backdoor_remaining_minor: z.number().int().optional(),
+            })
+            .passthrough(),
+        )
+        .default([]),
+      household_hsa: z
+        .object({
+          total_hsa_minor: z.number().int().optional(),
+          hsa_ee_minor: z.number().int().optional(),
+          hsa_er_seed_minor: z.number().int().optional(),
+          hsa_limit_minor: z.number().int().optional(),
+          hsa_remaining_minor: z.number().int().optional(),
+          hsa_maxed: z.boolean().optional(),
+        })
+        .passthrough()
+        .optional(),
+      health_fsa_minor: z.number().int().optional(),
+    })
+    .passthrough()
+    .nullable()
+    .optional(),
   fed_regular_tax_minor: z.number().int().optional(),
   fed_ltcg_tax_minor: z.number().int().optional(),
   niit_minor: z.number().int().optional(),

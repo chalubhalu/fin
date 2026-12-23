@@ -83,7 +83,7 @@ def _collect_live_notifications(
                     "title": f"{acc.name} needs re-authentication",
                     "detail": f"{acc.name} requires multi-factor authentication to resume syncing.",
                     "cta_label": "Review Accounts",
-                    "cta_route": "accounts",
+                    "cta_route": f"/accounts/{acc.id}",
                     "cta_action": "navigate",
                     "fingerprint": f"mfa_required:high:{acc.id}",
                     "_is_connected_stale": True,
@@ -98,7 +98,7 @@ def _collect_live_notifications(
                     "title": f"{acc.name} sync error",
                     "detail": f"{acc.name} encountered a sync error and may have outdated balances.",
                     "cta_label": "Review Accounts",
-                    "cta_route": "accounts",
+                    "cta_route": f"/accounts/{acc.id}",
                     "cta_action": "navigate",
                     "fingerprint": f"sync_error:high:{acc.id}",
                     "_is_connected_stale": True,
@@ -113,7 +113,7 @@ def _collect_live_notifications(
                     "title": f"{acc.name} balance is stale",
                     "detail": f"{acc.name} has stale balances or pending updates.",
                     "cta_label": "Review Accounts",
-                    "cta_route": "accounts",
+                    "cta_route": f"/accounts/{acc.id}",
                     "cta_action": "navigate",
                     "fingerprint": f"stale:{health}:{acc.id}",
                     "_is_connected_stale": is_connected,
@@ -145,7 +145,11 @@ def _collect_live_notifications(
             aid = str(act.get("id") or "")
             if not aid:
                 continue
-            route = str(act.get("action_route") or "documents").lstrip("/") or "documents"
+            doc_id = str(act.get("document_id") or "").strip()
+            if doc_id:
+                route = f"/documents/{doc_id}"
+            else:
+                route = str(act.get("action_route") or "documents").lstrip("/") or "documents"
             items.append(
                 {
                     "key": f"pending_action:{aid}",
@@ -181,8 +185,8 @@ def _collect_live_notifications(
                     "severity": "high",
                     "title": f"{yr} filed tax return validation alert",
                     "detail": first_msg,
-                    "cta_label": "Review Taxes",
-                    "cta_route": "tax",
+                    "cta_label": f"Review {yr} Return",
+                    "cta_route": f"/tax/{yr}",
                     "cta_action": "navigate",
                     "fingerprint": f"tax_return_rsi:{yr}:{codes[:80]}",
                     "_is_connected_stale": False,
@@ -210,7 +214,7 @@ def _collect_live_notifications(
                     "title": f"Account QA detected {fail_n} failing check(s)",
                     "detail": f"Continuous Self-QA flagged failing invariant(s): {fail_ids or 'see Account QA'}.",
                     "cta_label": "Run Account QA",
-                    "cta_route": "settings",
+                    "cta_route": "/settings#finance-audit",
                     "cta_action": "navigate",
                     "fingerprint": f"account_qa_fail:{fail_n}:{fail_ids[:80]}",
                     "_is_connected_stale": False,

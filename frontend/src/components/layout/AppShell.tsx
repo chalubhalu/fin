@@ -62,6 +62,7 @@ export function resolveWorkspaceRoute(route: NavRoute): NavRoute {
 interface AppShellProps {
   activeRoute: NavRoute;
   onNavigate: (route: NavRoute) => void;
+  onNavigateDeepLink?: (target: string) => void;
   onSelectTaxYear?: (year: number) => void;
   onSelectAccount?: (accountId: string) => void;
   onPrefetchRoute?: (route: NavRoute) => void;
@@ -110,6 +111,7 @@ const ROUTE_TITLES: Record<NavRoute, string> = {
 export function AppShell({
   activeRoute,
   onNavigate,
+  onNavigateDeepLink,
   onSelectTaxYear,
   onSelectAccount,
   onPrefetchRoute,
@@ -426,7 +428,7 @@ export function AppShell({
               </span>
             )}
 
-            <NotificationBell onNavigate={onNavigate} />
+            <NotificationBell onNavigate={onNavigate} onNavigateDeepLink={onNavigateDeepLink} />
 
             <button
               type="button"
