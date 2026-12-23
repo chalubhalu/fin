@@ -301,6 +301,6 @@ def test_rsi_full_synthetic_household_audit_cashflow_scaling_and_forecast_monoto
 
             # 3) Full 21-check first-principles audit returns 0 failures!
             audit = run_first_principles_audit(db, ctx, scope="household", month=cur_month)
-            assert audit["total_checks"] == 26
+            assert audit["total_checks"] == 27
             assert audit["fail_count"] == 0, [ch for ch in audit["checks"] if ch["status"] == "fail"]
             assert audit["overall_status"] == "pass"

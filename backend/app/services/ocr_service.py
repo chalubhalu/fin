@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import logging
 import shutil
 import subprocess
@@ -97,24 +96,22 @@ def ocr_image_bytes(content: bytes, ext: str = ".png") -> tuple[str, str]:
 
 
 def ocr_pdf_bytes(content: bytes, max_pages: int = 5) -> tuple[str, str]:
-    """Render up to `max_pages` scanned PDF pages to PNG in memory and run local OCR."""
+    """Render up to `max_pages` scanned PDF pages via the spawn-isolated PDFium worker and run local OCR."""
     if not content:
         return ("", "unavailable")
     try:
-        import pdfplumber
+        from app.services.pdf_render_worker import pdfium_render_pages_for_ocr
+        from app.services.rag_preview import _run_pdfium_isolated
 
+        png_pages = _run_pdfium_isolated(pdfium_render_pages_for_ocr, content, max(1, int(max_pages)), 2.0)
         pages_text: list[str] = []
         last_engine = "unavailable"
-        with pdfplumber.open(io.BytesIO(content)) as pdf:
-            for page in pdf.pages[: max(1, max_pages)]:
-                img = page.to_image(resolution=150).original
-                buf = io.BytesIO()
-                img.save(buf, format="PNG")
-                txt, engine = ocr_image_bytes(buf.getvalue(), ext=".png")
-                if engine != "unavailable":
-                    last_engine = engine
-                if txt:
-                    pages_text.append(txt)
+        for png_bytes in png_pages:
+            txt, engine = ocr_image_bytes(png_bytes, ext=".png")
+            if engine != "unavailable":
+                last_engine = engine
+            if txt:
+                pages_text.append(txt)
         return ("\n\n".join(pages_text).strip(), last_engine)
     except Exception as exc:
         logger.debug("PDF OCR fallback failed: %s", exc)

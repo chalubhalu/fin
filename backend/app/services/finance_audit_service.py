@@ -56,7 +56,7 @@ def run_first_principles_audit(
     scope: ScopeType = "household",
     month: str | None = None,
 ) -> dict[str, Any]:
-    """Run all 26 deterministic first-principles financial checks across Net Worth, Portfolio, Cashflow, Tax, Forecast, Goals, Vault, Ledger, and Advisor."""
+    """Run all 27 deterministic first-principles financial & runtime safety checks across Net Worth, Portfolio, Cashflow, Tax, Forecast, Goals, Vault, Ledger, Advisor, and Process Isolation."""
     if scope not in ("household", "mine", "partner"):
         raise ApiError("VALIDATION_ERROR", "Invalid scope, expected household, mine, or partner.", status_code=422)
 
@@ -922,6 +922,44 @@ def run_first_principles_audit(
             remediation="Resolve active RSI invariant warnings before relying on affected Advisor metrics."
             if adv_status != "pass"
             else "",
+        )
+    )
+
+    # 27. process_isolation_and_watchdog_invariants
+    from app.routers.health import read_watchdog_telemetry
+
+    wd = read_watchdog_telemetry()
+    in_proc_pdfium = bool(wd.get("in_process_pdfium_loaded"))
+    wd_supervised = bool(wd.get("supervised"))
+    wd_restarts_1h = int(wd.get("restarts_last_hour") or 0)
+    wd_hb_age = wd.get("heartbeat_age_seconds")
+    if in_proc_pdfium:
+        wd_status = "fail"
+        wd_detail = "IN_PROCESS_PDFIUM_LOADED: pypdfium2 is loaded inside the parent server process."
+        wd_rem = "Ensure all PDFium calls run exclusively inside spawn-isolated pdf_render_worker.py."
+    elif wd_supervised and wd_restarts_1h > 3:
+        wd_status = "warn"
+        wd_detail = f"WATCHDOG_CRASH_LOOP: Watchdog recorded {wd_restarts_1h} restart(s) in the last hour."
+        wd_rem = "Inspect recent_events in /api/v1/system/watchdog and server logs for recurring crash root cause."
+    elif wd_supervised and wd_hb_age is not None and float(wd_hb_age) > 90.0:
+        wd_status = "warn"
+        wd_detail = f"WATCHDOG_STALE_HEARTBEAT: Watchdog heartbeat is {wd_hb_age}s old (> 90s)."
+        wd_rem = "Verify scripts/fin_watchdog.py supervisor is running cleanly."
+    else:
+        wd_status = "pass"
+        sup_lbl = "supervised" if wd_supervised else "unsupervised"
+        wd_detail = f"Zero in-process PDFium loaded; server runtime healthy ({sup_lbl})."
+        wd_rem = ""
+    checks.append(
+        _check_dto(
+            check_id="process_isolation_and_watchdog_invariants",
+            pillar="system",
+            title="Process Isolation & Self-Healing Watchdog Invariants",
+            status=wd_status,
+            detail=wd_detail,
+            expected_minor=0,
+            actual_minor=1 if in_proc_pdfium else (wd_restarts_1h if wd_status == "warn" else 0),
+            remediation=wd_rem,
         )
     )
 

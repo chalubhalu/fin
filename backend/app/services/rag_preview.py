@@ -87,26 +87,23 @@ def ensure_tax_packet_parsed(
         isinstance(cached, dict)
         and int(cached.get("parser_version") or 1) >= TAX_PACKET_PARSER_VERSION
         and isinstance(cached.get("sub_documents"), list)
-        and cached.get("sub_documents")
     ):
         return cached
 
     content_bytes = bytes(doc.raw_content) if doc.raw_content else None
-    extracted_text = ""
-    if content_bytes:
+    extracted_text = "\n".join(
+        c.content
+        for c in db.scalars(
+            select(DocumentChunk)
+            .where(and_(DocumentChunk.document_id == doc.id, DocumentChunk.source_type == "document_text"))
+            .order_by(DocumentChunk.chunk_index.asc())
+        )
+    )
+    if not extracted_text and content_bytes:
         try:
             extracted_text = extract_document_text(doc.filename, content_bytes)
         except Exception:
             extracted_text = ""
-    if not extracted_text:
-        extracted_text = "\n".join(
-            c.content
-            for c in db.scalars(
-                select(DocumentChunk)
-                .where(and_(DocumentChunk.document_id == doc.id, DocumentChunk.source_type == "document_text"))
-                .order_by(DocumentChunk.chunk_index.asc())
-            )
-        )
     pkt = parse_tax_packet(doc.filename, content_bytes, extracted_text, document_title=doc.title)
     stripped = strip_subdoc_full_text(pkt)
     existing["tax_year"] = pkt["tax_year"]

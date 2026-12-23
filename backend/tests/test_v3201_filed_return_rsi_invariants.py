@@ -201,9 +201,9 @@ def test_v2_cached_packet_auto_repairs_audit_21_checks_and_advisor_labels(tmp_pa
             assert repaired["actuals"]["fed_wages_minor"] == 34_000_000
             assert repaired["actuals"]["fed_total_tax_minor"] == 6_300_000
 
-            # 26-check audit passes on clean repaired return
+            # 27-check audit passes on clean repaired return
             audit_ok = run_first_principles_audit(db, ctx, scope="household")
-            assert audit_ok["total_checks"] == 26
+            assert audit_ok["total_checks"] == 27
             fr_chk = next(ch for ch in audit_ok["checks"] if ch["id"] == "filed_tax_returns_invariants")
             assert fr_chk["status"] == "pass"
 

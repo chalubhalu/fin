@@ -224,7 +224,7 @@ def test_checks_23_24_26_vault_ledger_credit_and_advisor_rsi_guardrails(tmp_path
 
             # 1. Clean baseline: 26 checks, all pass, and Advisor includes RSI Guardrails in all presets
             audit_clean = run_first_principles_audit(db, ctx, scope="household")
-            assert audit_clean["total_checks"] == 26
+            assert audit_clean["total_checks"] == 27
             assert audit_clean["fail_count"] == 0
             for preset in ("all", "tax", "portfolio", "cashflow", "retirement", "documents"):
                 ctx_txt, _tags, _srcs, metrics = build_financial_context_snapshot(
@@ -344,7 +344,7 @@ def test_checks_23_24_26_vault_ledger_credit_and_advisor_rsi_guardrails(tmp_path
 
             # 4. Verify Audit Checks #23, #24, #26 fail and Advisor rsi_guardrails surfaces verbatim warnings
             audit_bad = run_first_principles_audit(db, ctx, scope="household")
-            assert audit_bad["total_checks"] == 26
+            assert audit_bad["total_checks"] == 27
             chk_map = {ch["id"]: ch for ch in audit_bad["checks"]}
             assert chk_map["vault_document_integrity_invariants"]["status"] == "fail"
             assert chk_map["ledger_transactions_and_credit_invariants"]["status"] == "fail"

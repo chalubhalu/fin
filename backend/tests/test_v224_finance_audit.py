@@ -74,9 +74,9 @@ def test_finance_audit_passes_all_12_checks_on_healthy_vault(tmp_path: Path) -> 
         assert body["overall_status"] == "pass"
         assert body["fail_count"] == 0
         assert body["warn_count"] == 0
-        assert body["passed_count"] == 26
+        assert body["passed_count"] == 27
         assert body["score_pct"] == 100.0
-        assert len(body["checks"]) == 26
+        assert len(body["checks"]) == 27
         assert chk_id != brok_id
 
 
