@@ -1298,7 +1298,30 @@ def build_financial_context_snapshot(
             ):
                 chunks_by_doc.setdefault(ch.document_id, []).append(ch)
 
-        total_budget = 14_000
+        doc_explicit_hit = any(
+            kw in q_low
+            for kw in (
+                "document",
+                "vault",
+                "pdf",
+                "return",
+                "1040",
+                "540",
+                "trust",
+                "estate",
+                "will",
+                "paystub",
+                "w-2",
+                "w2",
+                "statement",
+                "spreadsheet",
+                "xlsx",
+                "policy",
+                "note",
+            )
+        )
+        total_budget = 16_000 if (preset == "documents" or doc_explicit_hit) else 4_000
+        per_doc_cap = 4_000 if total_budget >= 16_000 else 1_500
         used_chars = 0
         for dk in selected_ids:
             if used_chars >= total_budget:
@@ -1324,7 +1347,7 @@ def build_financial_context_snapshot(
             elif snips:
                 parts.append(" | ".join(snips))
 
-            remaining = min(3_500, total_budget - used_chars)
+            remaining = min(per_doc_cap, total_budget - used_chars)
             rich_text = "\n".join(parts)[:remaining] if parts else primary_snip[:remaining]
             used_chars += len(rich_text)
             entry["section_label"] = combined_sec
@@ -1696,17 +1719,108 @@ def _build_structured_meta(
     }
 
 
+def _clean_vault_snippet(raw: str, limit: int = 160) -> str:
+    """Strip raw Python dict repr (e.g. tax_packet={...}) and truncate cleanly at word boundaries."""
+    txt = str(raw or "")
+    # Strip key={...} or raw {...} dict fragments
+    txt = re.sub(r"\b[a-zA-Z_][a-zA-Z0-9_]*\s*=\s*\{.*", "", txt, flags=re.DOTALL)
+    txt = re.sub(r"\{['\"][^}]*", "", txt)
+    txt = re.sub(r"\s+", " ", txt).strip(" -,:;|")
+    if not txt:
+        return "Indexed in local Vault."
+    if len(txt) <= limit:
+        return txt
+    cut = txt[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return (cut or txt[:limit]) + "…"
+
+
 def _build_deterministic_fallback_answer(
     *,
     query: str,
     metrics: dict[str, Any],
     citations: list[dict[str, Any]],
 ) -> str:
-    """Concise, zero-filler deterministic summary with inline [1], [2] citations when Local AI is offline."""
-    _ = query
+    """Query-aware, zero-filler deterministic summary with inline [1], [2] citations when Local AI is offline."""
+    ql = (query or "").lower()
     idx_by_route = {str(c.get("route") or ""): int(c["index"]) for c in citations if c.get("source_kind") == "ledger" and c.get("index")}
-    rows: list[tuple[str, str]] = []
+    tx = metrics.get("tax") if isinstance(metrics.get("tax"), dict) else None
+    fc = metrics.get("forecast") if isinstance(metrics.get("forecast"), dict) else None
+    mc = metrics.get("monte_carlo") if isinstance(metrics.get("monte_carlo"), dict) else None
 
+    tax_cite = f" [{idx_by_route['/tax']}]" if "/tax" in idx_by_route else ""
+    plan_cite = f" [{idx_by_route['/forecast']}]" if "/forecast" in idx_by_route else ""
+
+    lines: list[str] = []
+
+    # 1. Mega Backdoor / 401(k) / HSA / Tax-Advantaged Room query
+    if tx is not None and any(kw in ql for kw in ("mega backdoor", "401k", "401(k)", "415(c)", "hsa", "tax-advantaged", "contribution room")):
+        util = tx.get("tax_advantaged_utilization") or {}
+        partners = util.get("partners") or []
+        hh_hsa = util.get("household_hsa") or {}
+        lines.append(f"**{tx.get('tax_year', date.today().year)} Tax-Advantaged Contribution Room**{tax_cite}")
+        for p in partners:
+            pname = str(p.get("display_name") or "Partner")
+            ee_rem = int(p.get("remaining_401k_ee_minor") or 0)
+            tot_rem = int(p.get("remaining_415c_minor") or 0)
+            mbdr_rem = max(0, tot_rem - ee_rem) if int(p.get("aftertax_401k_minor") or 0) > 0 else 0
+            lines.append(
+                f"- **{pname}:** 401(k) EE remaining **{_fmt_usd(ee_rem)}**; "
+                f"415(c) total remaining **{_fmt_usd(tot_rem)}**"
+                + (f" (Mega Backdoor Roth room **{_fmt_usd(mbdr_rem)}** — after-tax, grows tax-free, does not reduce current-year taxable income)" if mbdr_rem > 0 else "")
+            )
+        if hh_hsa:
+            lines.append(
+                f"- **Household HSA:** Remaining **{_fmt_usd(hh_hsa.get('remaining_minor'))}** "
+                f"({_fmt_usd(hh_hsa.get('total_hsa_minor'))} of {_fmt_usd(hh_hsa.get('limit_minor'))} limit)"
+            )
+        return "\n".join(lines).strip()
+
+    # 2. Tax Cliffs / Safe Harbor / Tax Strategy query
+    if tx is not None and any(kw in ql for kw in ("cliff", "safe harbor", "mhsa", "niit", "withhold", "w-4", "tax")):
+        yr = tx.get("tax_year", date.today().year)
+        due = int(tx.get("net_balance_due_minor") or 0)
+        bal_str = f"Est. Net Refund **{_fmt_usd(abs(due))}**" if due < 0 else f"Est. Balance Due **{_fmt_usd(due)}**"
+        lines.append(
+            f"**{yr} Tax Position:** Total Liability **{_fmt_usd(tx.get('total_liability_minor'))}**, "
+            f"Projected Withheld **{_fmt_usd(tx.get('projected_total_withheld_minor'))}**, "
+            f"{bal_str}, Safe-Harbor Gap **{_fmt_usd(tx.get('safe_harbor_gap_minor'))}**{tax_cite}"
+        )
+        crit_cliffs = [c for c in (tx.get("cliff_radar") or []) if str(c.get("priority") or "critical") != "reference"]
+        if crit_cliffs:
+            lines.append("\n**Active Cliffs & Critical Shifts:**")
+            for c in crit_cliffs[:4]:
+                hr = int(c.get("headroom_minor") or 0)
+                hr_txt = f" (headroom {_fmt_usd(hr)})" if hr > 0 else ""
+                lines.append(f"- **{c.get('label')}** [{c.get('status')}]{hr_txt}: {c.get('detail')}")
+        return "\n".join(lines).strip()
+
+    # 3. Plan / Forecast / Monte Carlo / P90 / DRIP / Retirement query
+    if fc is not None and any(kw in ql for kw in ("plan", "forecast", "monte carlo", "p90", "p50", "p10", "drip", "retire", "horizon", "milestone")):
+        hz = int(fc.get("horizon_years") or 30)
+        h10 = fc.get("historical_10y_model") or {}
+        reinv = int(fc.get("projected_reinvested_dividends_minor") or (fc.get("assumptions_summary") or {}).get("projected_reinvested_dividends_minor") or 0)
+        lines.append(
+            f"**{hz}-Year Plan Projection:** Starting **{_fmt_usd(fc.get('starting_net_worth_minor'))}** → "
+            f"Ending Nominal **{_fmt_usd(fc.get('ending_nominal_net_worth_minor'))}** "
+            f"(Real **{_fmt_usd(fc.get('ending_real_net_worth_minor'))}**){plan_cite}"
+        )
+        if h10:
+            lines.append(
+                f"- **10Y Return Model ({h10.get('basis', '10y_weighted_asset_mix')}):** "
+                f"Holdings 10Y Mix **{int(h10.get('weighted_return_10y_bps') or 0) / 100:.2f}%** vs "
+                f"Benchmark Proxy **{int(h10.get('benchmark_return_10y_bps') or h10.get('weighted_return_10y_bps') or 0) / 100:.2f}%**, "
+                f"Projected DRIP Gain **{_fmt_usd(reinv)}**"
+            )
+        if mc is not None:
+            lines.append(
+                f"- **Monte Carlo ({hz}y Real Terminal):** P10 **{_fmt_usd(mc.get('final_p10_minor'))}**, "
+                f"P50 **{_fmt_usd(mc.get('final_p50_minor'))}**, P90 **{_fmt_usd(mc.get('final_p90_minor'))}** "
+                f"(P90−P50 spread **{_fmt_usd(mc.get('p90_spread_minor'))}**)"
+            )
+        return "\n".join(lines).strip()
+
+    # 4. General financial snapshot fallback
+    rows: list[tuple[str, str]] = []
     nw = metrics.get("net_worth")
     if isinstance(nw, dict):
         cite = f" [{idx_by_route['/accounts']}]" if "/accounts" in idx_by_route else ""
@@ -1721,12 +1835,9 @@ def _build_deterministic_fallback_answer(
         cite = f" [{idx_by_route['/cashflow']}]" if "/cashflow" in idx_by_route else ""
         sr_pct = round(int(cf.get("savings_rate_bps") or 0) / 100.0, 1)
         rows.append(("Cashflow", f"Net **{_fmt_usd(cf.get('net_cashflow_minor'))}** ({sr_pct}% savings){cite}"))
-    tx = metrics.get("tax")
-    if isinstance(tx, dict):
-        cite = f" [{idx_by_route['/tax']}]" if "/tax" in idx_by_route else ""
-        rows.append((f"Taxes ({tx.get('tax_year', date.today().year)})", f"Est. **{_fmt_usd(tx.get('total_liability_minor'))}**{cite}"))
+    if tx is not None:
+        rows.append((f"Taxes ({tx.get('tax_year', date.today().year)})", f"Est. **{_fmt_usd(tx.get('total_liability_minor'))}**{tax_cite}"))
 
-    lines: list[str] = []
     if rows:
         lines.append("| Metric | Value |")
         lines.append("| --- | --- |")
@@ -1744,7 +1855,8 @@ def _build_deterministic_fallback_answer(
     if doc_cits:
         top_c = doc_cits[0]
         cite = f" [{top_c['index']}]" if top_c.get("index") else ""
-        lines.append(f"\n**Vault match:** {top_c.get('title')} — {str(top_c.get('snippet') or '')[:160]}{cite}")
+        clean_snip = _clean_vault_snippet(str(top_c.get("snippet") or ""), 160)
+        lines.append(f"\n**Vault match:** {top_c.get('title')} — {clean_snip}{cite}")
 
     return "\n".join(lines).strip() or "No matching local ledger or document data found."
 

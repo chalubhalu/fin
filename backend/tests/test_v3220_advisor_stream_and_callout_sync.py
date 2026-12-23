@@ -262,8 +262,9 @@ def test_sse_stream_keepalive_error_wrapping_and_num_ctx_16384(
     )
     assert res is not None
     assert res[0] == "Synthetic answer."
-    assert captured_bodies[0]["options"]["num_ctx"] == 16384
-    assert captured_bodies[0]["options"]["num_predict"] == 1024
+    assert captured_bodies[0]["options"]["num_ctx"] == 24576
+    assert captured_bodies[0]["options"]["num_predict"] == 2048
+    assert captured_bodies[0]["think"] is False
     assert captured_bodies[0]["keep_alive"] == "15m"
 
     # 2. Verify SSE keepalive heartbeat & clean event: error wrapping on producer exception

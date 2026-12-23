@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import os
 import re
 import shutil
@@ -20,6 +21,8 @@ import httpx
 
 from app.errors import ApiError
 from app.services.egress_monitor import egress_monitor
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_LLM_MODEL = "gemma4:e4b"
 RECOMMENDED_LOCAL_MODELS: tuple[dict[str, str], ...] = (
@@ -722,8 +725,9 @@ class LocalLlmManager:
                 "model": eff.model,
                 "messages": chat_messages,
                 "stream": False,
+                "think": False,
                 "keep_alive": "15m",
-                "options": {"num_ctx": 16384, "num_predict": 1024, "temperature": 0.25},
+                "options": {"num_ctx": 24576, "num_predict": 2048, "temperature": 0.25},
             }
             provider_tag = "ollama"
         elif eff.provider == "openai_compat":
@@ -772,6 +776,13 @@ class LocalLlmManager:
             if eff.provider == "ollama":
                 msg = data.get("message") or {}
                 text = str(msg.get("content") or "").strip()
+                thinking_text = str(msg.get("thinking") or "").strip()
+                if not text and thinking_text:
+                    logger.warning(
+                        "Ollama model %s emitted %d chars of thinking without content despite think=False.",
+                        eff.model,
+                        len(thinking_text),
+                    )
             else:
                 choices = data.get("choices") or []
                 msg = (choices[0] or {}).get("message") if choices else {}
@@ -822,8 +833,9 @@ class LocalLlmManager:
                 "model": eff.model,
                 "messages": chat_messages,
                 "stream": True,
+                "think": False,
                 "keep_alive": "15m",
-                "options": {"num_ctx": 16384, "num_predict": 1024, "temperature": 0.25},
+                "options": {"num_ctx": 24576, "num_predict": 2048, "temperature": 0.25},
             }
             provider_tag = "ollama"
         elif eff.provider == "openai_compat":
@@ -848,6 +860,7 @@ class LocalLlmManager:
 
         read_timeout = max(float(timeout_seconds if timeout_seconds is not None else eff.timeout_seconds), 90.0)
         yielded_any = False
+        thinking_chars_seen = 0
         bytes_seen = 0
         try:
             with httpx.Client(
@@ -891,6 +904,9 @@ class LocalLlmManager:
                                 self._set_last_error(str(obj["error"]))
                                 return
                             msg = obj.get("message") or {}
+                            thinking_delta = str(msg.get("thinking") or "")
+                            if thinking_delta:
+                                thinking_chars_seen += len(thinking_delta)
                             delta = str(msg.get("content") or "")
                             if delta:
                                 yielded_any = True
@@ -925,6 +941,12 @@ class LocalLlmManager:
             if yielded_any:
                 self._set_last_error(None)
             else:
+                if thinking_chars_seen > 0:
+                    logger.warning(
+                        "Ollama stream for %s emitted %d chars of thinking without content despite think=False.",
+                        eff.model,
+                        thinking_chars_seen,
+                    )
                 self._set_last_error("Local LLM returned an empty response.")
         except httpx.TimeoutException:
             self._set_last_error(f"Local LLM timed out after {int(read_timeout)}s ({eff.model}).")
