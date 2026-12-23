@@ -1378,7 +1378,9 @@ export function ForecastPage({
                     <button
                       type="button"
                       onClick={() => {
-                        useUiStore.getState().setPendingAdvisorPrompt(strategy.advisor_prompt);
+                        useUiStore.getState().setPendingAdvisorPrompt(
+                          `${strategy.advisor_prompt} Quantify with my exact household net worth, 10Y holdings return mix, and Monte Carlo P10/P50/P90 figures, rank 2–4 concrete levers by dollar impact, and call out key tradeoffs.`,
+                        );
                         if (onNavigate) {
                           onNavigate('advisor');
                         } else {

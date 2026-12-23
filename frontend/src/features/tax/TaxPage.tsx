@@ -56,7 +56,8 @@ export function TaxPage({
   const setPendingAdvisorPrompt = useUiStore((s) => s.setPendingAdvisorPrompt);
 
   const askTaxAdvisor = (prompt: string) => {
-    setPendingAdvisorPrompt(prompt);
+    const strategicPrompt = `${prompt} Quantify with my exact household dollar figures, rank 2–4 concrete levers by dollar/tax impact, and call out key tradeoffs.`;
+    setPendingAdvisorPrompt(strategicPrompt);
     onNavigate?.('advisor');
   };
 

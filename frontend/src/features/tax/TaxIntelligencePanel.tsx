@@ -28,7 +28,8 @@ export function TaxIntelligencePanel({
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const askAdvisor = (prompt: string) => {
-    setPendingAdvisorPrompt(prompt);
+    const strategicPrompt = `${prompt} Quantify with my exact household dollar figures, rank 2–4 concrete levers by dollar/tax impact, and call out key tradeoffs.`;
+    setPendingAdvisorPrompt(strategicPrompt);
     onNavigate?.('advisor');
   };
 

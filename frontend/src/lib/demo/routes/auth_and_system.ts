@@ -200,7 +200,7 @@ export function handleAuthAndSystemDemoRoute(ctx: DemoRouteContext): unknown {
 
   if (pathname === '/api/v1/system/deployment-status') {
     return {
-      version: '3.23.8',
+      version: '3.23.9',
       deployment_mode: 'local',
       remote_proxy: 'none',
       public_origin: null,
@@ -276,7 +276,7 @@ export function handleAuthAndSystemDemoRoute(ctx: DemoRouteContext): unknown {
         created_at: new Date().toISOString(),
         size_bytes: 1_268_400,
         db_sha256: `9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08`,
-        app_version: '3.23.8',
+        app_version: '3.23.9',
         encrypted_verified: true,
       };
       demoState.vaultBackups = [created, ...demoState.vaultBackups];
@@ -313,7 +313,7 @@ export function handleAuthAndSystemDemoRoute(ctx: DemoRouteContext): unknown {
         found?.db_sha256 ||
         '7f4c9a1e2b8d5f0a3c6e9b1d4f7a2c5e8b0d3f6a9c2e5b8d1f4a7c0e3b6d9f2a',
       encrypted_db: true,
-      app_version: '3.23.8',
+      app_version: '3.23.9',
       created_at: found?.created_at ?? new Date().toISOString(),
     };
     return res;
