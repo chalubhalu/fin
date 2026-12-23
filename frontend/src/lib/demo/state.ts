@@ -116,6 +116,44 @@ export const demoState = {
     recurrence_hint: string;
     fingerprint: string;
   }>,
+  advisorMemories: [
+    {
+      id: 'demo-mem-1',
+      category: 'tax_strategy',
+      memory_key: 'ca_safe_harbor_prefer_withholding',
+      content: 'Prefer adjusting W-4 withholding over quarterly estimated payments to meet CA 90% safe harbor.',
+      confidence: 1.0,
+      source_kind: 'user_explicit',
+      source_thread_id: 'demo-thread-tax-2026',
+      is_pinned: true,
+      created_at: '2026-11-28T18:00:00Z',
+      updated_at: '2026-11-28T18:00:00Z',
+    },
+    {
+      id: 'demo-mem-2',
+      category: 'goal',
+      memory_key: 'fi_target_age_55',
+      content: 'Target financial independence by age 55 with $4.8M real net worth.',
+      confidence: 0.95,
+      source_kind: 'conversation',
+      source_thread_id: 'demo-thread-portfolio',
+      is_pinned: false,
+      created_at: '2026-11-27T12:00:00Z',
+      updated_at: '2026-11-27T12:00:00Z',
+    },
+    {
+      id: 'demo-mem-3',
+      category: 'preference',
+      memory_key: 'cash_buffer_6m',
+      content: 'Keep at least 6 months of core living expenses in liquid HYSA/MMF cash.',
+      confidence: 0.9,
+      source_kind: 'conversation',
+      source_thread_id: null,
+      is_pinned: false,
+      created_at: '2026-11-26T09:00:00Z',
+      updated_at: '2026-11-26T09:00:00Z',
+    },
+  ],
   advisorThreads: [
     {
       id: 'demo-thread-tax-2026',

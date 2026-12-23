@@ -24,6 +24,12 @@ from app.services.advisor_chat_service import (
     send_thread_message,
     update_thread,
 )
+from app.services.advisor_memory_service import (
+    delete_memory,
+    list_memories,
+    update_memory,
+    upsert_memory,
+)
 from app.services.advisor_service import generate_recommendations
 from app.services.pending_actions_service import (
     create_custom_checklist_task,
@@ -344,3 +350,87 @@ def post_checklist_custom_endpoint(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return create_custom_checklist_task(db, ctx, **payload.model_dump())
+
+
+class AdvisorMemoryCreateRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=600)
+    category: Literal[
+        "goal",
+        "preference",
+        "risk_tolerance",
+        "tax_strategy",
+        "career_income",
+        "family",
+        "decision",
+        "fact",
+    ] = "fact"
+    is_pinned: bool = False
+    scope: Literal["household", "private"] = "household"
+
+
+class AdvisorMemoryUpdateRequest(BaseModel):
+    content: str | None = Field(default=None, min_length=1, max_length=600)
+    category: Literal[
+        "goal",
+        "preference",
+        "risk_tolerance",
+        "tax_strategy",
+        "career_income",
+        "family",
+        "decision",
+        "fact",
+    ] | None = None
+    is_pinned: bool | None = None
+
+
+@router.get("/advisor/memories")
+def get_advisor_memories(
+    scope: str = Query(default="household"),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return {"memories": list_memories(db, ctx, scope=scope)}
+
+
+@router.post("/advisor/memories", status_code=201)
+def post_advisor_memory(
+    payload: AdvisorMemoryCreateRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return upsert_memory(
+        db,
+        ctx,
+        category=payload.category,
+        content=payload.content,
+        source_kind="user_explicit",
+        confidence=1.0,
+        is_pinned=payload.is_pinned,
+        scope=payload.scope,
+    )
+
+
+@router.patch("/advisor/memories/{memory_id}")
+def patch_advisor_memory(
+    memory_id: str,
+    payload: AdvisorMemoryUpdateRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return update_memory(
+        db,
+        ctx,
+        memory_id,
+        content=payload.content,
+        category=payload.category,
+        is_pinned=payload.is_pinned,
+    )
+
+
+@router.delete("/advisor/memories/{memory_id}")
+def delete_advisor_memory(
+    memory_id: str,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return delete_memory(db, ctx, memory_id)

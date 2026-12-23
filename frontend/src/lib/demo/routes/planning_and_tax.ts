@@ -289,6 +289,54 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
     };
   }
 
+  if (pathname === '/api/v1/advisor/memories' && method === 'GET') {
+    const sorted = [...demoState.advisorMemories].sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned));
+    return { memories: sorted };
+  }
+
+  if (pathname === '/api/v1/advisor/memories' && method === 'POST') {
+    const body = (options?.body ?? {}) as { content?: string; category?: string; is_pinned?: boolean };
+    const now = new Date().toISOString();
+    const content = (body.content ?? '').trim();
+    const created = {
+      id: `demo-mem-${Date.now()}`,
+      category: body.category ?? 'preference',
+      memory_key: `custom_${Date.now()}`,
+      content,
+      confidence: 1.0,
+      source_kind: 'user_explicit',
+      source_thread_id: null,
+      is_pinned: Boolean(body.is_pinned),
+      created_at: now,
+      updated_at: now,
+    };
+    demoState.advisorMemories.unshift(created);
+    return created;
+  }
+
+  const memMatch = pathname.match(/^\/api\/v1\/advisor\/memories\/([^/]+)$/);
+  if (memMatch) {
+    const memId = decodeURIComponent(memMatch[1]!);
+    const idx = demoState.advisorMemories.findIndex((m) => m.id === memId);
+    if (method === 'PATCH' && idx >= 0) {
+      const body = (options?.body ?? {}) as { content?: string; category?: string; is_pinned?: boolean };
+      const existing = demoState.advisorMemories[idx]!;
+      const updated = {
+        ...existing,
+        ...(body.content !== undefined ? { content: body.content } : {}),
+        ...(body.category !== undefined ? { category: body.category } : {}),
+        ...(body.is_pinned !== undefined ? { is_pinned: body.is_pinned } : {}),
+        updated_at: new Date().toISOString(),
+      };
+      demoState.advisorMemories[idx] = updated;
+      return updated;
+    }
+    if (method === 'DELETE' && idx >= 0) {
+      demoState.advisorMemories.splice(idx, 1);
+      return { deleted: true, id: memId };
+    }
+  }
+
   if (pathname === '/api/v1/advisor/threads' && method === 'GET') {
     return { threads: demoState.advisorThreads };
   }

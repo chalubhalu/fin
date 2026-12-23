@@ -3,12 +3,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUp,
   ArrowUpRight,
+  Brain,
   Check,
   Copy,
   History,
   ListTodo,
   MessageSquare,
   Pencil,
+  Pin,
   Plus,
   Search,
   Square,
@@ -16,6 +18,10 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../../lib/api-client';
+import {
+  AdvisorMemoriesResponseSchema,
+  AdvisorMemorySchema,
+} from '../../types/schemas/advisor';
 import {
   AdvisorPromptsResponseSchema,
   AdvisorRegenerateResponseSchema,
@@ -124,6 +130,9 @@ export function AdvisorChatPanel({
   const [renameText, setRenameText] = useState('');
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryDraft, setMemoryDraft] = useState('');
+  const [memoryCategory, setMemoryCategory] = useState<'goal' | 'preference' | 'tax_strategy' | 'risk_tolerance' | 'decision'>('preference');
   const [tasksOpen, setTasksOpen] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [addedActionIds, setAddedActionIds] = useState<Record<string, boolean>>({});
@@ -169,6 +178,50 @@ export function AdvisorChatPanel({
       apiRequest(`/api/v1/advisor/threads/${encodeURIComponent(activeThreadId!)}`, {
         schema: AdvisorThreadDetailResponseSchema,
       }),
+  });
+
+  const memoriesQuery = useQuery({
+    queryKey: ['advisor', 'memories', scope],
+    queryFn: () =>
+      apiRequest(`/api/v1/advisor/memories?scope=${scope}`, {
+        schema: AdvisorMemoriesResponseSchema,
+      }),
+    retry: false,
+  });
+
+  const addMemoryMutation = useMutation({
+    mutationFn: (payload: { content: string; category: string; scope: ViewScope }) =>
+      apiRequest('/api/v1/advisor/memories', {
+        method: 'POST',
+        body: payload,
+        schema: AdvisorMemorySchema,
+      }),
+    onSuccess: () => {
+      setMemoryDraft('');
+      void queryClient.invalidateQueries({ queryKey: ['advisor', 'memories'] });
+    },
+  });
+
+  const patchMemoryMutation = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: { is_pinned?: boolean; content?: string; category?: string } }) =>
+      apiRequest(`/api/v1/advisor/memories/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body,
+        schema: AdvisorMemorySchema,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['advisor', 'memories'] });
+    },
+  });
+
+  const deleteMemoryMutation = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest(`/api/v1/advisor/memories/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['advisor', 'memories'] });
+    },
   });
 
   const createThread = useMutation({
@@ -408,16 +461,17 @@ export function AdvisorChatPanel({
       className="pt-1.5 sm:pt-1 h-[calc(100dvh-11rem-env(safe-area-inset-bottom))] md:h-[calc(100dvh-9rem)] flex flex-col max-w-[760px] mx-auto w-full"
     >
       {/* Sleek Minimal Header */}
-      <header className="shrink-0 flex items-center justify-between gap-2 pt-1 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+      <header className="shrink-0 flex items-center justify-between gap-1.5 pt-1 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             data-testid="advisor-history-toggle"
             onClick={() => {
               setHistoryOpen((prev) => !prev);
+              setMemoryOpen(false);
               setTasksOpen(false);
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 min-h-[36px] text-xs font-medium cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1 rounded-lg border px-2 sm:px-2.5 py-1.5 min-h-[36px] text-xs font-medium cursor-pointer shrink-0"
             style={{
               borderColor: historyOpen ? 'var(--brand-primary)' : 'var(--border-subtle)',
               backgroundColor: historyOpen ? 'var(--brand-subtle)' : 'var(--bg-surface)',
@@ -428,7 +482,7 @@ export function AdvisorChatPanel({
             <span>History</span>
           </button>
           <span
-            className="text-xs font-medium truncate px-1.5"
+            className="hidden sm:inline text-xs font-medium truncate px-1.5"
             style={{ color: 'var(--text-secondary)' }}
           >
             {activeThreadData?.thread.title ?? 'New Conversation'}
@@ -436,6 +490,24 @@ export function AdvisorChatPanel({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            data-testid="advisor-memory-toggle"
+            onClick={() => {
+              setMemoryOpen((prev) => !prev);
+              setHistoryOpen(false);
+              setTasksOpen(false);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border px-2 sm:px-2.5 py-1.5 min-h-[36px] text-xs font-medium cursor-pointer"
+            style={{
+              borderColor: memoryOpen ? 'var(--brand-primary)' : 'var(--border-subtle)',
+              backgroundColor: memoryOpen ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+              color: memoryOpen ? 'var(--brand-primary)' : 'var(--text-secondary)',
+            }}
+          >
+            <Brain className="h-3.5 w-3.5" />
+            <span>Memory</span>
+          </button>
           <button
             type="button"
             data-testid="advisor-header-new-btn"
@@ -447,11 +519,12 @@ export function AdvisorChatPanel({
               setOpenCitation(null);
               setExpandedSourcesMsgId(null);
               setHistoryOpen(false);
+              setMemoryOpen(false);
               setTasksOpen(false);
               setDraft('');
               textareaRef.current?.focus();
             }}
-            className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 min-h-[36px] text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg border px-2 sm:px-2.5 py-1.5 min-h-[36px] text-xs font-medium cursor-pointer"
             style={{
               borderColor: 'var(--border-subtle)',
               backgroundColor: 'var(--bg-surface)',
@@ -467,8 +540,9 @@ export function AdvisorChatPanel({
             onClick={() => {
               setTasksOpen((prev) => !prev);
               setHistoryOpen(false);
+              setMemoryOpen(false);
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 min-h-[36px] text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg border px-2 sm:px-2.5 py-1.5 min-h-[36px] text-xs font-medium cursor-pointer"
             style={{
               borderColor: tasksOpen ? 'var(--brand-primary)' : 'var(--border-subtle)',
               backgroundColor: tasksOpen ? 'var(--brand-subtle)' : 'var(--bg-surface)',
@@ -682,6 +756,147 @@ export function AdvisorChatPanel({
             )}
           </div>
         </aside>
+      )}
+
+      {/* Collapsible Persistent Memory Drawer */}
+      {memoryOpen && (
+        <div
+          data-testid="advisor-memory-drawer"
+          className="mt-2 rounded-2xl border p-3.5 shadow-md space-y-3 text-xs"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-strong)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold">
+              <Brain className="h-3.5 w-3.5" style={{ color: 'var(--brand-primary)' }} />
+              <span>Persistent Advisor Memory</span>
+            </div>
+            <button
+              type="button"
+              aria-label="Close memory"
+              onClick={() => setMemoryOpen(false)}
+              className="p-1 rounded cursor-pointer"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!memoryDraft.trim() || addMemoryMutation.isPending) return;
+              addMemoryMutation.mutate({
+                content: memoryDraft.trim(),
+                category: memoryCategory,
+                scope,
+              });
+            }}
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            <input
+              type="text"
+              data-testid="advisor-memory-add-input"
+              placeholder="+ Teach Fin… (e.g. Prefer W-4 over quarterlies)"
+              value={memoryDraft}
+              onChange={(e) => setMemoryDraft(e.target.value)}
+              className="flex-1 min-w-[170px] rounded-lg border px-2.5 py-1.5 text-xs"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+            />
+            <select
+              aria-label="Memory category"
+              value={memoryCategory}
+              onChange={(e) => setMemoryCategory(e.target.value as typeof memoryCategory)}
+              className="rounded-lg border px-2 py-1.5 text-xs"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+            >
+              <option value="goal">Goal</option>
+              <option value="preference">Preference</option>
+              <option value="tax_strategy">Tax Strategy</option>
+              <option value="risk_tolerance">Risk Tolerance</option>
+              <option value="decision">Decision</option>
+            </select>
+            <button
+              type="submit"
+              data-testid="advisor-memory-add-btn"
+              disabled={!memoryDraft.trim() || addMemoryMutation.isPending}
+              className="rounded-lg px-3 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--brand-primary)' }}
+            >
+              Save
+            </button>
+          </form>
+
+          <div className="space-y-1.5 max-h-52 overflow-y-auto">
+            {(memoriesQuery.data?.memories ?? []).length === 0 ? (
+              <p className="text-[11px] py-2" style={{ color: 'var(--text-muted)' }}>
+                No saved memories yet. Teach Fin a preference or goal above.
+              </p>
+            ) : (
+              (memoriesQuery.data?.memories ?? []).map((m) => (
+                <div
+                  key={m.id}
+                  data-testid={`advisor-memory-${m.id}`}
+                  className="rounded-xl border px-2.5 py-2 flex items-start justify-between gap-2"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span
+                        className="rounded-full px-1.5 py-0.5 text-[10px] font-medium capitalize"
+                        style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-secondary)' }}
+                      >
+                        {m.category.replace('_', ' ')}
+                      </span>
+                      <span
+                        className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                        style={{
+                          backgroundColor: m.is_pinned ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+                          color: m.is_pinned ? 'var(--brand-primary)' : 'var(--text-muted)',
+                        }}
+                      >
+                        {m.is_pinned ? 'Pinned' : m.source_kind === 'conversation' ? 'Learned' : 'Saved'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] leading-snug" style={{ color: 'var(--text-primary)' }}>
+                      {m.content}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      aria-label={m.is_pinned ? 'Unpin memory' : 'Pin memory'}
+                      title={m.is_pinned ? 'Unpin memory' : 'Pin memory'}
+                      onClick={() =>
+                        patchMemoryMutation.mutate({ id: m.id, body: { is_pinned: !m.is_pinned } })
+                      }
+                      className="p-1 rounded cursor-pointer"
+                      style={{ color: m.is_pinned ? 'var(--brand-primary)' : 'var(--text-muted)' }}
+                    >
+                      <Pin className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Forget memory"
+                      title="Forget memory"
+                      onClick={() => deleteMemoryMutation.mutate(m.id)}
+                      className="p-1 rounded cursor-pointer"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+            Stored encrypted locally. Fin uses this across all conversations.
+          </div>
+        </div>
       )}
 
       {/* Collapsible Tasks Slide-Over Drawer (closed by default) */}

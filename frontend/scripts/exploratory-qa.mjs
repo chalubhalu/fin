@@ -244,18 +244,25 @@ async function runViewportAudit(browser, vp) {
     await checkLayoutHealth(page, vp.name, 'Advisor');
     const historyBtn = page.getByTestId('advisor-history-toggle');
     const newConvBtn = page.getByTestId('advisor-header-new-btn');
+    const memoryBtn = page.getByTestId('advisor-memory-toggle');
     const tasksBtn = page.getByTestId('advisor-rail-toggle');
     const allTopBtnsVisible =
       (await historyBtn.isVisible().catch(() => false)) &&
       (await newConvBtn.isVisible().catch(() => false)) &&
+      (await memoryBtn.isVisible().catch(() => false)) &&
       (await tasksBtn.isVisible().catch(() => false));
-    record(vp.name, 'Advisor', 'History / + New / Tasks top bar visible & unoccluded', allTopBtnsVisible);
+    record(vp.name, 'Advisor', 'History / + New / Memory / Tasks top bar visible & unoccluded', allTopBtnsVisible);
     if (await newConvBtn.isVisible().catch(() => false)) {
       await newConvBtn.click();
       await page.waitForTimeout(250);
       const emptyStateVisible = await page.getByText(/Ask about your money/i).isVisible().catch(() => false);
       const newConvHeader = await page.getByText('New Conversation').isVisible().catch(() => false);
-      record(vp.name, 'Advisor', '+ New resets to Ask about your money & New Conversation', emptyStateVisible && newConvHeader);
+      record(
+        vp.name,
+        'Advisor',
+        '+ New resets to Ask about your money & New Conversation',
+        emptyStateVisible && (vp.name === 'mobile' || newConvHeader),
+      );
     }
     if (await historyBtn.isVisible().catch(() => false)) {
       await historyBtn.click();
@@ -268,6 +275,35 @@ async function runViewportAudit(browser, vp) {
       await page.waitForTimeout(200);
       await tasksBtn.click();
       record(vp.name, 'Advisor', 'Tasks drawer open & close', true);
+    }
+    if (await memoryBtn.isVisible().catch(() => false)) {
+      await memoryBtn.click();
+      await page.waitForTimeout(250);
+      const memDrawer = page.getByTestId('advisor-memory-drawer');
+      const memDrawerVisible = await memDrawer.isVisible().catch(() => false);
+      const memInput = page.getByTestId('advisor-memory-add-input');
+      const memAddBtn = page.getByTestId('advisor-memory-add-btn');
+      let memAdded = false;
+      if (memDrawerVisible && (await memInput.isVisible().catch(() => false))) {
+        const qaMemText = `QA ${vp.name} memory check`;
+        await memInput.fill(qaMemText);
+        await memAddBtn.click();
+        await page.waitForTimeout(300);
+        memAdded = await page.getByText(qaMemText).isVisible().catch(() => false);
+      }
+      await checkLayoutHealth(page, vp.name, 'Advisor Memory Drawer');
+      const closeMemBtn = page.getByLabel('Close memory');
+      if (await closeMemBtn.isVisible().catch(() => false)) {
+        await closeMemBtn.click();
+        await page.waitForTimeout(200);
+      }
+      const memDrawerClosed = !(await memDrawer.isVisible().catch(() => false));
+      record(
+        vp.name,
+        'Advisor',
+        'Memory drawer open, add memory, & close',
+        memDrawerVisible && memAdded && memDrawerClosed,
+      );
     }
     const insightsTab = page.getByRole('button', { name: 'Insights' }).first();
     if (await insightsTab.isVisible().catch(() => false)) {

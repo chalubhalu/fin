@@ -42,6 +42,7 @@ from app.db.models.ledger import (
 from app.db.models.planning import (
     AccountProjectionAssumption,
     AdvisorDismissal,
+    AdvisorMemory,
     AdvisorMessage,
     AdvisorThread,
     AnnualGoalRecord,
@@ -67,6 +68,7 @@ __all__ = [
     "AccountOwner",
     "AccountProjectionAssumption",
     "AdvisorDismissal",
+    "AdvisorMemory",
     "AdvisorMessage",
     "AdvisorThread",
     "AnnualGoalRecord",

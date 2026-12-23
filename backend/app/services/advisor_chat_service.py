@@ -399,6 +399,7 @@ def build_financial_context_snapshot(
     context_preset: str,
     query: str,
     prior_user_query: str | None = None,
+    current_thread_id: str | None = None,
 ) -> tuple[str, list[str], list[dict[str, Any]], dict[str, Any]]:
     """Assemble ALL integrated local financial pillars and unified 1-based numbered sources (focused pillar first)."""
     tags: list[str] = []
@@ -426,6 +427,26 @@ def build_financial_context_snapshot(
             "route": route,
             "is_user_note": False,
         }
+
+    # 0. Persistent Advisor Memory & Prior Conversations (holistic cross-thread continuity)
+    try:
+        from app.services.advisor_memory_service import build_holistic_memory_context
+
+        mem_snippet, mem_detail, mem_count = build_holistic_memory_context(
+            db, ctx, scope=scope, exclude_thread_id=current_thread_id
+        )
+        if mem_detail:
+            _make_ledger_slice(
+                "advisor_memory",
+                "Advisor Memory & Prior Conversations",
+                "persistent memory",
+                mem_snippet,
+                mem_detail,
+                "/advisor",
+            )
+            metrics["advisor_memory_count"] = mem_count
+    except Exception as exc:
+        logger.warning("Advisor context slice '%s' failed: %s", "advisor_memory", exc, exc_info=True)
 
     # 1. Net Worth & Accounts (prefer live repriced realtime NW)
     try:
@@ -1349,12 +1370,12 @@ def build_financial_context_snapshot(
 
     # Order sources so the focused pillar is ALWAYS Source [1]
     order_by_preset: dict[str, list[str]] = {
-        "tax": ["tax", "filed_tax_history", "tax_advantaged", "tax_inputs_and_paystubs", "household_profiles", "rsi_guardrails", "cashflow_model", "net_worth", "portfolio", "cashflow", "forecast", "monte_carlo", "vault_catalog", "vault_intelligence", "advisor"],
-        "portfolio": ["portfolio", "net_worth", "household_profiles", "rsi_guardrails", "tax", "filed_tax_history", "tax_advantaged", "tax_inputs_and_paystubs", "cashflow_model", "cashflow", "forecast", "monte_carlo", "vault_catalog", "vault_intelligence", "advisor"],
-        "cashflow": ["cashflow", "cashflow_model", "household_profiles", "rsi_guardrails", "net_worth", "tax", "filed_tax_history", "tax_advantaged", "tax_inputs_and_paystubs", "portfolio", "forecast", "monte_carlo", "vault_catalog", "vault_intelligence", "advisor"],
-        "retirement": ["forecast", "monte_carlo", "household_profiles", "portfolio", "rsi_guardrails", "net_worth", "cashflow_model", "cashflow", "tax", "filed_tax_history", "tax_advantaged", "tax_inputs_and_paystubs", "vault_catalog", "vault_intelligence", "advisor"],
-        "documents": ["vault_catalog", "vault_intelligence", "household_profiles", "rsi_guardrails", "tax", "filed_tax_history", "net_worth", "tax_advantaged", "tax_inputs_and_paystubs", "portfolio", "cashflow", "cashflow_model", "forecast", "monte_carlo", "advisor"],
-        "all": ["net_worth", "portfolio", "cashflow", "cashflow_model", "tax", "filed_tax_history", "tax_advantaged", "tax_inputs_and_paystubs", "household_profiles", "forecast", "monte_carlo", "vault_catalog", "vault_intelligence", "advisor", "rsi_guardrails"],
+        "tax": ["advisor_memory", "tax", "filed_tax_history", "tax_advantaged", "tax_inputs_and_paystubs", "household_profiles", "rsi_guardrails", "cashflow_model", "net_worth", "portfolio", "cashflow", "forecast", "monte_carlo", "vault_catalog", "vault_intelligence", "advisor"],
+        "portfolio": ["advisor_memory", "portfolio", "net_worth", "household_profiles", "rsi_guardrails", "tax", "filed_tax_history", "tax_advantaged", "tax_inputs_and_paystubs", "cashflow_model", "cashflow", "forecast", "monte_carlo", "vault_catalog", "vault_intelligence", "advisor"],
+        "cashflow": ["advisor_memory", "cashflow", "cashflow_model", "household_profiles", "rsi_guardrails", "net_worth", "tax", "filed_tax_history", "tax_advantaged", "tax_inputs_and_paystubs", "portfolio", "forecast", "monte_carlo", "vault_catalog", "vault_intelligence", "advisor"],
+        "retirement": ["advisor_memory", "forecast", "monte_carlo", "household_profiles", "portfolio", "rsi_guardrails", "net_worth", "cashflow_model", "cashflow", "tax", "filed_tax_history", "tax_advantaged", "tax_inputs_and_paystubs", "vault_catalog", "vault_intelligence", "advisor"],
+        "documents": ["advisor_memory", "vault_catalog", "vault_intelligence", "household_profiles", "rsi_guardrails", "tax", "filed_tax_history", "net_worth", "tax_advantaged", "tax_inputs_and_paystubs", "portfolio", "cashflow", "cashflow_model", "forecast", "monte_carlo", "advisor"],
+        "all": ["advisor_memory", "net_worth", "portfolio", "cashflow", "cashflow_model", "tax", "filed_tax_history", "tax_advantaged", "tax_inputs_and_paystubs", "household_profiles", "forecast", "monte_carlo", "vault_catalog", "vault_intelligence", "advisor", "rsi_guardrails"],
     }
     ordered_keys = order_by_preset.get(preset, order_by_preset["all"])
 
@@ -1741,6 +1762,7 @@ def _build_system_prompt(eff_scope: ScopeType, context_preset: str, context_text
         "- Zero filler preamble, zero generic disclaimers, zero unsolicited 90-day plans.\n"
         "- Cite supporting facts inline using [1], [2] matching the exact numbered SOURCES list below. Only cite numbers present in SOURCES. Never invent figures or cite missing data.\n"
         "- Tax mechanics: After-tax 401(k) / Mega Backdoor Roth contributions are AFTER-TAX (they grow tax-free and do NOT reduce current-year taxable income); only pre-tax 401(k), HSA, FSA, and pre-tax deductions reduce current-year taxable income.\n"
+        "- Continuity: Actively apply PERSISTENT MEMORY & PRIOR CONVERSATIONS in SOURCES — honor pinned rules/preferences, never re-ask goals or constraints the user already stated, and build continuously across threads.\n"
         "- At the very end, on a single optional line prefixed with `FOLLOWUPS:` (pipe-separated, max 3 short questions under 65 chars each), suggest sharp, dollar-anchored strategic next moves based on THIS answer (never generic questions like 'What is my effective tax rate?').\n\n"
         f"Scope: {eff_scope} | Focus: {context_preset}\n{context_text}"
     )
@@ -1761,6 +1783,7 @@ def _synthesize_assistant_reply(
     context_preset: str,
     user_query: str,
     history_messages: list[AdvisorMessage],
+    current_thread_id: str | None = None,
 ) -> tuple[str, str | None, str | None, list[str], list[dict[str, Any]], dict[str, Any]]:
     """Shared local grounding + Gemma 4 synthesis (or concise deterministic fallback)."""
     context_text, context_tags, citations, metrics = build_financial_context_snapshot(
@@ -1770,6 +1793,7 @@ def _synthesize_assistant_reply(
         context_preset=context_preset,
         query=user_query,
         prior_user_query=_last_user_text(history_messages),
+        current_thread_id=current_thread_id,
     )
 
     system_prompt = _build_system_prompt(eff_scope, context_preset, context_text)
@@ -1900,6 +1924,7 @@ def send_thread_message(
         context_preset=thread.context_preset,
         user_query=user_msg.content,
         history_messages=prior_msgs,
+        current_thread_id=thread.id,
     )
 
     now_asst_iso = utc_now_iso()
@@ -1938,6 +1963,19 @@ def send_thread_message(
         )
     )
     db.commit()
+    try:
+        from app.services.advisor_memory_service import extract_and_learn_from_turn
+
+        extract_and_learn_from_turn(
+            db,
+            ctx,
+            thread_id=thread.id,
+            user_message=user_msg.content,
+            assistant_reply=reply_text,
+            scope=eff_scope,
+        )
+    except Exception:
+        pass
 
     return {
         "thread": _thread_dto(db, thread),
@@ -1983,6 +2021,7 @@ def prepare_stream_turn(
         context_preset=thread.context_preset,
         query=user_msg.content,
         prior_user_query=_last_user_text(prior_msgs),
+        current_thread_id=thread.id,
     )
 
     llm_cfg = llm_manager.get_settings_dto()
@@ -2152,6 +2191,19 @@ def finalize_stream_turn(
         )
     )
     db.commit()
+    try:
+        from app.services.advisor_memory_service import extract_and_learn_from_turn
+
+        extract_and_learn_from_turn(
+            db,
+            ctx,
+            thread_id=thread.id,
+            user_message=str(prep.get("user_content") or ""),
+            assistant_reply=reply_text,
+            scope=eff_scope,
+        )
+    except Exception:
+        pass
 
     done_event = (
         "done",
@@ -2247,6 +2299,7 @@ def regenerate_latest_message(db: Session, ctx: ViewerContext, thread_id: str) -
         context_preset=thread.context_preset,
         user_query=last_user_msg.content,
         history_messages=prior_history,
+        current_thread_id=thread.id,
     )
 
     now_asst_iso = utc_now_iso()

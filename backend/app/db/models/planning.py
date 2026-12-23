@@ -8,6 +8,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     Date,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -333,3 +334,23 @@ class NotificationState(Base):
     last_dismissed_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
     updated_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
+
+
+class AdvisorMemory(Base):
+    __tablename__ = "advisor_memories"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    household_id: Mapped[str] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False, default="household")
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="fact")
+    memory_key: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.85)
+    source_kind: Mapped[str] = mapped_column(String(24), nullable=False, default="conversation")
+    source_thread_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    is_pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
+    updated_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)
+    last_used_at: Mapped[str] = mapped_column(String(40), nullable=False, default=utc_now_iso)

@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Self-Healing Server Watchdog & Live Smoke QA CLI for Fin (v3.23.1, stdlib-only).
+"""Self-Healing Server Watchdog, Blue-Green Zero-Downtime Proxy & Live Smoke QA CLI for Fin (v3.24.0, stdlib-only).
 
-Supervises `uvicorn app.main:app`, auto-restarts on unexpected exits (including
-SIGSEGV / 139) or hung health probes, monitors local Ollama, and writes zero-PII
-atomic telemetry to `~/.local/share/fin/watchdog.json` (or `FIN_WATCHDOG_STATE_PATH`).
+Runs a lightweight stdlib asyncio L4 TCP proxy on `--host:--port` (default `0.0.0.0:8420`)
+forwarding transparently to an active internal loopback slot (`blue = port + 1`,
+`green = port + 2`). Handles `SIGHUP` (and `--reload`) for zero-downtime blue-green
+graceful releases with automatic rollback if standby fails health checks, monitors
+local Ollama, and writes zero-PII atomic telemetry to `~/.local/share/fin/watchdog.json`
+(or `FIN_WATCHDOG_STATE_PATH`).
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
 import http.client
 import json
 import os
@@ -16,6 +21,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, UTC
 from pathlib import Path
@@ -27,6 +33,9 @@ STARTUP_GRACE_SECONDS = 15.0
 MAX_CONSECUTIVE_HEALTH_FAILS = 3
 OLLAMA_RECOVERY_COOLDOWN_SECONDS = 60.0
 MAX_RECENT_EVENTS = 20
+RELOAD_HEALTH_TIMEOUT_SECONDS = 25.0
+RELOAD_HEALTH_POLL_SECONDS = 0.25
+RELOAD_DRAIN_TIMEOUT_SECONDS = 10.0
 
 
 def utc_now_iso() -> str:
@@ -131,6 +140,71 @@ def run_check_once(port: int, *, ts_host: str = "pro.stingray-alkaline.ts.net") 
     return 0 if all_ok else 1
 
 
+def run_reload_command(state_path: Path, port: int, *, timeout: float = 25.0) -> int:
+    """Trigger a zero-downtime blue-green reload via SIGHUP to the running watchdog."""
+    if not state_path.exists():
+        print(json.dumps({"ok": False, "error": f"Watchdog state file not found: {state_path}"}))
+        return 1
+    try:
+        before = json.loads(state_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": f"Failed to read watchdog state: {exc}"}))
+        return 1
+
+    wd_pid = int(before.get("watchdog_pid") or 0)
+    prev_reload_count = int(before.get("reload_count") or 0)
+    if wd_pid <= 0:
+        print(json.dumps({"ok": False, "error": "Invalid watchdog_pid in state file"}))
+        return 1
+
+    try:
+        os.kill(wd_pid, signal.SIGHUP)
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": f"Failed to send SIGHUP to pid {wd_pid}: {exc}"}))
+        return 1
+
+    deadline = time.monotonic() + float(timeout)
+    while time.monotonic() < deadline:
+        time.sleep(0.25)
+        try:
+            after = json.loads(state_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        new_count = int(after.get("reload_count") or 0)
+        if new_count > prev_reload_count:
+            st, _b, ms = probe_http("127.0.0.1", port, "/api/v1/health", timeout=5.0)
+            ok = st == 200
+            print(
+                json.dumps(
+                    {
+                        "ok": ok,
+                        "watchdog_pid": wd_pid,
+                        "active_slot": after.get("active_slot"),
+                        "active_backend_port": after.get("active_backend_port"),
+                        "reload_count": new_count,
+                        "last_reload_at": after.get("last_reload_at"),
+                        "health_status": st,
+                        "health_ms": ms,
+                    },
+                    indent=2,
+                )
+            )
+            return 0 if ok else 1
+
+    print(
+        json.dumps(
+            {
+                "ok": False,
+                "error": "Timed out waiting for reload_count to increment",
+                "watchdog_pid": wd_pid,
+                "reload_count": prev_reload_count,
+            },
+            indent=2,
+        )
+    )
+    return 1
+
+
 def _terminate_child(proc: subprocess.Popen[Any] | None, *, grace_seconds: float = 5.0) -> None:
     if proc is None or proc.poll() is not None:
         return
@@ -160,8 +234,125 @@ def _resolve_backend_cwd() -> Path:
     return Path.cwd()
 
 
+class BlueGreenTCPProxy:
+    """Zero-dependency stdlib asyncio L4 TCP proxy forwarding to the active loopback backend port."""
+
+    def __init__(self, listen_host: str, listen_port: int, initial_backend_port: int) -> None:
+        self.listen_host = listen_host
+        self.listen_port = int(listen_port)
+        self._lock = threading.Lock()
+        self._active_backend_port = int(initial_backend_port)
+        self._active_conns: dict[int, int] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._server: asyncio.AbstractServer | None = None
+        self._thread: threading.Thread | None = None
+        self._ready = threading.Event()
+        self._start_error: BaseException | None = None
+
+    @property
+    def active_backend_port(self) -> int:
+        with self._lock:
+            return self._active_backend_port
+
+    def set_backend_port(self, port: int) -> None:
+        with self._lock:
+            self._active_backend_port = int(port)
+
+    def active_connections(self, port: int) -> int:
+        with self._lock:
+            return int(self._active_conns.get(int(port), 0))
+
+    def _inc_conn(self, port: int) -> None:
+        with self._lock:
+            self._active_conns[port] = self._active_conns.get(port, 0) + 1
+
+    def _dec_conn(self, port: int) -> None:
+        with self._lock:
+            cur = self._active_conns.get(port, 0)
+            if cur <= 1:
+                self._active_conns.pop(port, None)
+            else:
+                self._active_conns[port] = cur - 1
+
+    async def _pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                data = await reader.read(65536)
+                if not data:
+                    break
+                writer.write(data)
+                await writer.drain()
+        except Exception:
+            pass
+        finally:
+            with contextlib.suppress(Exception):
+                if writer.can_write_eof():
+                    writer.write_eof()
+
+    async def _handle_client(
+        self,
+        client_reader: asyncio.StreamReader,
+        client_writer: asyncio.StreamWriter,
+    ) -> None:
+        target_port = self.active_backend_port
+        self._inc_conn(target_port)
+        upstream_writer: asyncio.StreamWriter | None = None
+        try:
+            upstream_reader, upstream_writer = await asyncio.wait_for(
+                asyncio.open_connection("127.0.0.1", target_port),
+                timeout=5.0,
+            )
+            t1 = asyncio.create_task(self._pipe(client_reader, upstream_writer))
+            t2 = asyncio.create_task(self._pipe(upstream_reader, client_writer))
+            await asyncio.gather(t1, t2, return_exceptions=True)
+        except Exception:
+            pass
+        finally:
+            self._dec_conn(target_port)
+            for w in (upstream_writer, client_writer):
+                if w is not None:
+                    with contextlib.suppress(Exception):
+                        w.close()
+
+    def _run_loop(self) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+        try:
+            self._server = loop.run_until_complete(
+                asyncio.start_server(self._handle_client, self.listen_host, self.listen_port, reuse_address=True)
+            )
+            self._ready.set()
+            loop.run_forever()
+        except BaseException as exc:
+            self._start_error = exc
+            self._ready.set()
+        finally:
+            if self._server is not None:
+                self._server.close()
+                with contextlib.suppress(Exception):
+                    loop.run_until_complete(self._server.wait_closed())
+            with contextlib.suppress(Exception):
+                loop.close()
+
+    def start(self, timeout: float = 5.0) -> None:
+        self._thread = threading.Thread(target=self._run_loop, name="fin-bluegreen-proxy", daemon=True)
+        self._thread.start()
+        if not self._ready.wait(timeout=timeout):
+            raise RuntimeError("Timed out starting BlueGreenTCPProxy")
+        if self._start_error is not None:
+            raise self._start_error
+
+    def stop(self) -> None:
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(loop.stop)
+        if self._thread is not None:
+            self._thread.join(timeout=3.0)
+
+
 class FinWatchdog:
-    """Stateful supervisor loop for Fin uvicorn + optional Ollama companion."""
+    """Stateful blue-green zero-downtime supervisor loop for Fin uvicorn + optional Ollama companion."""
 
     def __init__(
         self,
@@ -175,6 +366,10 @@ class FinWatchdog:
     ) -> None:
         self.host = host
         self.port = int(port)
+        self.blue_port = self.port + 1
+        self.green_port = self.port + 2
+        self.active_slot = "blue"
+        self.active_backend_port = self.blue_port
         self.interval = max(2.0, float(interval))
         self.watch_ollama = bool(watch_ollama)
         self.state_path = state_path
@@ -183,6 +378,8 @@ class FinWatchdog:
         self.started_at = utc_now_iso()
         self.restart_count = 0
         self.restart_timestamps: list[float] = []
+        self.reload_count = 0
+        self.last_reload_at: str | None = None
         self.consecutive_failures = 0
         self.consecutive_health_fails = 0
         self.last_exit_code: int | None = None
@@ -194,6 +391,13 @@ class FinWatchdog:
         self.child: subprocess.Popen[Any] | None = None
         self.child_started_mono = 0.0
         self._stop_requested = False
+        self._reload_requested = False
+        self.proxy: BlueGreenTCPProxy | None = None
+
+    def _standby_slot_and_port(self) -> tuple[str, int]:
+        if self.active_slot == "blue":
+            return "green", self.green_port
+        return "blue", self.blue_port
 
     def record_event(self, kind: str, detail: str) -> None:
         self.recent_events.append({"at": utc_now_iso(), "kind": kind, "detail": detail[:200]})
@@ -204,10 +408,15 @@ class FinWatchdog:
         ts = time.time() if now_ts is None else now_ts
         return {
             "supervised": True,
+            "zero_downtime_proxy": True,
             "watchdog_pid": os.getpid(),
             "server_pid": self.child.pid if (self.child is not None and self.child.poll() is None) else None,
             "host": self.host,
             "port": self.port,
+            "active_slot": self.active_slot,
+            "active_backend_port": self.active_backend_port,
+            "reload_count": self.reload_count,
+            "last_reload_at": self.last_reload_at,
             "started_at": self.started_at,
             "last_heartbeat_at": utc_now_iso(),
             "healthy": self.healthy,
@@ -225,22 +434,97 @@ class FinWatchdog:
         except Exception:
             pass
 
-    def spawn_server(self) -> None:
+    def _spawn_uvicorn_on_port(self, backend_port: int) -> subprocess.Popen[Any]:
         cmd = [
             sys.executable,
             "-m",
             "uvicorn",
             "app.main:app",
             "--host",
-            self.host,
+            "127.0.0.1",
             "--port",
-            str(self.port),
+            str(backend_port),
+            "--timeout-graceful-shutdown",
+            "15",
         ]
-        self.child = subprocess.Popen(cmd, cwd=str(self.backend_cwd))  # noqa: S603
+        return subprocess.Popen(cmd, cwd=str(self.backend_cwd))  # noqa: S603
+
+    def spawn_server(self) -> None:
+        self.child = self._spawn_uvicorn_on_port(self.active_backend_port)
         self.child_started_mono = time.monotonic()
         self.consecutive_health_fails = 0
-        self.record_event("spawn", f"Started uvicorn pid={self.child.pid} on {self.host}:{self.port}")
+        if self.proxy is not None:
+            self.proxy.set_backend_port(self.active_backend_port)
+        self.record_event(
+            "spawn",
+            f"Started uvicorn pid={self.child.pid} on slot={self.active_slot} (127.0.0.1:{self.active_backend_port})",
+        )
         self.persist_state()
+
+    def perform_graceful_reload(
+        self,
+        *,
+        health_timeout: float = RELOAD_HEALTH_TIMEOUT_SECONDS,
+        poll_interval: float = RELOAD_HEALTH_POLL_SECONDS,
+        drain_timeout: float = RELOAD_DRAIN_TIMEOUT_SECONDS,
+    ) -> bool:
+        """Zero-downtime blue-green reload: start standby, verify health, flip proxy, drain & stop old."""
+        standby_slot, standby_port = self._standby_slot_and_port()
+        old_slot = self.active_slot
+        old_port = self.active_backend_port
+        old_child = self.child
+
+        self.record_event("reload_start", f"Spawning standby slot={standby_slot} on 127.0.0.1:{standby_port}")
+        self.persist_state()
+        standby_proc = self._spawn_uvicorn_on_port(standby_port)
+
+        deadline = time.monotonic() + float(health_timeout)
+        standby_ok = False
+        while time.monotonic() < deadline:
+            if standby_proc.poll() is not None:
+                break
+            st, _b, _ms = probe_http("127.0.0.1", standby_port, "/api/v1/health", timeout=2.0)
+            if st == 200:
+                standby_ok = True
+                break
+            time.sleep(poll_interval)
+
+        if not standby_ok:
+            _terminate_child(standby_proc, grace_seconds=3.0)
+            self.record_event(
+                "reload_aborted",
+                f"Standby slot={standby_slot} (127.0.0.1:{standby_port}) failed health check; keeping {old_slot} active",
+            )
+            self.persist_state()
+            return False
+
+        # Atomic cutover: all new connections immediately route to standby
+        self.active_slot = standby_slot
+        self.active_backend_port = standby_port
+        self.child = standby_proc
+        self.child_started_mono = time.monotonic()
+        self.consecutive_health_fails = 0
+        self.healthy = True
+        self.reload_count += 1
+        self.last_reload_at = utc_now_iso()
+        if self.proxy is not None:
+            self.proxy.set_backend_port(standby_port)
+        self.record_event(
+            "reload_complete",
+            f"Flipped active_slot {old_slot}->{standby_slot} (127.0.0.1:{standby_port}, pid={standby_proc.pid})",
+        )
+        self.persist_state()
+
+        # Drain existing connections on the old slot before terminating old uvicorn
+        if self.proxy is not None:
+            drain_deadline = time.monotonic() + float(drain_timeout)
+            while time.monotonic() < drain_deadline:
+                if self.proxy.active_connections(old_port) <= 0:
+                    break
+                time.sleep(0.1)
+
+        _terminate_child(old_child, grace_seconds=15.0)
+        return True
 
     def handle_child_exit(self, exit_code: int, *, now_ts: float | None = None) -> int:
         """Record crash exit and return backoff delay in seconds before next restart."""
@@ -282,18 +566,31 @@ class FinWatchdog:
                     self.record_event("ollama_recovery_failed", f"{type(exc).__name__}")
 
     def run(self) -> int:
-        def _on_signal(signum: int, _frame: Any) -> None:
+        def _on_stop_signal(signum: int, _frame: Any) -> None:
             self._stop_requested = True
             self.record_event("shutdown", f"Received signal {signum}; stopping child cleanly")
 
-        signal.signal(signal.SIGTERM, _on_signal)
-        signal.signal(signal.SIGINT, _on_signal)
+        def _on_reload_signal(_signum: int, _frame: Any) -> None:
+            self._reload_requested = True
 
+        signal.signal(signal.SIGTERM, _on_stop_signal)
+        signal.signal(signal.SIGINT, _on_stop_signal)
+        if hasattr(signal, "SIGHUP"):
+            signal.signal(signal.SIGHUP, _on_reload_signal)
+
+        self.proxy = BlueGreenTCPProxy(self.host, self.port, self.active_backend_port)
+        self.proxy.start()
         self.spawn_server()
         next_probe_mono = time.monotonic() + min(self.interval, 5.0)
 
         try:
             while not self._stop_requested:
+                if self._reload_requested:
+                    self._reload_requested = False
+                    self.perform_graceful_reload()
+                    next_probe_mono = time.monotonic() + self.interval
+                    continue
+
                 if self.child is not None:
                     rc = self.child.poll()
                     if rc is not None:
@@ -335,6 +632,8 @@ class FinWatchdog:
 
                 time.sleep(0.25)
         finally:
+            if self.proxy is not None:
+                self.proxy.stop()
             _terminate_child(self.child, grace_seconds=5.0)
             self.healthy = False
             self.persist_state()
@@ -342,7 +641,7 @@ class FinWatchdog:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Fin Self-Healing Server Watchdog & Live Smoke QA CLI")
+    parser = argparse.ArgumentParser(description="Fin Self-Healing Server Watchdog, Blue-Green Proxy & Live Smoke QA CLI")
     parser.add_argument("--host", default=os.environ.get("FIN_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("FIN_PORT", "8420")))
     parser.add_argument("--interval", type=float, default=15.0, help="Health probe interval in seconds")
@@ -357,10 +656,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run live smoke QA probes once and exit 0 (all pass) or 1 (failure)",
     )
+    parser.add_argument(
+        "--reload",
+        action="store_true",
+        help="Send SIGHUP to running watchdog for zero-downtime blue-green reload",
+    )
     args = parser.parse_args(argv)
 
     if args.check_once:
         return run_check_once(args.port)
+    if args.reload:
+        return run_reload_command(default_state_path(), args.port)
 
     wd = FinWatchdog(
         host=args.host,
