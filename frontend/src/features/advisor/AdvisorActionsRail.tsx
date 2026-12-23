@@ -28,6 +28,7 @@ export function AdvisorActionsRail({
 
   const recsQuery = useQuery({
     queryKey: ['advisor', 'recommendations', scope],
+    staleTime: 60_000,
     queryFn: () =>
       apiRequest(`/api/v1/advisor/recommendations?scope=${scope}`, {
         schema: AdvisorRecommendationsResponseSchema,

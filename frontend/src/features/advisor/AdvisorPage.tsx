@@ -41,6 +41,7 @@ export function AdvisorPage({ onNavigate }: { onNavigate: (r: NavRoute) => void 
 
   const query = useQuery({
     queryKey: ['advisor', 'recommendations', scope],
+    staleTime: 60_000,
     queryFn: () =>
       apiRequest(`/api/v1/advisor/recommendations?scope=${scope}`, {
         schema: AdvisorRecommendationsResponseSchema,

@@ -722,8 +722,8 @@ class LocalLlmManager:
                 "model": eff.model,
                 "messages": chat_messages,
                 "stream": False,
-                "keep_alive": "10m",
-                "options": {"num_ctx": 32768, "num_predict": 1200, "temperature": 0.25},
+                "keep_alive": "15m",
+                "options": {"num_ctx": 16384, "num_predict": 1024, "temperature": 0.25},
             }
             provider_tag = "ollama"
         elif eff.provider == "openai_compat":
@@ -744,7 +744,7 @@ class LocalLlmManager:
             self._set_last_error(f"Blocked by privacy gate: {reason}")
             return None
 
-        read_timeout = max(float(timeout_seconds if timeout_seconds is not None else eff.timeout_seconds), 60.0)
+        read_timeout = max(float(timeout_seconds if timeout_seconds is not None else eff.timeout_seconds), 90.0)
         try:
             with httpx.Client(
                 timeout=httpx.Timeout(connect=1.5, read=read_timeout, write=5.0, pool=1.5),
@@ -822,8 +822,8 @@ class LocalLlmManager:
                 "model": eff.model,
                 "messages": chat_messages,
                 "stream": True,
-                "keep_alive": "10m",
-                "options": {"num_ctx": 32768, "num_predict": 1200, "temperature": 0.25},
+                "keep_alive": "15m",
+                "options": {"num_ctx": 16384, "num_predict": 1024, "temperature": 0.25},
             }
             provider_tag = "ollama"
         elif eff.provider == "openai_compat":
@@ -846,7 +846,7 @@ class LocalLlmManager:
             self._set_last_error(f"Blocked by privacy gate: {reason}")
             return
 
-        read_timeout = max(float(timeout_seconds if timeout_seconds is not None else eff.timeout_seconds), 60.0)
+        read_timeout = max(float(timeout_seconds if timeout_seconds is not None else eff.timeout_seconds), 90.0)
         yielded_any = False
         bytes_seen = 0
         try:

@@ -145,6 +145,36 @@ def _tax_return_docs_for_scope(db: Session, ctx: ViewerContext, scope: ScopeType
     )
 
 
+def compute_actionable_tax_advantaged_room(tax_est: dict[str, Any]) -> dict[str, Any]:
+    """Canonical single-source-of-truth helper for remaining actionable 401(k), Mega Backdoor, and HSA room."""
+    util = tax_est.get("tax_advantaged_utilization")
+    if not isinstance(util, dict):
+        return {
+            "ee_401k_remaining_minor": 0,
+            "mega_backdoor_remaining_minor": 0,
+            "hsa_remaining_minor": 0,
+            "total_actionable_remaining_minor": 0,
+            "all_eligible_maxed": False,
+        }
+    per_partner = util.get("per_partner") or []
+    ee_401k_rem = sum(max(0, int(p.get("ee_401k_remaining_minor") or 0)) for p in per_partner if isinstance(p, dict))
+    mega_rem = sum(
+        max(0, int(p.get("remaining_415c_minor") or 0) - int(p.get("ee_401k_remaining_minor") or 0))
+        for p in per_partner
+        if isinstance(p, dict) and int(p.get("aftertax_401k_minor") or 0) > 0
+    )
+    hh_hsa = util.get("household_hsa")
+    hsa_rem = max(0, int(hh_hsa.get("hsa_remaining_minor") or 0)) if isinstance(hh_hsa, dict) else 0
+    total_rem = ee_401k_rem + mega_rem + hsa_rem
+    return {
+        "ee_401k_remaining_minor": ee_401k_rem,
+        "mega_backdoor_remaining_minor": mega_rem,
+        "hsa_remaining_minor": hsa_rem,
+        "total_actionable_remaining_minor": total_rem,
+        "all_eligible_maxed": bool(per_partner) and total_rem == 0,
+    }
+
+
 def list_filed_tax_returns(
     db: Session,
     ctx: ViewerContext,

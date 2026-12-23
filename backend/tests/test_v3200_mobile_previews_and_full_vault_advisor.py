@@ -379,5 +379,5 @@ def test_ollama_chat_payload_includes_num_ctx_32768(monkeypatch: pytest.MonkeyPa
     assert res is not None
     assert res[0] == "Synthetic local reply."
     assert len(captured_bodies) == 1
-    assert captured_bodies[0]["options"]["num_ctx"] >= 32768
-    assert captured_bodies[0]["options"]["num_predict"] >= 1200
+    assert captured_bodies[0]["options"]["num_ctx"] >= 16384
+    assert captured_bodies[0]["options"]["num_predict"] >= 1024

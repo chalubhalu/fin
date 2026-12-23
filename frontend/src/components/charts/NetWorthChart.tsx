@@ -208,6 +208,7 @@ function NetWorthChartImpl({
         role="img"
           aria-label={ariaLabel}
           data-y-domain={Array.isArray(yDomain) ? `${yDomain[0]},${yDomain[1]}` : 'auto'}
+          data-gridlines="horizontal"
           className="relative h-[220px] w-full"
           onMouseLeave={() => {
             if (lastHoveredDateRef.current !== null) {
@@ -242,9 +243,13 @@ function NetWorthChartImpl({
                     <stop offset="100%" stopColor="var(--brand-primary)" stopOpacity={0} />
                   </linearGradient>
                 </defs>
-                {!minimal && (
-                  <CartesianGrid vertical={false} stroke="var(--border-subtle)" strokeOpacity={0.55} />
-                )}
+                <CartesianGrid
+                  horizontal={true}
+                  vertical={false}
+                  strokeDasharray="3 3"
+                  stroke="var(--border-subtle)"
+                  strokeOpacity={minimal ? 0.45 : 0.55}
+                />
                 <XAxis
                   dataKey="date"
                   tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
@@ -253,25 +258,24 @@ function NetWorthChartImpl({
                   tickLine={false}
                   minTickGap={40}
                 />
-                {!minimal && (
-                  <YAxis
-                    orientation="right"
-                    domain={yDomain}
-                    tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={52}
-                    tickFormatter={(v: number) =>
-                      privacyMode
-                        ? displayMode === 'percent'
-                          ? '••%'
-                          : '$•••'
-                        : displayMode === 'percent'
-                          ? `${v >= 0 ? '+' : ''}${v.toFixed(0)}%`
-                          : formatMinorCompact(v)
-                    }
-                  />
-                )}
+                <YAxis
+                  orientation="right"
+                  domain={yDomain}
+                  {...(minimal ? { tickCount: 4 } : {})}
+                  tick={{ fill: 'var(--text-muted)', fontSize: minimal ? 10 : 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                  width={minimal ? 48 : 52}
+                  tickFormatter={(v: number) =>
+                    privacyMode
+                      ? displayMode === 'percent'
+                        ? '••%'
+                        : '$•••'
+                      : displayMode === 'percent'
+                        ? `${v >= 0 ? '+' : ''}${v.toFixed(0)}%`
+                        : formatMinorCompact(v)
+                  }
+                />
                 <Tooltip
                   wrapperStyle={{ maxWidth: 'calc(100vw - 2rem)', zIndex: 20 }}
                   cursor={{ stroke: 'var(--border-strong)', strokeWidth: 1 }}

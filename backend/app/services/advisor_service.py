@@ -193,9 +193,39 @@ def _generate_recommendations_uncached(
             }
         )
     else:
+        from app.services.tax_service import compute_actionable_tax_advantaged_room
+
+        tax_room = compute_actionable_tax_advantaged_room(tax_est)
         has_401k_or_hsa = any((s.ytd_pretax_401k_minor > 0 or s.ytd_pretax_hsa_minor > 0) for s in stubs)
-        tax_score = 20 if has_401k_or_hsa else 17
-        tax_metric = f"{tax_label} on track"
+        if tax_room["all_eligible_maxed"]:
+            tax_score = 20
+            tax_metric = "Tax-advantaged maxed"
+        else:
+            tax_score = 20 if has_401k_or_hsa else 17
+            tax_metric = f"{tax_label} on track"
+
+        rem_room = int(tax_room["total_actionable_remaining_minor"])
+        if rem_room >= 50_000:
+            room_buckets: list[str] = []
+            if int(tax_room["ee_401k_remaining_minor"]) > 0:
+                room_buckets.append("401(k)")
+            if int(tax_room["mega_backdoor_remaining_minor"]) > 0:
+                room_buckets.append("Mega Backdoor")
+            if int(tax_room["hsa_remaining_minor"]) > 0:
+                room_buckets.append("HSA")
+            b_str = " / ".join(room_buckets) if room_buckets else "tax-advantaged"
+            recs.append(
+                {
+                    "id": f"tax-advantaged-room-{year}",
+                    "pillar": "tax",
+                    "severity": "medium",
+                    "title": f"Fill {_fmt_usd(rem_room)} Remaining {b_str} Room",
+                    "rationale": f"You have {_fmt_usd(rem_room)} in actionable {b_str} contribution room remaining for {year}.",
+                    "impact_estimate": f"Shelter {_fmt_usd(rem_room)} from current-year taxes & boost compounding",
+                    "action_label": "Open Tax Estimator",
+                    "action_url": "/tax",
+                }
+            )
 
     if tax_est.get("hsa_state_nonconforming") and stubs and any(s.ytd_pretax_hsa_minor > 0 for s in stubs):
         recs.append(

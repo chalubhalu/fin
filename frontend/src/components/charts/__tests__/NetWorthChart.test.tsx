@@ -363,6 +363,10 @@ describe('v2.26.0 NetWorthChart Dynamic Y-Axis, Intraday Ticks & Overview 1D Bad
 
       // v3.13.0: Table view is pruned from minimal Overview NetWorthChart
       expect(screen.queryByText('Table view')).toBeNull();
+      expect(container.querySelector('[role="img"]')).toHaveAttribute(
+        'data-gridlines',
+        'horizontal',
+      );
     } finally {
       qc.clear();
     }

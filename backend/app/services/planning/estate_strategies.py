@@ -19,7 +19,6 @@ from app.services.portfolio_math import compute_net_worth_summary, compute_portf
 from app.services.tax_service import compute_tax_estimate
 
 from app.services.planning.calendar import _scope_cond
-from app.services.planning.goals import get_annual_goals
 
 ESTATE_CHECKLIST_CATALOG: tuple[tuple[str, str], ...] = (
     ("will", "Last Will & Testament"),
@@ -211,8 +210,6 @@ def get_wealth_strategies(db: Session, ctx: ViewerContext, scope: ScopeType = "h
     tax_est = compute_tax_estimate(db, ctx, today_yr, scope=scope)
     nw = compute_net_worth_summary(db, ctx, scope)
     port_sum, holdings = compute_portfolio(db, ctx, scope)
-    goals_resp = get_annual_goals(db, ctx, today_yr, scope=scope)
-    goals_by_key = {g["key"]: g for g in goals_resp["goals"]}
     deps_count = len(list(db.scalars(select(HouseholdDependent).where(HouseholdDependent.household_id == ctx.household_id))))
 
     status_map = {
@@ -224,8 +221,11 @@ def get_wealth_strategies(db: Session, ctx: ViewerContext, scope: ScopeType = "h
         )
     }
 
-    mega_rem = goals_by_key.get("mega_backdoor", {}).get("remaining_minor", 0)
-    hsa_contrib = goals_by_key.get("hsa", {}).get("contributed_minor", 0)
+    from app.services.tax_service import compute_actionable_tax_advantaged_room
+
+    tax_room = compute_actionable_tax_advantaged_room(tax_est)
+    mega_rem = int(tax_room["mega_backdoor_remaining_minor"])
+    hsa_rem = int(tax_room["hsa_remaining_minor"])
     agi = int(tax_est.get("agi_minor", 0))
     safe_harbor_gap = int(tax_est.get("safe_harbor_gap_minor", 0))
     has_losses = any((h.get("unrealized_gain_minor") or 0) < -50_000 for h in holdings)
@@ -269,7 +269,7 @@ def get_wealth_strategies(db: Session, ctx: ViewerContext, scope: ScopeType = "h
                 else "Maximize HSA Triple-Tax Advantage"
             ),
             "pillar": "tax",
-            "applicable": (hsa_contrib > 0 or True) and tax_est.get("tax_regime") != "non_us",
+            "applicable": (hsa_rem > 0 or hsa_nonconforming) and tax_est.get("tax_regime") != "non_us",
             "impact_minor": 210_000,
             "summary": (
                 f"Federal pre-tax + tax-free growth, while tracking {state_name} state non-conformity on earnings/dividends."

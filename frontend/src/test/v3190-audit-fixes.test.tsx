@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { FederalStateTaxCard } from '../components/widgets/FederalStateTaxCard';
 import { scorePassphrase } from '../features/vault/VaultGate';
+import { streamAdvisorMessage } from '../features/advisor/advisorStream';
 import { handleDemoApiRequest } from '../lib/demo-api';
 import { buildTaxEstimate } from '../lib/demo/state';
 
@@ -85,7 +86,7 @@ describe('v3.19.0 Audit Fixes', () => {
     const dep = (await handleDemoApiRequest('/api/v1/system/deployment-status')) as {
       version: string;
     };
-    expect(dep.version).toBe('3.21.2');
+    expect(dep.version).toBe('3.22.0');
 
     const perf = (await handleDemoApiRequest(
       '/api/v1/portfolio/performance?scope=household',
@@ -119,5 +120,86 @@ describe('v3.19.0 Audit Fixes', () => {
       account_assumptions: unknown[];
     };
     expect(assumptions.account_assumptions.length).toBe(4);
+  });
+
+  it('streamAdvisorMessage falls back to POST /messages when SSE stream drops before any delta', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'tok' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/messages/stream')) {
+        const emptyStream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(': keepalive\n\n'));
+            controller.close();
+          },
+        });
+        return new Response(emptyStream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      if (url.endsWith('/messages')) {
+        return new Response(
+          JSON.stringify({
+            thread: {
+              id: 't-1',
+              scope: 'household',
+              title: 'Test Thread',
+              context_preset: 'all',
+              created_at: '2026-12-22T00:00:00Z',
+              updated_at: '2026-12-22T00:00:00Z',
+              message_count: 2,
+            },
+            user_message: {
+              id: 'm-1',
+              thread_id: 't-1',
+              role: 'user',
+              content: 'Hello',
+              context_tags: [],
+              citations: [],
+              key_metrics: [],
+              suggested_actions: [],
+              follow_ups: [],
+              grounding_steps: [],
+              created_at: '2026-12-22T00:00:00Z',
+            },
+            assistant_message: {
+              id: 'm-2',
+              thread_id: 't-1',
+              role: 'assistant',
+              content: 'Fallback response',
+              context_tags: [],
+              citations: [],
+              key_metrics: [],
+              suggested_actions: [],
+              follow_ups: [],
+              grounding_steps: [],
+              created_at: '2026-12-22T00:00:00Z',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const onDone = vi.fn();
+    const onError = vi.fn();
+    try {
+      await streamAdvisorMessage(
+        't-1',
+        { content: 'Hello', scope: 'household', context_preset: 'all' },
+        { onDone, onError },
+      );
+      expect(onDone).toHaveBeenCalledTimes(1);
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

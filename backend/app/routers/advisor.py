@@ -22,7 +22,6 @@ from app.services.advisor_chat_service import (
     list_threads,
     regenerate_latest_message,
     send_thread_message,
-    stream_thread_message,
     update_thread,
 )
 from app.services.advisor_service import generate_recommendations
@@ -183,6 +182,9 @@ def post_advisor_thread_message(
     )
 
 
+_SSE_KEEPALIVE_INTERVAL_SECONDS = 5.0
+
+
 @router.post("/advisor/threads/{thread_id}/messages/stream")
 def post_advisor_thread_message_stream(
     thread_id: str,
@@ -190,17 +192,74 @@ def post_advisor_thread_message_stream(
     ctx: ViewerContext = Depends(get_viewer_context),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
+    import queue
+    import threading
+    from app.services.advisor_chat_service import (
+        finalize_stream_turn,
+        iter_llm_stream_deltas,
+        prepare_stream_turn,
+    )
+
+    prep = prepare_stream_turn(
+        db,
+        ctx,
+        thread_id,
+        content=payload.content,
+        scope=payload.scope,
+        context_preset=payload.context_preset,
+        edit_from_message_id=payload.edit_from_message_id,
+    )
+
     def _event_gen():
-        for event_name, data in stream_thread_message(
-            db,
-            ctx,
-            thread_id,
-            content=payload.content,
-            scope=payload.scope,
-            context_preset=payload.context_preset,
-            edit_from_message_id=payload.edit_from_message_id,
-        ):
-            yield f"event: {event_name}\ndata: {json.dumps(data)}\n\n"
+        u_name, u_data = prep["user_event"]
+        yield f"event: {u_name}\ndata: {json.dumps(u_data)}\n\n"
+        s_name, s_data = prep["sources_event"]
+        yield f"event: {s_name}\ndata: {json.dumps(s_data)}\n\n"
+
+        ev_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+
+        def _producer() -> None:
+            try:
+                for item in iter_llm_stream_deltas(
+                    system_prompt=prep["system_prompt"],
+                    chat_history=prep["chat_history"],
+                ):
+                    ev_q.put(item)
+            except Exception as exc:
+                ev_q.put(("error", {"message": f"Advisor error: {type(exc).__name__}"}))
+
+        worker = threading.Thread(target=_producer, daemon=True)
+        worker.start()
+
+        stream_end_data: dict[str, Any] | None = None
+        while True:
+            try:
+                ev_name, ev_data = ev_q.get(timeout=_SSE_KEEPALIVE_INTERVAL_SECONDS)
+            except queue.Empty:
+                yield ": keepalive\n\n"
+                continue
+            if ev_name == "stream_end":
+                stream_end_data = ev_data
+                break
+            if ev_name == "error":
+                yield f"event: error\ndata: {json.dumps(ev_data)}\n\n"
+                return
+            yield f"event: {ev_name}\ndata: {json.dumps(ev_data)}\n\n"
+
+        if stream_end_data is not None:
+            fallback_delta, done_event = finalize_stream_turn(
+                db,
+                ctx,
+                prep,
+                raw_chunks=stream_end_data["raw_chunks"],
+                model_used=stream_end_data["model_used"],
+                provider_used=stream_end_data["provider_used"],
+            )
+            if fallback_delta is not None:
+                fd_name, fd_data = fallback_delta
+                yield f"event: {fd_name}\ndata: {json.dumps(fd_data)}\n\n"
+            d_name, d_data = done_event
+            yield f"event: {d_name}\ndata: {json.dumps(d_data)}\n\n"
 
     return StreamingResponse(
         _event_gen(),

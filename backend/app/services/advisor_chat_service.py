@@ -854,7 +854,7 @@ def build_financial_context_snapshot(
                 }
                 doc_order.append(vd.id)
 
-        selected_ids = doc_order[:8]
+        selected_ids = doc_order[:5]
         chunks_by_doc: dict[str, list[Any]] = {}
         if selected_ids:
             for ch in db.scalars(
@@ -864,7 +864,7 @@ def build_financial_context_snapshot(
             ):
                 chunks_by_doc.setdefault(ch.document_id, []).append(ch)
 
-        total_budget = 28_000
+        total_budget = 14_000
         used_chars = 0
         for dk in selected_ids:
             if used_chars >= total_budget:
@@ -890,7 +890,7 @@ def build_financial_context_snapshot(
             elif snips:
                 parts.append(" | ".join(snips))
 
-            remaining = min(6_000, total_budget - used_chars)
+            remaining = min(3_500, total_budget - used_chars)
             rich_text = "\n".join(parts)[:remaining] if parts else primary_snip[:remaining]
             used_chars += len(rich_text)
             entry["section_label"] = combined_sec
@@ -1477,7 +1477,7 @@ def send_thread_message(
     }
 
 
-def stream_thread_message(
+def prepare_stream_turn(
     db: Session,
     ctx: ViewerContext,
     thread_id: str,
@@ -1486,8 +1486,8 @@ def stream_thread_message(
     scope: str | None = None,
     context_preset: str | None = None,
     edit_from_message_id: str | None = None,
-) -> Iterator[tuple[str, dict[str, Any]]]:
-    """Stream SSE events: user_message -> sources -> delta* -> done."""
+) -> dict[str, Any]:
+    """Prepare and commit user turn + build financial context synchronously on the request thread (zero cross-thread DB sharing)."""
     thread, user_msg, prior_msgs = _prepare_user_turn(
         db,
         ctx,
@@ -1498,7 +1498,7 @@ def stream_thread_message(
         edit_from_message_id=edit_from_message_id,
     )
     db.commit()
-    yield (
+    user_event = (
         "user_message",
         {
             "thread": _thread_dto(db, thread),
@@ -1518,7 +1518,7 @@ def stream_thread_message(
 
     llm_cfg = llm_manager.get_settings_dto()
     active_model = llm_cfg.get("model") if llm_cfg.get("provider") != "disabled" else None
-    yield (
+    sources_event = (
         "sources",
         {
             "citations": citations,
@@ -1531,14 +1531,34 @@ def stream_thread_message(
     chat_history = _build_compact_history(prior_msgs)
     chat_history.append({"role": "user", "content": user_msg.content})
 
+    return {
+        "thread": thread,
+        "user_msg": user_msg,
+        "eff_scope": eff_scope,
+        "context_tags": context_tags,
+        "citations": citations,
+        "metrics": metrics,
+        "system_prompt": system_prompt,
+        "chat_history": chat_history,
+        "edit_from_message_id": edit_from_message_id,
+        "user_event": user_event,
+        "sources_event": sources_event,
+    }
+
+
+def iter_llm_stream_deltas(
+    *,
+    system_prompt: str,
+    chat_history: list[dict[str, str]],
+) -> Iterator[tuple[str, Any]]:
+    """Pure-HTTP LLM streaming iterator safe to run in a worker thread (ZERO SQLAlchemy Session usage)."""
     raw_chunks: list[str] = []
     pending_buf = ""
     suppressing_followups = False
     model_used: str | None = None
     provider_used: str | None = None
-
-    # Hold back up to 16 chars to detect a trailing `FOLLOWUPS:` marker cleanly across chunk boundaries
     _TAIL_GUARD = 16
+
     for delta, m_used, p_used in llm_manager.stream_chat_answer(
         system_prompt=system_prompt,
         messages=chat_history,
@@ -1564,9 +1584,38 @@ def stream_thread_message(
     if not suppressing_followups and pending_buf:
         yield ("delta", {"text": pending_buf})
 
+    yield (
+        "stream_end",
+        {
+            "raw_chunks": raw_chunks,
+            "model_used": model_used,
+            "provider_used": provider_used,
+        },
+    )
+
+
+def finalize_stream_turn(
+    db: Session,
+    ctx: ViewerContext,
+    prep: dict[str, Any],
+    *,
+    raw_chunks: list[str],
+    model_used: str | None,
+    provider_used: str | None,
+) -> tuple[tuple[str, dict[str, Any]] | None, tuple[str, dict[str, Any]]]:
+    """Persist assistant turn synchronously on the request thread and return (optional_fallback_delta, done_event)."""
+    thread = prep["thread"]
+    user_msg = prep["user_msg"]
+    eff_scope = prep["eff_scope"]
+    context_tags = prep["context_tags"]
+    citations = prep["citations"]
+    metrics = prep["metrics"]
+    edit_from_message_id = prep.get("edit_from_message_id")
+
     raw_full = "".join(raw_chunks).strip()
     fallback_reason: str | None = None
     parsed_followups: list[str] = []
+    fallback_delta: tuple[str, dict[str, Any]] | None = None
     if raw_full:
         reply_text, parsed_followups = _parse_and_strip_followups(raw_full)
     else:
@@ -1578,7 +1627,7 @@ def stream_thread_message(
         )
         model_used = None
         provider_used = None
-        yield ("delta", {"text": reply_text})
+        fallback_delta = ("delta", {"text": reply_text})
 
     structured_meta = _build_structured_meta(
         query=user_msg.content,
@@ -1630,13 +1679,64 @@ def stream_thread_message(
     )
     db.commit()
 
-    yield (
+    done_event = (
         "done",
         {
             "thread": _thread_dto(db, thread),
             "assistant_message": _message_dto(asst_msg),
         },
     )
+    return fallback_delta, done_event
+
+
+def stream_thread_message(
+    db: Session,
+    ctx: ViewerContext,
+    thread_id: str,
+    *,
+    content: str,
+    scope: str | None = None,
+    context_preset: str | None = None,
+    edit_from_message_id: str | None = None,
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Stream SSE events: user_message -> sources -> delta* -> done."""
+    prep = prepare_stream_turn(
+        db,
+        ctx,
+        thread_id,
+        content=content,
+        scope=scope,
+        context_preset=context_preset,
+        edit_from_message_id=edit_from_message_id,
+    )
+    yield prep["user_event"]
+    yield prep["sources_event"]
+
+    raw_chunks: list[str] = []
+    model_used: str | None = None
+    provider_used: str | None = None
+    for ev_name, ev_data in iter_llm_stream_deltas(
+        system_prompt=prep["system_prompt"],
+        chat_history=prep["chat_history"],
+    ):
+        if ev_name == "stream_end":
+            raw_chunks = ev_data["raw_chunks"]
+            model_used = ev_data["model_used"]
+            provider_used = ev_data["provider_used"]
+        else:
+            yield (ev_name, ev_data)
+
+    fallback_delta, done_event = finalize_stream_turn(
+        db,
+        ctx,
+        prep,
+        raw_chunks=raw_chunks,
+        model_used=model_used,
+        provider_used=provider_used,
+    )
+    if fallback_delta is not None:
+        yield fallback_delta
+    yield done_event
 
 
 def regenerate_latest_message(db: Session, ctx: ViewerContext, thread_id: str) -> dict[str, Any]:

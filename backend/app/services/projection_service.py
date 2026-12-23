@@ -1482,7 +1482,7 @@ def _build_mc_p90_strategies(
             }
         )
 
-    # 2. Cash drag / equity tilt
+    # 2. Cash drag / equity tilt (aligned with advisor_service emergency-fund runway >= 6.0 mo)
     allocs = p_summary.get("allocation_by_asset_type") or []
     total_mv = max(0, int(p_summary.get("total_value_minor") or p_summary.get("total_market_value_minor") or 0))
     cash_mv = sum(
@@ -1497,42 +1497,75 @@ def _build_mc_p90_strategies(
     )
     cash_pct = (cash_mv * 100.0 / total_mv) if total_mv > 0 else 0.0
     eq_pct = (eq_mv * 100.0 / total_mv) if total_mv > 0 else 70.0
-    if total_mv > 0 and (cash_pct > 10.0 or eq_pct < 80.0):
+
+    runway_months = 6.0
+    try:
+        from app.services.cashflow_service import get_cashflow_model
+
+        scoped_accs = [a for a in db.scalars(scoped_accounts_stmt(ctx, scope)) if a.is_active and not a.is_hidden]
+        dep_cash = sum(
+            max(0, attribute_minor(a.current_balance_minor, get_account_split_bps(db, a, ctx.user_id, scope)))
+            for a in scoped_accs
+            if not a.is_liability and (a.account_class or "").lower() == "depository"
+        )
+        cf_mod = get_cashflow_model(db, ctx, scope=scope)
+        cf_s = cf_mod.get("summary") or {}
+        monthly_out = (
+            int(cf_s.get("monthly_fixed_minor") or 0)
+            + int(cf_s.get("monthly_everyday_typical_minor") or 0)
+            + int(cf_s.get("monthly_sporadic_minor") or 0)
+        )
+        baseline_out = monthly_out if monthly_out > 0 else 500_000
+        runway_months = float(Decimal(dep_cash) / Decimal(baseline_out)) if dep_cash > 0 else 0.0
+    except Exception:
+        runway_months = 6.0
+
+    if total_mv > 0 and runway_months >= 6.0 and cash_pct > 10.0:
         strategies.append(
             {
                 "id": "reduce-cash-drag",
                 "title": "Deploy Excess Cash & Tilt Toward Broad Equities",
                 "category": "allocation",
                 "impact_label": f"{cash_pct:.0f}% cash / {eq_pct:.0f}% equity",
-                "rationale": f"Your portfolio holds {cash_pct:.1f}% cash and {eq_pct:.1f}% equities. Deploying excess cash above a 6-month reserve into low-cost index ETFs shifts the distribution rightward.",
+                "rationale": f"With {runway_months:.1f} months of liquid runway and {cash_pct:.1f}% cash ({eq_pct:.1f}% equity), deploying excess cash above a 6-month reserve into low-cost index ETFs shifts the distribution rightward.",
                 "advisor_prompt": "Analyze my current cash vs. equity allocation and suggest a disciplined plan to reduce cash drag.",
             }
         )
 
-    # 3. Tax-advantaged capacity or Asset Location & TLH
-    remaining_tax_adv = 0
+    # 3. Tax-advantaged capacity (unified canonical helper) or Asset Location & TLH
+    room: dict[str, Any] = {
+        "ee_401k_remaining_minor": 0,
+        "mega_backdoor_remaining_minor": 0,
+        "hsa_remaining_minor": 0,
+        "total_actionable_remaining_minor": 0,
+        "all_eligible_maxed": False,
+    }
     try:
-        from app.services.tax_service import compute_tax_estimate
+        from app.services.tax_service import compute_actionable_tax_advantaged_room, compute_tax_estimate
 
         tx = compute_tax_estimate(db, ctx, tax_year=date.today().year, scope=scope)
-        util = tx.get("tax_advantaged_utilization") or {}
-        for pu in util.get("per_partner") or []:
-            remaining_tax_adv += max(0, int(pu.get("ee_401k_remaining_minor") or 0))
-            remaining_tax_adv += max(0, int(pu.get("remaining_415c_minor") or 0))
-        hh_hsa = util.get("household_hsa") or {}
-        remaining_tax_adv += max(0, int(hh_hsa.get("hsa_remaining_minor") or 0))
+        room = compute_actionable_tax_advantaged_room(tx)
     except Exception:
-        remaining_tax_adv = 0
+        pass
 
-    if remaining_tax_adv > 0:
+    remaining_tax_adv = int(room.get("total_actionable_remaining_minor") or 0)
+    if remaining_tax_adv >= 50_000:
+        buckets: list[str] = []
+        if int(room.get("ee_401k_remaining_minor") or 0) > 0:
+            buckets.append("401(k)")
+        if int(room.get("mega_backdoor_remaining_minor") or 0) > 0:
+            buckets.append("Mega Backdoor")
+        if int(room.get("hsa_remaining_minor") or 0) > 0:
+            buckets.append("HSA")
+        bucket_str = " / ".join(buckets) if buckets else "tax-advantaged"
         strategies.append(
             {
                 "id": "max-tax-advantaged",
                 "title": "Fill Remaining Tax-Advantaged Capacity",
                 "category": "tax_efficiency",
                 "impact_label": f"{_fmt_mc_usd(remaining_tax_adv)} room left",
-                "rationale": f"You still have {_fmt_mc_usd(remaining_tax_adv)} in unused 401(k)/415(c)/HSA capacity this year. Sheltering growth from annual tax drag directly lifts P90 outcomes.",
-                "advisor_prompt": "Show me my remaining 401(k), Mega Backdoor 415(c), and HSA contribution room and how to max it out this year.",
+                "rationale": f"You still have {_fmt_mc_usd(remaining_tax_adv)} in unused {bucket_str} capacity this year. Sheltering growth from annual tax drag directly lifts P90 outcomes.",
+                "advisor_prompt": f"Show me my remaining {bucket_str} contribution room and how to max it out this year.",
             }
         )
     else:
