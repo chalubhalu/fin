@@ -262,6 +262,7 @@ export function SankeyTransactionInspector({
       node.account_id ?? '',
     ],
     enabled: !isModelNode || hasTxRefs,
+    placeholderData: () => undefined,
     queryFn: () => {
       const qs = new URLSearchParams({ scope, limit: '100', offset: '0' });
       if (node.tx_ids && node.tx_ids.length > 0) {
@@ -284,6 +285,7 @@ export function SankeyTransactionInspector({
   const categoriesQuery = useQuery({
     queryKey: ['categories'],
     enabled: !isModelNode || hasTxRefs,
+    placeholderData: () => undefined,
     queryFn: () => apiRequest('/api/v1/categories', { schema: CategoriesListSchema }),
   });
 

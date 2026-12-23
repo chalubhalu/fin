@@ -667,7 +667,7 @@ def test_v3111_tax_context_exact_keys_doc_dedup_and_pillar_matched_actions(vault
         # 1) Focused Tax Estimate is Source [1] with non-zero exact figures
         assert sources[0]["title"] == f"Tax Estimate ({tax_yr})"
         assert sources[0]["index"] == 1
-        assert "Annualized Gross $300,000" in context_text
+        assert "Annualized Pre-Tax Gross $300,000" in context_text
         assert "Total Liability $0" not in context_text
         assert "Safe Harbor Target" in context_text
         assert metrics["tax"]["total_liability_minor"] > 0
@@ -677,7 +677,12 @@ def test_v3111_tax_context_exact_keys_doc_dedup_and_pillar_matched_actions(vault
         assert "Assets $400,000" in nw_src["snippet"]
         assert "Liabilities $150,000" in nw_src["snippet"]
 
-        # 3) Integrated Portfolio, Cashflow, and Cashflow Model all present in context_text
+        # 4) System prompt includes explicit Mega Backdoor / After-tax 401(k) tax-mechanics guardrail (v3.23.7)
+        from app.services.advisor_chat_service import _build_system_prompt
+
+        sys_prompt = _build_system_prompt("household", "tax", context_text)
+        assert "After-tax 401(k) / Mega Backdoor Roth contributions are AFTER-TAX" in sys_prompt
+        assert "do NOT reduce current-year taxable income" in sys_prompt
         assert "Portfolio Holdings" in context_text
         assert "Cashflow (" in context_text
         assert "Cashflow Model" in context_text

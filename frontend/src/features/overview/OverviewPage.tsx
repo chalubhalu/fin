@@ -271,7 +271,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
   const nwBreakdown = useQuery({
     queryKey: ['net-worth', 'breakdown', scope, inspectedDate],
     enabled: Boolean(inspectedDate),
-    placeholderData: keepPreviousData,
+    placeholderData: () => undefined,
     staleTime: 30_000,
     queryFn: () =>
       apiRequest(
@@ -852,7 +852,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
               )}
               inspectedDate={inspectedDate}
               onCloseInspectedDate={() => setInspectedDate(null)}
-              breakdownData={nwBreakdown.data}
+              breakdownData={inspectedDate ? nwBreakdown.data : undefined}
               breakdownLoading={nwBreakdown.isLoading}
               breakdownError={nwBreakdown.isError}
               onDeleteCustomSnapshot={(id) => deleteCustomSnapshot.mutate(id)}

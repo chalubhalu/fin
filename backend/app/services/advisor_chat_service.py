@@ -1345,6 +1345,7 @@ def _build_system_prompt(eff_scope: ScopeType, context_preset: str, context_text
         "- Match length strictly to the question: 1-3 crisp sentences for simple lookups; use concise bullets or a compact GFM table ONLY when comparing multiple items or numbers.\n"
         "- Zero filler preamble, zero generic disclaimers, zero unsolicited 90-day plans, and do not repeat boilerplate headings every turn.\n"
         "- Cite supporting facts inline using [1], [2] matching the exact numbered SOURCES list below. Only cite numbers present in SOURCES. Never invent figures or cite missing data.\n"
+        "- Tax mechanics: After-tax 401(k) / Mega Backdoor Roth contributions are AFTER-TAX (they grow tax-free and do NOT reduce current-year taxable income); only pre-tax 401(k), HSA, FSA, and pre-tax deductions reduce current-year taxable income.\n"
         "- At the very end, on a single optional line prefixed with `FOLLOWUPS:` (pipe-separated, max 3 short questions under 65 chars each), suggest genuinely specific next questions based on THIS answer.\n\n"
         f"Scope: {eff_scope} | Focus: {context_preset}\n{context_text}"
     )

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
@@ -38,6 +38,15 @@ export function AdvisorPage({ onNavigate }: { onNavigate: (r: NavRoute) => void 
   const [tab, setTab] = useState<'chat' | 'insights'>('chat');
   const [pillar, setPillar] = useState<'all' | 'portfolio' | 'tax' | 'cashflow' | 'forecast'>('all');
   const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+    if (typeof document !== 'undefined') {
+      document.querySelector('main')?.scrollTo?.({ top: 0, behavior: 'auto' });
+    }
+  }, [tab]);
 
   const query = useQuery({
     queryKey: ['advisor', 'recommendations', scope],

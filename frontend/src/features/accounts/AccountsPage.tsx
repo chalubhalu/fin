@@ -105,6 +105,7 @@ export function AccountsPage({
         schema: AccountSnapshotsResponseSchema,
       }),
     enabled: !!historyAcct,
+    placeholderData: () => undefined,
   });
 
   const createAcctSnapshot = useMutation({

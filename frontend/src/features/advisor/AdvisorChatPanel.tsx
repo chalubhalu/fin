@@ -130,7 +130,7 @@ export function AdvisorChatPanel({
   const [openCitation, setOpenCitation] = useState<{ msgId: string; index: number } | null>(null);
   const [expandedSourcesMsgId, setExpandedSourcesMsgId] = useState<string | null>(null);
 
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const hasAutoResumedRef = useRef(false);
   const pendingPromptHandledRef = useRef<string | null>(null);
@@ -164,6 +164,7 @@ export function AdvisorChatPanel({
   const threadDetailQuery = useQuery({
     queryKey: ['advisor', 'thread', activeThreadId],
     enabled: activeThreadId !== null,
+    placeholderData: () => undefined,
     queryFn: () =>
       apiRequest(`/api/v1/advisor/threads/${encodeURIComponent(activeThreadId!)}`, {
         schema: AdvisorThreadDetailResponseSchema,
@@ -311,9 +312,16 @@ export function AdvisorChatPanel({
     },
   });
 
-  const messages = threadDetailQuery.data?.messages ?? [];
+  const activeThreadData = activeThreadId ? threadDetailQuery.data : undefined;
+  const messages = activeThreadData?.messages ?? [];
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [messages.length, streaming?.content, regenerateMessage.isPending]);
 
   useEffect(() => {
@@ -397,7 +405,7 @@ export function AdvisorChatPanel({
   return (
     <div
       data-testid="advisor-chat-panel"
-      className="pt-1.5 sm:pt-1 h-[calc(100dvh-8.5rem-env(safe-area-inset-bottom))] md:h-[calc(100dvh-6rem)] flex flex-col max-w-[760px] mx-auto w-full"
+      className="pt-1.5 sm:pt-1 h-[calc(100dvh-11rem-env(safe-area-inset-bottom))] md:h-[calc(100dvh-9rem)] flex flex-col max-w-[760px] mx-auto w-full"
     >
       {/* Sleek Minimal Header */}
       <header className="shrink-0 flex items-center justify-between gap-2 pt-1 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -423,7 +431,7 @@ export function AdvisorChatPanel({
             className="text-xs font-medium truncate px-1.5"
             style={{ color: 'var(--text-secondary)' }}
           >
-            {threadDetailQuery.data?.thread.title ?? 'New Conversation'}
+            {activeThreadData?.thread.title ?? 'New Conversation'}
           </span>
         </div>
 
@@ -437,6 +445,11 @@ export function AdvisorChatPanel({
               setChatError(null);
               setEditingMsgId(null);
               setOpenCitation(null);
+              setExpandedSourcesMsgId(null);
+              setHistoryOpen(false);
+              setTasksOpen(false);
+              setDraft('');
+              textareaRef.current?.focus();
             }}
             className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 min-h-[36px] text-xs font-medium cursor-pointer"
             style={{
@@ -704,7 +717,11 @@ export function AdvisorChatPanel({
       )}
 
       {/* Open Single-Column Reading Canvas */}
-      <div className="flex-1 min-h-0 overflow-y-auto py-5 pb-2 space-y-6">
+      <div
+        ref={messagesContainerRef}
+        data-testid="advisor-messages-scroll"
+        className="flex-1 min-h-0 overflow-y-auto py-5 pb-2 space-y-6"
+      >
         {messages.length === 0 && !streaming ? (
           <div className="py-10 sm:py-16 flex flex-col items-center text-center space-y-5">
             <div className="space-y-1.5">
@@ -1018,8 +1035,6 @@ export function AdvisorChatPanel({
             </div>
           </div>
         )}
-
-        <div ref={messagesEndRef} />
       </div>
 
       {/* Elevated Minimal Rounded-2xl Composer Pill */}

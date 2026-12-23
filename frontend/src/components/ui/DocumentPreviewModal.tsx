@@ -415,9 +415,10 @@ export function DocumentPreviewModal({
         schema: DocumentPreviewResponseSchema,
       }),
     enabled: !!documentId,
+    placeholderData: () => undefined,
   });
 
-  const doc = query.data;
+  const doc = documentId ? query.data : undefined;
   useEffect(() => {
     if (!doc) return;
     setMetaTitle(doc.title);
@@ -480,6 +481,7 @@ export function DocumentPreviewModal({
       return res.text();
     },
     enabled: !!documentId && !!doc?.has_raw_file && !isPdf && !isImage && !isBinaryOffice,
+    placeholderData: () => undefined,
   });
 
   const fallbackChunksText = useMemo(() => {
