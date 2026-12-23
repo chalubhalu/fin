@@ -242,6 +242,7 @@ def test_watchdog_endpoint_and_rsi_check_27(
 
     missing_state = tmp_path / "missing_watchdog.json"
     monkeypatch.setenv("FIN_WATCHDOG_STATE_PATH", str(missing_state))
+    monkeypatch.setenv("FIN_ACCOUNT_QA_STATE_PATH", str(tmp_path / "missing_account_qa.json"))
 
     app = create_app(Settings(data_dir=tmp_path / "vault_wd", secure_cookies=False))
     with TestClient(app, base_url="http://127.0.0.1:8420") as c:
@@ -250,7 +251,7 @@ def test_watchdog_endpoint_and_rsi_check_27(
         # 1. Unsupervised default
         r1 = c.get("/api/v1/system/watchdog")
         assert r1.status_code == 200
-        assert r1.json() == {"supervised": False, "in_process_pdfium_loaded": False}
+        assert r1.json() == {"supervised": False, "in_process_pdfium_loaded": False, "last_account_qa": None}
 
         # 2. Mocked healthy supervised telemetry
         state_file = tmp_path / "watchdog.json"

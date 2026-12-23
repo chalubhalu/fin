@@ -163,6 +163,62 @@ def _collect_live_notifications(
     except Exception:
         pass
 
+    try:
+        from app.services.tax_service import list_filed_tax_returns
+
+        filed_returns = list_filed_tax_returns(db, ctx, scope=scope)
+        for fr in filed_returns:
+            warns = fr.get("validation_warnings") or []
+            if not warns:
+                continue
+            yr = int(fr.get("tax_year") or 0)
+            codes = ",".join(sorted(str(w.get("code") or "") for w in warns if isinstance(w, dict)))
+            first_msg = str((warns[0] or {}).get("message") or "Filed tax return failed an RSI validation invariant.")
+            items.append(
+                {
+                    "key": f"tax_return_rsi:{yr}",
+                    "category": "tax",
+                    "severity": "high",
+                    "title": f"{yr} filed tax return validation alert",
+                    "detail": first_msg,
+                    "cta_label": "Review Taxes",
+                    "cta_route": "tax",
+                    "cta_action": "navigate",
+                    "fingerprint": f"tax_return_rsi:{yr}:{codes[:80]}",
+                    "_is_connected_stale": False,
+                }
+            )
+    except Exception:
+        pass
+
+    try:
+        from app.services.finance_audit_service import read_last_account_qa_summary
+
+        qa_sum = read_last_account_qa_summary()
+        if qa_sum and int(qa_sum.get("fail_count") or 0) > 0:
+            fail_n = int(qa_sum.get("fail_count") or 0)
+            fail_ids = ",".join(
+                str(c.get("check_id") or "")
+                for c in (qa_sum.get("non_pass_checks") or [])
+                if str(c.get("status") or "") == "fail"
+            )
+            items.append(
+                {
+                    "key": "account_qa_fail",
+                    "category": "system",
+                    "severity": "high",
+                    "title": f"Account QA detected {fail_n} failing check(s)",
+                    "detail": f"Continuous Self-QA flagged failing invariant(s): {fail_ids or 'see Account QA'}.",
+                    "cta_label": "Run Account QA",
+                    "cta_route": "settings",
+                    "cta_action": "navigate",
+                    "fingerprint": f"account_qa_fail:{fail_n}:{fail_ids[:80]}",
+                    "_is_connected_stale": False,
+                }
+            )
+    except Exception:
+        pass
+
     return items
 
 

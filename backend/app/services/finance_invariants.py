@@ -207,6 +207,16 @@ def validate_filed_tax_return_invariants(
                     actual=round(ca_eff, 4),
                 )
             )
+        if ca_denom >= 25_000_000 and ca_eff < 0.03:
+            violations.append(
+                _violation(
+                    "FILED_RETURN_CA_IMPLAUSIBLY_LOW_TAX",
+                    "tax",
+                    f"CA effective tax rate ({ca_eff * 100:.2f}%) is implausibly low for high AGI{yr_tag} — possible Line 97/100 balance due mis-extracted as Line 64 Total Tax.",
+                    expected="rate >= 0.03 for AGI >= $250,000",
+                    actual=round(ca_eff, 4),
+                )
+            )
 
     if fed_total_tax > 0 and ca_total_tax > 0 and ca_total_tax == fed_total_tax:
         violations.append(
@@ -215,6 +225,17 @@ def validate_filed_tax_return_invariants(
                 "tax",
                 f"Filed return CA total tax ({ca_total_tax}) equals Federal total tax ({fed_total_tax}){yr_tag} — possible cover-page cross-form mis-extraction.",
                 expected="ca_total_tax != fed_total_tax",
+                actual=(fed_total_tax, ca_total_tax),
+            )
+        )
+
+    if fed_total_tax >= 5_000_000 and ca_total_tax > 0 and ca_total_tax < int(fed_total_tax * 0.10):
+        violations.append(
+            _violation(
+                "FILED_RETURN_CA_FED_RATIO_ANOMALY",
+                "tax",
+                f"CA total tax ({ca_total_tax}) is < 10% of Federal total tax ({fed_total_tax}){yr_tag} — possible balance-due / credit line mis-extracted as CA Total Tax.",
+                expected=f"ca_total_tax >= {int(fed_total_tax * 0.10)}",
                 actual=(fed_total_tax, ca_total_tax),
             )
         )

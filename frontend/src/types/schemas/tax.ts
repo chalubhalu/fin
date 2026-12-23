@@ -262,6 +262,17 @@ export const TaxFiledReturnSchema = z
     actuals: TaxPacketActualsSchema.default({}),
     sub_documents: z.array(TaxSubDocumentSchema).default([]),
     insights: z.array(TaxPacketInsightSchema).default([]),
+    validation_warnings: z
+      .array(
+        z
+          .object({
+            code: z.string(),
+            message: z.string(),
+            severity: z.string().optional(),
+          })
+          .passthrough(),
+      )
+      .optional(),
   })
   .passthrough();
 export type TaxFiledReturn = z.infer<typeof TaxFiledReturnSchema>;

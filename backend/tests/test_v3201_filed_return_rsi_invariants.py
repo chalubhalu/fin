@@ -87,10 +87,10 @@ _SYNTHETIC_MULTI_COPY_PACKET_TEXT = "\f".join(
 
 def test_multi_copy_cpa_packet_zero_double_counting_and_line_1z_priority() -> None:
     """Duplicate Form 1040, CA Form 540, and identical W-2 copies extract exact single-copy values with 0 warnings."""
-    assert TAX_PACKET_PARSER_VERSION == 5
+    assert TAX_PACKET_PARSER_VERSION == 6
     pkt = parse_tax_packet("2025_cpa_packet.pdf", None, _SYNTHETIC_MULTI_COPY_PACKET_TEXT, document_title="2025 CPA Tax Packet")
 
-    assert pkt["parser_version"] == 5
+    assert pkt["parser_version"] == 6
     assert pkt["tax_year"] == 2025
     act = pkt["actuals"]
 
@@ -142,8 +142,9 @@ def test_validate_filed_tax_return_invariants_catches_all_anomalies() -> None:
     assert "FILED_RETURN_SAFE_HARBOR_IDENTITY" in codes
 
 
-def test_v2_cached_packet_auto_repairs_audit_21_checks_and_advisor_labels(tmp_path: Path) -> None:
+def test_v2_cached_packet_auto_repairs_audit_21_checks_and_advisor_labels(tmp_path: Path, monkeypatch) -> None:
     """Cached v2 packet with double-counted wages auto-repairs on ensure_tax_packet_parsed; 21-check audit & Advisor labels verified."""
+    monkeypatch.setenv("FIN_ACCOUNT_QA_STATE_PATH", str(tmp_path / "last_account_qa.json"))
     app = create_app(Settings(data_dir=tmp_path / "vault_v3201", secure_cookies=False))
     with TestClient(app, base_url="http://127.0.0.1:8420") as c:
         c.post(
@@ -195,9 +196,9 @@ def test_v2_cached_packet_auto_repairs_audit_21_checks_and_advisor_labels(tmp_pa
             db.add(doc)
             db.commit()
 
-            # ensure_tax_packet_parsed sees parser_version=2 < 5 -> auto re-parses & repairs!
+            # ensure_tax_packet_parsed sees parser_version=2 < 6 -> auto re-parses & repairs!
             repaired = ensure_tax_packet_parsed(db, doc, commit=True)
-            assert repaired["parser_version"] == 5
+            assert repaired["parser_version"] == 6
             assert repaired["actuals"]["fed_wages_minor"] == 34_000_000
             assert repaired["actuals"]["fed_total_tax_minor"] == 6_300_000
 
@@ -217,7 +218,7 @@ def test_v2_cached_packet_auto_repairs_audit_21_checks_and_advisor_labels(tmp_pa
             # Now inject a corrupted v3 packet -> audit fails check #21 AND Advisor surfaces [VALIDATION WARNING: ...]
             corrupt_v3 = {
                 "tax_packet": {
-                    "parser_version": 5,
+                    "parser_version": 6,
                     "tax_year": 2024,
                     "page_count": 2,
                     "actuals": {
@@ -295,7 +296,7 @@ def test_v3222_form1040_line11_vs_line15_ca540_w2_box12_and_advisor_tax_context(
     )
 
     pkt = parse_tax_packet("2025_authentic_packet.txt", b"", authentic_packet, document_title="2025 Filed Return")
-    assert pkt["parser_version"] == 5
+    assert pkt["parser_version"] == 6
     act = pkt["actuals"]
     assert act["fed_agi_minor"] == 37_500_000
     assert act["fed_taxable_income_minor"] == 34_350_000
@@ -355,7 +356,7 @@ def test_v3222_form1040_line11_vs_line15_ca540_w2_box12_and_advisor_tax_context(
             # Prior-year filed return with unextracted ca_taxable_income_minor == 0 and W-2 Box 12 values
             prior_pkt = {
                 "tax_packet": {
-                    "parser_version": 5,
+                    "parser_version": 6,
                     "tax_year": cur_yr - 1,
                     "page_count": 3,
                     "actuals": {
@@ -500,7 +501,7 @@ def test_v3232_cover_sheet_not_ca540_wide_layout_1040_and_ca540_line64() -> None
     )
 
     pkt = parse_tax_packet("2025_cpa_wide_packet.pdf", b"", packet, document_title="2025 CPA Packet")
-    assert pkt["parser_version"] == 5
+    assert pkt["parser_version"] == 6
 
     # Page 2 must be classified as Tax Return Summary, NEVER CA Form 540
     page2_subdocs = [s for s in pkt["sub_documents"] if s["page_start"] <= 2 <= s["page_end"]]
@@ -671,10 +672,169 @@ def test_v3232_ensure_tax_packet_parsed_clears_polluted_prior_year_ca_tax(tmp_pa
             db.commit()
 
             repaired = ensure_tax_packet_parsed(db, doc, commit=True)
-            assert repaired["parser_version"] == 5
+            assert repaired["parser_version"] == 6
             assert repaired["actuals"]["fed_total_tax_minor"] == 6_300_000
             assert repaired["actuals"]["ca_total_tax_minor"] == 0
 
             db.refresh(prof_2026)
             assert prof_2026.prior_year_fed_tax_minor == 6_300_000
             assert prof_2026.prior_year_ca_tax_minor == 0
+
+
+def test_v3233_ca540_line64_vs_line100_cross_reference_and_plausibility() -> None:
+    """v3.23.3: Side 3 Line 100 'If line 64 is more than line 78' never hijacks Line 64 Total Tax ($76,062 vs $5,343 owed)."""
+    ca_packet = "\f".join(
+        [
+            (
+                "Form 1040 U.S. Individual Income Tax Return 2025\n"
+                "1z Add lines 1a through 1h ............................ 1z   820,000.00\n"
+                "11a Subtract line 10 from line 9. This is your adjusted gross income . 11a 890,000.00\n"
+                "15 Taxable income ..................................... 15   858,500.00\n"
+                "24 Add lines 22 and 23. This is your total tax ........ 24   245,000.00\n"
+                "25d Federal income tax withheld ....................... 25d  240,000.00\n"
+                "37 Amount you owe ..................................... 37     5,000.00\n"
+            ),
+            (
+                "TAXABLE YEAR 2025 California Resident Income Tax Return FORM 540 Side 1\n"
+                "17 Combine line 13 and line 16. This is your California adjusted gross income ● 17 890,000\n"
+                "19 Subtract line 18 from line 17. This is your taxable income ● 19 875,000\n"
+            ),
+            (
+                "FORM 540 Side 2 California Resident Income Tax Return 2025\n"
+                "31 Tax ● 31 76,062\n"
+                "64 Add line 48, line 61, line 62, and line 63. This is your total tax ● 64 76,062\n"
+            ),
+            (
+                "FORM 540 Side 3 California Resident Income Tax Return 2025\n"
+                "71 California income tax withheld ● 71 70,719\n"
+                "100 If line 64 is more than line 78, subtract line 78 from line 64. Tax due ... 5,343\n"
+            ),
+        ]
+    )
+
+    pkt = parse_tax_packet("2025_ca540_xref.pdf", b"", ca_packet, document_title="2025 CPA Return")
+    assert pkt["parser_version"] == 6
+    act = pkt["actuals"]
+    assert act["ca_agi_minor"] == 89_000_000
+    assert act["ca_taxable_income_minor"] == 87_500_000
+    assert act["ca_total_tax_minor"] == 7_606_200
+    assert act["ca_withheld_minor"] == 7_071_900
+    assert act["ca_owed_minor"] == 534_300
+    assert pkt["validation_warnings"] == []
+
+
+def test_v3233_high_income_ca_implausibly_low_and_fed_ratio_invariants() -> None:
+    """v3.23.3: FILED_RETURN_CA_IMPLAUSIBLY_LOW_TAX and FILED_RETURN_CA_FED_RATIO_ANOMALY fire on $5,343 CA tax vs $890k AGI / $245k Fed tax."""
+    bad = {
+        "fed_agi_minor": 89_000_000,
+        "fed_taxable_income_minor": 85_850_000,
+        "fed_total_tax_minor": 24_500_000,
+        "ca_agi_minor": 89_000_000,
+        "ca_total_tax_minor": 534_300,  # 0.60% of AGI (< 3%) AND 2.18% of Fed tax (< 10%)!
+    }
+    viols = validate_filed_tax_return_invariants(bad, tax_year=2025)
+    codes = {v["code"] for v in viols}
+    assert "FILED_RETURN_CA_IMPLAUSIBLY_LOW_TAX" in codes
+    assert "FILED_RETURN_CA_FED_RATIO_ANOMALY" in codes
+
+
+def test_v3233_account_qa_endpoint_watchdog_zero_pii_and_notification_bell(tmp_path: Path, monkeypatch) -> None:
+    """v3.23.3: /api/v1/system/account-qa runs 27 checks, writes zero-PII last_account_qa.json to /system/watchdog, and Notification Bell surfaces tax_return_rsi & account_qa_fail."""
+    qa_path = tmp_path / "last_account_qa.json"
+    monkeypatch.setenv("FIN_ACCOUNT_QA_STATE_PATH", str(qa_path))
+    monkeypatch.setenv("FIN_WATCHDOG_STATE_PATH", str(tmp_path / "watchdog.json"))
+
+    app = create_app(Settings(data_dir=tmp_path / "vault_v3233_qa", secure_cookies=False))
+    with TestClient(app, base_url="http://127.0.0.1:8420") as c:
+        c.post(
+            "/api/v1/vault/init",
+            json={
+                "household_name": "Synthetic v3233 QA Household",
+                "display_name": "Alex",
+                "email": "alex@example.com",
+                "passphrase": "passphrase123456",
+            },
+        )
+
+        # 1. Run authenticated /api/v1/system/account-qa
+        r_qa = c.get("/api/v1/system/account-qa", params={"scope": "household"})
+        assert r_qa.status_code == 200, r_qa.text
+        qa_body = r_qa.json()
+        assert qa_body["total_checks"] == 27
+        assert qa_path.exists()
+
+        # Verify zero PII in last_account_qa.json
+        raw_qa_text = qa_path.read_text(encoding="utf-8")
+        assert "Alex" not in raw_qa_text
+        assert "alex@example.com" not in raw_qa_text
+        assert "Synthetic v3233" not in raw_qa_text
+        qa_disk = json.loads(raw_qa_text)
+        assert set(qa_disk.keys()) == {
+            "version",
+            "ran_at",
+            "overall_status",
+            "total_checks",
+            "passed_count",
+            "warn_count",
+            "fail_count",
+            "non_pass_checks",
+        }
+        assert qa_disk["total_checks"] == 27
+
+        # 2. /api/v1/system/watchdog exposes last_account_qa
+        r_wd = c.get("/api/v1/system/watchdog")
+        assert r_wd.status_code == 200, r_wd.text
+        wd_body = r_wd.json()
+        assert wd_body["last_account_qa"] is not None
+        assert wd_body["last_account_qa"]["total_checks"] == 27
+
+        # 3. Seed an anomalous filed return -> Notification Bell surfaces tax_return_rsi:2025 + account_qa_fail after re-running audit
+        with Session(app.state.vault_runtime.engine) as db:
+            alex = db.scalar(select(User).where(User.email == "alex@example.com"))
+            assert alex is not None
+            ctx = ViewerContext(user_id=alex.id, household_id=alex.household_id, session_id="s-v3233")
+            bad_pkt = {
+                "tax_packet": {
+                    "parser_version": 6,
+                    "tax_year": 2025,
+                    "page_count": 3,
+                    "actuals": {
+                        "fed_agi_minor": 89_000_000,
+                        "fed_taxable_income_minor": 85_850_000,
+                        "fed_total_tax_minor": 24_500_000,
+                        "ca_agi_minor": 89_000_000,
+                        "ca_total_tax_minor": 534_300,
+                    },
+                    "sub_documents": [{"form_type": "CA Form 540", "title": "CA Form 540", "page_start": 1, "page_end": 3}],
+                    "insights": [],
+                }
+            }
+            db.add(
+                VaultDocument(
+                    household_id=alex.household_id,
+                    owner_user_id=alex.id,
+                    series_key="bad-ca-2025",
+                    version_number=1,
+                    category="tax_returns",
+                    title="2025 Anomalous CA Return",
+                    document_date="2026-04-05",
+                    filename="2025_bad_ca.pdf",
+                    file_ext=".pdf",
+                    sha256="a" * 64,
+                    byte_size=1200,
+                    visibility="household",
+                    structured_summary_json=json.dumps(bad_pkt),
+                    raw_text_char_count=200,
+                )
+            )
+            db.commit()
+
+            # Trigger audit so last_account_qa.json records fail_count > 0
+            audit_fail = run_first_principles_audit(db, ctx, scope="household")
+            assert audit_fail["fail_count"] >= 1
+
+        r_notif = c.get("/api/v1/notifications", params={"scope": "household", "include_snoozed": "true"})
+        assert r_notif.status_code == 200, r_notif.text
+        notif_keys = {n["key"] for n in r_notif.json()["notifications"]}
+        assert "tax_return_rsi:2025" in notif_keys
+        assert "account_qa_fail" in notif_keys

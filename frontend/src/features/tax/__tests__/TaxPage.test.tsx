@@ -113,6 +113,13 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
           page_start: 1,
         },
       ],
+      validation_warnings: [
+        {
+          code: 'FILED_RETURN_CA_IMPLAUSIBLY_LOW_TAX',
+          message: 'CA effective tax rate is implausibly low for high AGI — please inspect CA Form 540.',
+          severity: 'high',
+        },
+      ],
     };
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -215,10 +222,11 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
     });
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onNavigate = vi.fn();
     try {
       render(
         <QueryClientProvider client={qc}>
-          <TaxPage />
+          <TaxPage onNavigate={onNavigate} />
         </QueryClientProvider>,
       );
 
@@ -229,6 +237,10 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
       expect(screen.getByText('Filed 2025 Tax Position')).toBeInTheDocument();
       expect(screen.queryByTestId('income-reconciliation-banner')).not.toBeInTheDocument();
       expect(card).toHaveTextContent('Filed 2025 Tax Return & Supporting Packet');
+      expect(screen.getByTestId('filed-return-rsi-warnings')).toHaveTextContent(
+        'CA effective tax rate is implausibly low for high AGI',
+      );
+      expect(screen.getByRole('button', { name: 'Inspect Packet PDF' })).toBeInTheDocument();
       expect(screen.getByTestId('filed-fed-agi')).toHaveTextContent('$315,000');
       expect(screen.getByTestId('filed-fed-tax')).toHaveTextContent('$54,200');
       expect(screen.getByTestId('filed-ca-tax')).toHaveTextContent('$23,100');
@@ -367,10 +379,11 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
     });
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onNavigate = vi.fn();
     try {
       render(
         <QueryClientProvider client={qc}>
-          <TaxPage />
+          <TaxPage onNavigate={onNavigate} />
         </QueryClientProvider>,
       );
 
@@ -640,10 +653,11 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
     });
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onNavigate = vi.fn();
     try {
       render(
         <QueryClientProvider client={qc}>
-          <TaxPage />
+          <TaxPage onNavigate={onNavigate} />
         </QueryClientProvider>,
       );
 
@@ -854,10 +868,11 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
     });
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onNavigate = vi.fn();
     try {
       render(
         <QueryClientProvider client={qc}>
-          <TaxPage />
+          <TaxPage onNavigate={onNavigate} />
         </QueryClientProvider>,
       );
 
@@ -874,6 +889,22 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
       expect(panel).toHaveTextContent('9.30%');
       expect(panel).toHaveTextContent('NIIT ($250k)');
 
+      // Expand Combined Marginal Rates & Bracket Headroom
+      fireEvent.click(screen.getByRole('button', { name: /Combined Marginal Rates/i }));
+      expect(screen.getByTestId('tax-marginal-rates-details')).toHaveTextContent('Each next $1 of ordinary income');
+      fireEvent.click(screen.getByRole('button', { name: /Bracket Headroom to Next Tier/i }));
+      expect(screen.getByTestId('tax-bracket-headroom-details')).toHaveTextContent('Federal Bracket Ladder');
+
+      // Expand Cliff Radar card and click Ask Advisor
+      fireEvent.click(screen.getByRole('button', { name: /NIIT \(\$250k\)/i }));
+      const cliffDetails = screen.getByTestId('cliff-details-niit');
+      expect(cliffDetails).toHaveTextContent('$250,000');
+      const cliffAskBtn = cliffDetails.querySelector('button');
+      expect(cliffAskBtn).not.toBeNull();
+      fireEvent.click(cliffAskBtn!);
+      expect(useUiStore.getState().pendingAdvisorPrompt).toContain('NIIT ($250k)');
+      expect(onNavigate).toHaveBeenCalledWith('advisor');
+
       // Switch to What-If Sandbox
       fireEvent.click(screen.getByRole('radio', { name: 'What-If Sandbox' }));
       fireEvent.click(screen.getByRole('button', { name: /Max 401\(k\)/i }));
@@ -881,10 +912,13 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
         expect(scenarioCalls.length).toBeGreaterThan(0);
       });
       expect(screen.getByTestId('tax-scenario-sandbox')).toHaveTextContent('$3,500');
+      expect(screen.getByRole('button', { name: /Ask Advisor about this scenario/i })).toBeInTheDocument();
 
-      // Switch to Form Trace
+      // Switch to Form Trace & tap line for Advisor handoff
       fireEvent.click(screen.getByRole('radio', { name: 'Form Trace' }));
       expect(screen.getByTestId('tax-form-trace-card')).toHaveTextContent('Wages, salaries, tips');
+      fireEvent.click(screen.getByRole('button', { name: /Wages, salaries, tips/i }));
+      expect(screen.getByRole('button', { name: /Ask Advisor about Line 1a/i })).toBeInTheDocument();
       fireEvent.click(screen.getByRole('radio', { name: /CA Form 540/i }));
       expect(screen.getByTestId('tax-form-trace-card')).toHaveTextContent('CA Taxable Income');
 

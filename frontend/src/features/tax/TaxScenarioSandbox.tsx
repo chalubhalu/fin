@@ -28,10 +28,12 @@ export function TaxScenarioSandbox({
   taxYear,
   scope,
   presetSignal,
+  onAskAdvisor,
 }: {
   taxYear: number;
   scope: string;
   presetSignal?: { key: number; deltas: Partial<TaxScenarioRequest> } | null;
+  onAskAdvisor?: ((prompt: string) => void) | undefined;
 }) {
   const [deltaOrd, setDeltaOrd] = useState('');
   const [deltaLtcg, setDeltaLtcg] = useState('');
@@ -229,6 +231,27 @@ export function TaxScenarioSandbox({
               style={{ backgroundColor: 'var(--status-stale-bg)', color: 'var(--status-stale)' }}
             >
               Newly triggered thresholds: {result.newly_triggered_cliffs.map((c) => c.label).join(', ')}
+            </div>
+          )}
+
+          {onAskAdvisor && (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onAskAdvisor(
+                    `Review my ${taxYear} What-If tax scenario: total tax delta ${(result.deltas.total_tax_delta_minor / 100).toFixed(0)} USD, scenario total tax ${(result.scenario.total_liability_minor / 100).toFixed(0)} USD, effective marginal rate ${formatBpsPercent(result.deltas.effective_marginal_rate_on_delta_bps)}${result.newly_triggered_cliffs.length > 0 ? `, triggered thresholds: ${result.newly_triggered_cliffs.map((c) => c.label).join(', ')}` : ''}. Should I execute this move?`,
+                  )
+                }
+                className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                style={{
+                  borderColor: 'var(--brand-primary)',
+                  backgroundColor: 'var(--brand-subtle)',
+                  color: 'var(--brand-primary)',
+                }}
+              >
+                Ask Advisor about this scenario →
+              </button>
             </div>
           )}
         </div>

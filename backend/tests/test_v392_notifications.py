@@ -17,7 +17,8 @@ from app.services.llm_provider import llm_manager
 
 
 @pytest.fixture()
-def notif_env(tmp_path: Path):
+def notif_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("FIN_ACCOUNT_QA_STATE_PATH", str(tmp_path / "last_account_qa.json"))
     llm_manager._set_last_error(None)
     app = create_app(Settings(data_dir=tmp_path / "vault_notif", secure_cookies=False))
     with TestClient(app, base_url="http://127.0.0.1:8420") as c:

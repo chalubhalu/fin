@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Info, Sparkles } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Info, Sparkles } from 'lucide-react';
 import type { TaxEstimateResponse, TaxScenarioRequest } from '../../types/api';
 import { formatBpsPercent } from '../../lib/money';
 import { useUiStore } from '../../stores/ui-store';
@@ -25,7 +25,22 @@ export function TaxIntelligencePanel({
     key: number;
     deltas: Partial<TaxScenarioRequest>;
   } | null>(null);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [activeChecklistIdx, setActiveChecklistIdx] = useState<number | null>(null);
   const setPendingAdvisorPrompt = useUiStore((s) => s.setPendingAdvisorPrompt);
+
+  const toggle = (key: string) =>
+    setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  const askAdvisor = (prompt: string) => {
+    setPendingAdvisorPrompt(prompt);
+    onNavigate?.('advisor');
+  };
+
+  const openWhatIf = (deltas: Partial<TaxScenarioRequest>) => {
+    setPresetSignal({ key: Date.now(), deltas });
+    setTab('sandbox');
+  };
 
   const mr = est.marginal_rates ?? null;
   const cliffs = est.cliff_radar ?? [];
@@ -71,26 +86,83 @@ export function TaxIntelligencePanel({
                 className="rounded-xl border p-3.5 space-y-2"
                 style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
               >
-                <div className="font-semibold">Combined Marginal Rates</div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <div style={{ color: 'var(--text-muted)' }}>Ordinary Income</div>
-                    <div className="text-base font-semibold tabular-nums">
-                      {formatBpsPercent(mr.combined_ordinary_marginal_bps)}
+                <button
+                  type="button"
+                  onClick={() => toggle('marginal-rates')}
+                  aria-expanded={Boolean(expanded['marginal-rates'])}
+                  className="w-full text-left space-y-2 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold">Combined Marginal Rates</span>
+                    {expanded['marginal-rates'] ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Ordinary Income</div>
+                      <div className="text-base font-semibold tabular-nums">
+                        {formatBpsPercent(mr.combined_ordinary_marginal_bps)}
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--text-muted)' }}>Long-Term Cap Gains</div>
+                      <div className="text-base font-semibold tabular-nums">
+                        {formatBpsPercent(mr.combined_ltcg_marginal_bps)}
+                      </div>
                     </div>
                   </div>
-                  <div>
-                    <div style={{ color: 'var(--text-muted)' }}>Long-Term Cap Gains</div>
-                    <div className="text-base font-semibold tabular-nums">
-                      {formatBpsPercent(mr.combined_ltcg_marginal_bps)}
+                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    Fed {formatBpsPercent(mr.fed_ordinary_marginal_bps)} · State {formatBpsPercent(mr.state_marginal_bps)}
+                    {mr.niit_marginal_bps > 0 ? ` · NIIT ${formatBpsPercent(mr.niit_marginal_bps)}` : ''}
+                    {mr.addl_medicare_marginal_bps > 0 ? ` · Addl Med ${formatBpsPercent(mr.addl_medicare_marginal_bps)}` : ''}
+                  </div>
+                </button>
+                {expanded['marginal-rates'] && (
+                  <div
+                    data-testid="tax-marginal-rates-details"
+                    className="pt-2.5 border-t space-y-2 text-[11px]"
+                    style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                  >
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div>Fed Ordinary: <span className="font-semibold text-[var(--text-primary)]">{formatBpsPercent(mr.fed_ordinary_marginal_bps)}</span></div>
+                      <div>Fed LTCG: <span className="font-semibold text-[var(--text-primary)]">{formatBpsPercent(mr.fed_ltcg_marginal_bps)}</span></div>
+                      <div>State Marginal: <span className="font-semibold text-[var(--text-primary)]">{formatBpsPercent(mr.state_marginal_bps)}</span></div>
+                      <div>NIIT / Addl Med: <span className="font-semibold text-[var(--text-primary)]">{formatBpsPercent(mr.niit_marginal_bps + mr.addl_medicare_marginal_bps)}</span></div>
+                    </div>
+                    <p>
+                      Each next $1 of ordinary income is taxed at {formatBpsPercent(mr.combined_ordinary_marginal_bps)}, while each next $1 of long-term capital gains is taxed at {formatBpsPercent(mr.combined_ltcg_marginal_bps)}.
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          askAdvisor(
+                            `Break down my ${taxYear} combined marginal tax rates and how to reduce my next-dollar ordinary and capital gains tax.`,
+                          )
+                        }
+                        className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                        style={{
+                          borderColor: 'var(--brand-primary)',
+                          backgroundColor: 'var(--brand-subtle)',
+                          color: 'var(--brand-primary)',
+                        }}
+                      >
+                        Ask Advisor →
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openWhatIf({ delta_pretax_401k_minor: 500_000 })}
+                        className="rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                        style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+                      >
+                        Model in What-If
+                      </button>
                     </div>
                   </div>
-                </div>
-                <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                  Fed {formatBpsPercent(mr.fed_ordinary_marginal_bps)} · State {formatBpsPercent(mr.state_marginal_bps)}
-                  {mr.niit_marginal_bps > 0 ? ` · NIIT ${formatBpsPercent(mr.niit_marginal_bps)}` : ''}
-                  {mr.addl_medicare_marginal_bps > 0 ? ` · Addl Med ${formatBpsPercent(mr.addl_medicare_marginal_bps)}` : ''}
-                </div>
+                )}
               </div>
 
               <div
@@ -98,29 +170,138 @@ export function TaxIntelligencePanel({
                 className="rounded-xl border p-3.5 space-y-2"
                 style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
               >
-                <div className="font-semibold">Bracket Headroom to Next Tier</div>
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span style={{ color: 'var(--text-secondary)' }}>Federal ({formatBpsPercent(mr.fed_ordinary_marginal_bps)})</span>
-                    <span className="font-semibold tabular-nums">
-                      {mr.fed_bracket_headroom_minor !== null ? (
-                        <SensitiveValue kind="money" amountMinor={mr.fed_bracket_headroom_minor} showCents={false} />
-                      ) : (
-                        'Top bracket'
-                      )}
-                    </span>
+                <button
+                  type="button"
+                  onClick={() => toggle('bracket-headroom')}
+                  aria-expanded={Boolean(expanded['bracket-headroom'])}
+                  className="w-full text-left space-y-2 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold">Bracket Headroom to Next Tier</span>
+                    {expanded['bracket-headroom'] ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    )}
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span style={{ color: 'var(--text-secondary)' }}>State ({formatBpsPercent(mr.state_marginal_bps)})</span>
-                    <span className="font-semibold tabular-nums">
-                      {mr.state_bracket_headroom_minor !== null ? (
-                        <SensitiveValue kind="money" amountMinor={mr.state_bracket_headroom_minor} showCents={false} />
-                      ) : (
-                        'Top bracket'
-                      )}
-                    </span>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span style={{ color: 'var(--text-secondary)' }}>Federal ({formatBpsPercent(mr.fed_ordinary_marginal_bps)})</span>
+                      <span className="font-semibold tabular-nums">
+                        {mr.fed_bracket_headroom_minor !== null ? (
+                          <SensitiveValue kind="money" amountMinor={mr.fed_bracket_headroom_minor} showCents={false} />
+                        ) : (
+                          'Top bracket'
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span style={{ color: 'var(--text-secondary)' }}>State ({formatBpsPercent(mr.state_marginal_bps)})</span>
+                      <span className="font-semibold tabular-nums">
+                        {mr.state_bracket_headroom_minor !== null ? (
+                          <SensitiveValue kind="money" amountMinor={mr.state_bracket_headroom_minor} showCents={false} />
+                        ) : (
+                          'Top bracket'
+                        )}
+                      </span>
+                    </div>
                   </div>
-                </div>
+                </button>
+                {expanded['bracket-headroom'] && (
+                  <div
+                    data-testid="tax-bracket-headroom-details"
+                    className="pt-2.5 border-t space-y-2 text-[11px]"
+                    style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                  >
+                    {mr.fed_bracket_ladder.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          Federal Bracket Ladder
+                        </div>
+                        {mr.fed_bracket_ladder.map((b, idx) => {
+                          const pct =
+                            b.width_minor && b.width_minor > 0
+                              ? Math.min(100, Math.round((b.filled_minor / b.width_minor) * 100))
+                              : b.is_current
+                                ? 100
+                                : 0;
+                          return (
+                            <div
+                              key={`fed-b-${idx}`}
+                              className="rounded-lg border px-2 py-1 space-y-1"
+                              style={{
+                                borderColor: b.is_current ? 'var(--brand-primary)' : 'var(--border-subtle)',
+                                backgroundColor: b.is_current ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+                              }}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold">
+                                  {formatBpsPercent(b.rate_bps)} {b.is_current ? '(Current)' : ''}
+                                </span>
+                                <span className="tabular-nums">
+                                  <SensitiveValue kind="money" amountMinor={b.floor_minor} showCents={false} />
+                                  {' – '}
+                                  {b.ceiling_minor !== null ? (
+                                    <SensitiveValue kind="money" amountMinor={b.ceiling_minor} showCents={false} />
+                                  ) : (
+                                    '∞'
+                                  )}
+                                  {b.width_minor ? ` (${pct}%)` : ''}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {mr.state_bracket_ladder.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          State Bracket Ladder
+                        </div>
+                        {mr.state_bracket_ladder.map((b, idx) => (
+                          <div
+                            key={`st-b-${idx}`}
+                            className="flex items-center justify-between rounded-lg border px-2 py-1"
+                            style={{
+                              borderColor: b.is_current ? 'var(--brand-primary)' : 'var(--border-subtle)',
+                              backgroundColor: b.is_current ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+                            }}
+                          >
+                            <span className="font-semibold">
+                              {formatBpsPercent(b.rate_bps)} {b.is_current ? '(Current)' : ''}
+                            </span>
+                            <span className="tabular-nums">
+                              <SensitiveValue kind="money" amountMinor={b.floor_minor} showCents={false} />
+                              {' – '}
+                              {b.ceiling_minor !== null ? (
+                                <SensitiveValue kind="money" amountMinor={b.ceiling_minor} showCents={false} />
+                              ) : (
+                                '∞'
+                              )}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        askAdvisor(
+                          `Review my ${taxYear} Federal and State bracket headroom and strategies to fill or stay below the next marginal tax tier.`,
+                        )
+                      }
+                      className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                      style={{
+                        borderColor: 'var(--brand-primary)',
+                        backgroundColor: 'var(--brand-subtle)',
+                        color: 'var(--brand-primary)',
+                      }}
+                    >
+                      Ask Advisor →
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -138,25 +319,125 @@ export function TaxIntelligencePanel({
                       : c.status === 'approaching'
                         ? { bg: 'var(--status-stale-bg)', color: 'var(--status-stale)', label: 'Approaching' }
                         : { bg: 'var(--status-fresh-bg)', color: 'var(--status-fresh)', label: 'Below' };
+                  const cliffKey = `cliff-${c.id}`;
+                  const isOpen = Boolean(expanded[cliffKey]);
+                  const whatIfPreset: Partial<TaxScenarioRequest> | null =
+                    c.id.includes('charit') || c.id.includes('salt')
+                      ? { delta_charitable_minor: 2_500_000 }
+                      : c.id.includes('niit') || c.id.includes('medicare') || c.id.includes('401')
+                        ? { delta_pretax_401k_minor: 500_000 }
+                        : c.id.includes('ltcg')
+                          ? { delta_ltcg_minor: 5_000_000 }
+                          : null;
                   return (
                     <div
                       key={c.id}
                       data-testid={`cliff-${c.id}`}
-                      className="rounded-xl border p-3 space-y-1"
+                      className="rounded-xl border p-3 space-y-2"
                       style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold truncate">{c.label}</span>
-                        <span
-                          className="rounded-full px-2 py-0.5 text-[10px] font-semibold shrink-0"
-                          style={{ backgroundColor: badgeStyle.bg, color: badgeStyle.color }}
+                      <button
+                        type="button"
+                        onClick={() => toggle(cliffKey)}
+                        aria-expanded={isOpen}
+                        className="w-full text-left space-y-1 cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold truncate">{c.label}</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                              style={{ backgroundColor: badgeStyle.bg, color: badgeStyle.color }}
+                            >
+                              {badgeStyle.label}
+                            </span>
+                            {isOpen ? (
+                              <ChevronDown className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          {c.detail}
+                        </p>
+                      </button>
+                      {isOpen && (
+                        <div
+                          data-testid={`cliff-details-${c.id}`}
+                          className="pt-2 border-t space-y-2 text-[11px]"
+                          style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
                         >
-                          {badgeStyle.label}
-                        </span>
-                      </div>
-                      <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        {c.detail}
-                      </p>
+                          <div className="grid grid-cols-3 gap-1.5 tabular-nums">
+                            <div>
+                              <div>Current</div>
+                              <div className="font-semibold text-[var(--text-primary)]">
+                                <SensitiveValue kind="money" amountMinor={c.current_minor} showCents={false} />
+                              </div>
+                            </div>
+                            <div>
+                              <div>Threshold</div>
+                              <div className="font-semibold text-[var(--text-primary)]">
+                                <SensitiveValue kind="money" amountMinor={c.threshold_minor} showCents={false} />
+                              </div>
+                            </div>
+                            <div>
+                              <div>Headroom</div>
+                              <div className="font-semibold text-[var(--text-primary)]">
+                                <SensitiveValue kind="money" amountMinor={c.headroom_minor} showCents={false} />
+                              </div>
+                            </div>
+                          </div>
+                          {(c.estimated_shortfall_minor != null || c.w4_extra_per_paycheck_minor != null) && (
+                            <div className="flex flex-wrap gap-3">
+                              {c.estimated_shortfall_minor != null && (
+                                <span>
+                                  Est. Shortfall:{' '}
+                                  <strong className="text-[var(--text-primary)]">
+                                    <SensitiveValue kind="money" amountMinor={c.estimated_shortfall_minor} showCents={false} />
+                                  </strong>
+                                </span>
+                              )}
+                              {c.w4_extra_per_paycheck_minor != null && (
+                                <span>
+                                  W-4 Extra/Paycheck:{' '}
+                                  <strong className="text-[var(--text-primary)]">
+                                    <SensitiveValue kind="money" amountMinor={c.w4_extra_per_paycheck_minor} showCents={false} />
+                                  </strong>
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap gap-2 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                askAdvisor(
+                                  `Analyze "${c.label}" (${c.status}) for tax year ${taxYear}: ${c.detail} What concrete steps can I take to optimize or mitigate this threshold?`,
+                                )
+                              }
+                              className="rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer"
+                              style={{
+                                borderColor: 'var(--brand-primary)',
+                                backgroundColor: 'var(--brand-subtle)',
+                                color: 'var(--brand-primary)',
+                              }}
+                            >
+                              Ask Advisor →
+                            </button>
+                            {whatIfPreset && (
+                              <button
+                                type="button"
+                                onClick={() => openWhatIf(whatIfPreset)}
+                                className="rounded-lg border px-2 py-1 text-[11px] font-medium cursor-pointer"
+                                style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+                              >
+                                Model in What-If
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -170,49 +451,104 @@ export function TaxIntelligencePanel({
                 Tax Diagnostics &amp; Actions
               </div>
               <div className="space-y-2">
-                {diagnostics.map((d) => (
-                  <div
-                    key={d.id}
-                    className="rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-1.5 font-semibold">
-                        {d.severity === 'high' ? (
-                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--status-error)' }} />
-                        ) : (
-                          <Info className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--brand-primary)' }} />
-                        )}
-                        <span>{d.title}</span>
-                      </div>
-                      <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        {d.detail}
-                      </p>
-                    </div>
-                    {d.action_label && (
+                {diagnostics.map((d) => {
+                  const diagKey = `diag-${d.id}`;
+                  const isOpen = Boolean(expanded[diagKey]);
+                  return (
+                    <div
+                      key={d.id}
+                      data-testid={`diagnostic-${d.id}`}
+                      className="rounded-xl border p-3 space-y-2 text-xs"
+                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+                    >
                       <button
                         type="button"
-                        onClick={() => {
-                          if (d.action_kind === 'what_if' && d.what_if_preset) {
-                            setPresetSignal({ key: Date.now(), deltas: d.what_if_preset });
-                            setTab('sandbox');
-                          } else if (d.advisor_prompt) {
-                            setPendingAdvisorPrompt(d.advisor_prompt);
-                            onNavigate?.('advisor');
-                          }
-                        }}
-                        className="rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold shrink-0 cursor-pointer"
-                        style={{
-                          borderColor: 'var(--brand-primary)',
-                          backgroundColor: 'var(--brand-subtle)',
-                          color: 'var(--brand-primary)',
-                        }}
+                        onClick={() => toggle(diagKey)}
+                        aria-expanded={isOpen}
+                        className="w-full text-left flex items-start justify-between gap-2 cursor-pointer"
                       >
-                        {d.action_label}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-1.5 font-semibold">
+                            {d.severity === 'high' ? (
+                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--status-error)' }} />
+                            ) : (
+                              <Info className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--brand-primary)' }} />
+                            )}
+                            <span>{d.title}</span>
+                          </div>
+                          <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                            {d.detail}
+                          </p>
+                        </div>
+                        {isOpen ? (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 mt-0.5" style={{ color: 'var(--text-muted)' }} />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 mt-0.5" style={{ color: 'var(--text-muted)' }} />
+                        )}
                       </button>
-                    )}
-                  </div>
-                ))}
+                      {isOpen && (
+                        <div
+                          className="pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        >
+                          {d.impact_minor != null && (
+                            <span style={{ color: 'var(--text-secondary)' }}>
+                              Estimated Impact:{' '}
+                              <strong className="text-[var(--text-primary)]">
+                                <SensitiveValue kind="money" amountMinor={d.impact_minor} showCents={false} />
+                              </strong>
+                            </span>
+                          )}
+                          <div className="flex flex-wrap gap-2">
+                            {d.action_kind === 'what_if' && d.what_if_preset && (
+                              <button
+                                type="button"
+                                onClick={() => openWhatIf(d.what_if_preset ?? {})}
+                                className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                                style={{
+                                  borderColor: 'var(--brand-primary)',
+                                  backgroundColor: 'var(--brand-subtle)',
+                                  color: 'var(--brand-primary)',
+                                }}
+                              >
+                                {d.action_label || 'Model in What-If'}
+                              </button>
+                            )}
+                            {d.action_kind === 'setup' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  document.getElementById('tax-profile-section')?.scrollIntoView({ behavior: 'smooth' })
+                                }
+                                className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                                style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+                              >
+                                {d.action_label || 'Update Tax Profile'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                askAdvisor(
+                                  d.advisor_prompt ??
+                                    `Explain "${d.title}" for tax year ${taxYear} (${d.detail}) and recommend the best next action.`,
+                                )
+                              }
+                              className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                              style={{
+                                borderColor: 'var(--brand-primary)',
+                                backgroundColor: 'var(--brand-subtle)',
+                                color: 'var(--brand-primary)',
+                              }}
+                            >
+                              Ask Advisor →
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -220,62 +556,189 @@ export function TaxIntelligencePanel({
           {yoy && (
             <div
               data-testid="tax-yoy-bridge"
-              className="rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+              className="rounded-xl border p-3.5 space-y-2 text-xs"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
             >
-              <div>
-                <div className="font-semibold">Year-over-Year vs {yoy.prior_year} Filed Return</div>
-                <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                  AGI Δ:{' '}
-                  {yoy.agi_delta_minor != null ? (
-                    <SensitiveValue kind="money" amountMinor={yoy.agi_delta_minor} signed showCents={false} />
-                  ) : (
-                    '—'
-                  )}{' '}
-                  · Total Tax Δ:{' '}
-                  {yoy.total_tax_delta_minor != null ? (
-                    <SensitiveValue kind="money" amountMinor={yoy.total_tax_delta_minor} signed showCents={false} />
-                  ) : (
-                    '—'
-                  )}
+              <button
+                type="button"
+                onClick={() => toggle('yoy-bridge')}
+                aria-expanded={Boolean(expanded['yoy-bridge'])}
+                className="w-full text-left flex items-center justify-between gap-3 cursor-pointer"
+              >
+                <div>
+                  <div className="font-semibold">Year-over-Year vs {yoy.prior_year} Filed Return</div>
+                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    AGI Δ:{' '}
+                    {yoy.agi_delta_minor != null ? (
+                      <SensitiveValue kind="money" amountMinor={yoy.agi_delta_minor} signed showCents={false} />
+                    ) : (
+                      '—'
+                    )}{' '}
+                    · Total Tax Δ:{' '}
+                    {yoy.total_tax_delta_minor != null ? (
+                      <SensitiveValue kind="money" amountMinor={yoy.total_tax_delta_minor} signed showCents={false} />
+                    ) : (
+                      '—'
+                    )}
+                  </div>
                 </div>
-              </div>
+                {expanded['yoy-bridge'] ? (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                )}
+              </button>
+              {expanded['yoy-bridge'] && (
+                <div
+                  data-testid="tax-yoy-bridge-details"
+                  className="pt-2 border-t space-y-2 text-[11px]"
+                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                >
+                  <div className="grid grid-cols-2 gap-2 tabular-nums">
+                    <div>
+                      <div>{yoy.prior_year} Fed AGI → {taxYear} AGI</div>
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        {yoy.prior_fed_agi_minor != null ? (
+                          <SensitiveValue kind="money" amountMinor={yoy.prior_fed_agi_minor} showCents={false} />
+                        ) : (
+                          '—'
+                        )}
+                        {' → '}
+                        <SensitiveValue kind="money" amountMinor={yoy.current_fed_agi_minor} showCents={false} />
+                      </div>
+                    </div>
+                    <div>
+                      <div>{yoy.prior_year} Total Tax → {taxYear} Total Tax</div>
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        {yoy.prior_total_tax_minor != null ? (
+                          <SensitiveValue kind="money" amountMinor={yoy.prior_total_tax_minor} showCents={false} />
+                        ) : (
+                          '—'
+                        )}
+                        {' → '}
+                        <SensitiveValue kind="money" amountMinor={yoy.current_total_tax_minor} showCents={false} />
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      askAdvisor(
+                        `Explain what is driving my year-over-year tax change from ${yoy.prior_year} to ${taxYear} and any safe-harbor or withholding adjustments needed.`,
+                      )
+                    }
+                    className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                    style={{
+                      borderColor: 'var(--brand-primary)',
+                      backgroundColor: 'var(--brand-subtle)',
+                      color: 'var(--brand-primary)',
+                    }}
+                  >
+                    Ask Advisor →
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
           {checklist.length > 0 && (
-            <div className="space-y-1.5 text-xs" data-testid="tax-carryover-checklist">
+            <div className="space-y-2 text-xs" data-testid="tax-carryover-checklist">
               <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
                 Prior-Year Form Carryover Checklist
               </div>
               <div className="flex flex-wrap gap-2">
-                {checklist.map((item, i) => (
-                  <span
-                    key={`${item.form_type}-${i}`}
-                    className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px]"
+                {checklist.map((item, i) => {
+                  const selected = activeChecklistIdx === i;
+                  return (
+                    <button
+                      key={`${item.form_type}-${i}`}
+                      type="button"
+                      onClick={() => setActiveChecklistIdx(selected ? null : i)}
+                      aria-expanded={selected}
+                      className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] cursor-pointer hover:opacity-85"
+                      style={{
+                        borderColor: selected ? 'var(--brand-primary)' : 'var(--border-subtle)',
+                        backgroundColor: selected ? 'var(--brand-subtle)' : 'var(--bg-surface-subtle)',
+                      }}
+                    >
+                      <CheckCircle2
+                        className="h-3 w-3"
+                        style={{ color: item.status === 'matched' ? 'var(--fin-gain)' : 'var(--text-muted)' }}
+                      />
+                      <span>
+                        {item.form_type}
+                        {item.issuer ? ` (${item.issuer})` : ''}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {activeChecklistIdx !== null && checklist[activeChecklistIdx] && (() => {
+                const item = checklist[activeChecklistIdx];
+                return (
+                  <div
+                    data-testid="tax-carryover-detail"
+                    className="rounded-xl border p-3 space-y-2 text-[11px]"
                     style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
                   >
-                    <CheckCircle2
-                      className="h-3 w-3"
-                      style={{ color: item.status === 'matched' ? 'var(--fin-gain)' : 'var(--text-muted)' }}
-                    />
-                    <span>
-                      {item.form_type}
-                      {item.issuer ? ` (${item.issuer})` : ''}
-                    </span>
-                  </span>
-                ))}
-              </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        {item.form_type}
+                        {item.issuer ? ` · ${item.issuer}` : ''}
+                      </span>
+                      <span style={{ color: item.status === 'matched' ? 'var(--fin-gain)' : 'var(--status-stale)' }}>
+                        {item.status === 'matched' ? 'Matched in Vault' : 'Missing for Current Year'}
+                      </span>
+                    </div>
+                    {item.prior_citation && (
+                      <div style={{ color: 'var(--text-secondary)' }}>Prior citation: {item.prior_citation}</div>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      {item.status !== 'matched' && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigate?.('documents')}
+                          className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                          style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+                        >
+                          Upload in Vault →
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          askAdvisor(
+                            `What do I need to know about ${item.form_type}${item.issuer ? ` (${item.issuer})` : ''} for my ${taxYear} tax return (status: ${item.status})?`,
+                          )
+                        }
+                        className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                        style={{
+                          borderColor: 'var(--brand-primary)',
+                          backgroundColor: 'var(--brand-subtle)',
+                          color: 'var(--brand-primary)',
+                        }}
+                      >
+                        Ask Advisor →
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>
       )}
 
       {tab === 'sandbox' && (
-        <TaxScenarioSandbox taxYear={taxYear} scope={scope} presetSignal={presetSignal} />
+        <TaxScenarioSandbox
+          taxYear={taxYear}
+          scope={scope}
+          presetSignal={presetSignal}
+          onAskAdvisor={askAdvisor}
+        />
       )}
 
-      {tab === 'trace' && trace && <TaxFormTraceCard trace={trace} />}
+      {tab === 'trace' && trace && <TaxFormTraceCard trace={trace} onAskAdvisor={askAdvisor} />}
     </section>
   );
 }

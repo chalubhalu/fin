@@ -9,9 +9,14 @@ from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy.orm import Session
 
 from app.config import Settings, get_app_settings
+from app.db.repository import ViewerContext, validate_scope
+from app.security.auth import get_db, get_viewer_context
+from app.services.finance_audit_service import read_last_account_qa_summary, run_finance_audit
+from app.services.read_cache import cached_call
 from app.services.vault_service import is_vault_initialized
 
 router = APIRouter(prefix="/api/v1", tags=["health"])
@@ -27,6 +32,7 @@ def read_watchdog_telemetry() -> dict[str, Any]:
         return {
             "supervised": False,
             "in_process_pdfium_loaded": in_proc_pdfium,
+            "last_account_qa": read_last_account_qa_summary(),
         }
 
     try:
@@ -37,10 +43,12 @@ def read_watchdog_telemetry() -> dict[str, Any]:
         return {
             "supervised": False,
             "in_process_pdfium_loaded": in_proc_pdfium,
+            "last_account_qa": read_last_account_qa_summary(),
         }
 
     out: dict[str, Any] = dict(raw)
     out["in_process_pdfium_loaded"] = in_proc_pdfium
+    out["last_account_qa"] = read_last_account_qa_summary()
     hb_raw = out.get("last_heartbeat_at")
     if isinstance(hb_raw, str) and hb_raw.strip():
         try:
@@ -70,3 +78,21 @@ def get_health(request: Request, settings: Settings = Depends(get_app_settings))
 def get_system_watchdog() -> dict[str, Any]:
     """Return zero-PII watchdog supervision telemetry and live in-process PDFium isolation status."""
     return read_watchdog_telemetry()
+
+
+@router.get("/system/account-qa")
+def get_system_account_qa(
+    scope: str = Query("household"),
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> dict[str, Any]:
+    """Run (or return cached) 27-check Real-Account Continuous Self-QA audit and update zero-PII summary."""
+    valid_scope = validate_scope(scope)
+    return cached_call(
+        "account_qa",
+        ctx,
+        valid_scope,
+        settings.app_version,
+        lambda: run_finance_audit(db, ctx, valid_scope),
+    )

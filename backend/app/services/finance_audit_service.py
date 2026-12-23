@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from datetime import date, datetime, UTC
 from decimal import Decimal, ROUND_HALF_EVEN
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -981,7 +984,7 @@ def run_first_principles_audit(
         )
     )
 
-    return {
+    result = {
         "scope": scope,
         "month": target_month,
         "overall_status": overall_status,
@@ -993,3 +996,80 @@ def run_first_principles_audit(
         "checks": checks,
         "run_at": datetime.now(UTC).isoformat(),
     }
+    try:
+        write_last_account_qa_summary(result)
+    except Exception:
+        pass
+    return result
+
+
+run_finance_audit = run_first_principles_audit
+
+
+def _account_qa_state_path() -> Path:
+    env_path = os.environ.get("FIN_ACCOUNT_QA_STATE_PATH", "").strip()
+    if env_path:
+        return Path(env_path).expanduser()
+    return Path.home() / ".local" / "share" / "fin" / "last_account_qa.json"
+
+
+def write_last_account_qa_summary(audit_result: dict[str, Any]) -> dict[str, Any]:
+    """Atomically persist strictly zero-PII Account QA summary to FIN_ACCOUNT_QA_STATE_PATH."""
+    from app.config import Settings
+
+    non_pass = [
+        {
+            "check_id": str(c.get("id") or ""),
+            "pillar": str(c.get("pillar") or ""),
+            "status": str(c.get("status") or ""),
+        }
+        for c in (audit_result.get("checks") or [])
+        if str(c.get("status") or "") != "pass"
+    ]
+    summary: dict[str, Any] = {
+        "version": Settings().app_version,
+        "ran_at": str(audit_result.get("run_at") or datetime.now(UTC).isoformat()),
+        "overall_status": str(audit_result.get("overall_status") or "pass"),
+        "total_checks": int(audit_result.get("total_checks") or 0),
+        "passed_count": int(audit_result.get("passed_count") or 0),
+        "warn_count": int(audit_result.get("warn_count") or 0),
+        "fail_count": int(audit_result.get("fail_count") or 0),
+        "non_pass_checks": non_pass,
+    }
+    path = _account_qa_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    os.replace(tmp_path, path)
+    return summary
+
+
+def read_last_account_qa_summary() -> dict[str, Any] | None:
+    """Read strictly zero-PII Account QA summary if present."""
+    path = _account_qa_state_path()
+    if not path.exists():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        return {
+            "version": str(raw.get("version") or ""),
+            "ran_at": str(raw.get("ran_at") or ""),
+            "overall_status": str(raw.get("overall_status") or ""),
+            "total_checks": int(raw.get("total_checks") or 0),
+            "passed_count": int(raw.get("passed_count") or 0),
+            "warn_count": int(raw.get("warn_count") or 0),
+            "fail_count": int(raw.get("fail_count") or 0),
+            "non_pass_checks": [
+                {
+                    "check_id": str(c.get("check_id") or ""),
+                    "pillar": str(c.get("pillar") or ""),
+                    "status": str(c.get("status") or ""),
+                }
+                for c in (raw.get("non_pass_checks") or [])
+                if isinstance(c, dict)
+            ],
+        }
+    except Exception:
+        return None

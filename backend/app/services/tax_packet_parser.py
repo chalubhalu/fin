@@ -10,7 +10,9 @@ from typing import Any
 import pdfplumber
 from pypdf import PdfReader
 
-TAX_PACKET_PARSER_VERSION = 5
+TAX_PACKET_PARSER_VERSION = 6
+
+_LINE_REF_GUARD = r"(?<!from\s)(?<!on\s)(?<!if\s)(?<!than\s)(?<!of\s)(?<!to\s)(?<!enter\s)"
 
 _MONEY_RE = re.compile(r"\(?\$?\s*-?[\d,]+\.\d{2}\)?")
 _TAX_MONEY_REGEX = (
@@ -276,32 +278,57 @@ def _extract_subdoc_metrics(form_type: str, text: str) -> dict[str, Any]:
     metrics: dict[str, Any] = {}
     if form_type == "Form 1040":
         for k, prefixes in (
-            ("wages_minor", [r"\b1z\s+(?:add\s+lines|total\s+wages|wages)", r"(?<!from\s)(?<!on\s)\bline\s*1z\b", r"\b1a\s+total\s+amount\s+from\s+form", r"\b1[az]\s+wages", r"(?<!from\s)(?<!on\s)\bline\s*1a\b", r"wages,\s*salaries,\s*tips", r"total\s+wages"]),
-            ("agi_minor", [r"this\s+is\s+your\s+adjusted\s+gross\s+income", r"\b11a?\s+subtract\s+line\s*10\s+from\s+line\s*9", r"\b11a?\s+adjusted\s+gross\s+income", r"(?<!from\s)(?<!on\s)\bline\s*11a?\b", r"adjusted\s+gross\s+income", r"\bfed(?:eral)?\s+agi\b"]),
-            ("deduction_minor", [r"\b12e?\s+(?:standard|itemized)\s+deduction", r"standard\s+deduction\s+or\s+itemized", r"(?<!from\s)(?<!on\s)\bline\s*12e?\b"]),
-            ("taxable_income_minor", [r"this\s+is\s+your\s+taxable\s+income", r"\b15\s+(?:subtract\s+line\s*14\s+from\s+line\s*11a?|taxable\s+income)", r"(?<!from\s)(?<!on\s)\bline\s*15\b", r"(?:federal\s+)?taxable\s+income"]),
-            ("total_tax_minor", [r"this\s+is\s+your\s+total\s+tax", r"\b24\s+(?:add\s+lines\s*22\s+and\s+23|total\s+tax)", r"(?<!from\s)(?<!on\s)\bline\s*24\b", r"total\s+tax", r"form\s*1040[^\n]{0,30}total\s*tax"]),
-            ("withheld_minor", [r"\b25d\s+(?:add\s+lines\s*25a|federal\s+income\s+tax\s+withheld)", r"(?<!from\s)(?<!on\s)\bline\s*25d\b", r"\b25a\s+federal\s+income\s+tax\s+withheld", r"(?<!from\s)(?<!on\s)\bline\s*25a\b", r"federal\s+income\s+tax\s+withheld", r"total\s+withheld"]),
-            ("estimated_paid_minor", [r"\b26\s+202[0-9]\s+estimated", r"(?<!from\s)(?<!on\s)\bline\s*26\b", r"estimated\s+tax\s+payments"]),
-            ("refund_minor", [r"\b3[45]a?\s+(?:if\s+line\s*33\s+is\s+more|amount\s+you\s+overpaid|overpaid|amount\s+you\s+want\s+refunded)", r"amount\s+you\s+want\s+refunded", r"amount\s+you\s+overpaid", r"(?<!from\s)(?<!on\s)\bline\s*3[45]a?\b", r"overpaid", r"federal\s+refund"]),
-            ("owed_minor", [r"\b37\s+(?:subtract\s+line\s*33|amount\s+you\s+owe)", r"amount\s+you\s+owe", r"(?<!from\s)(?<!on\s)\bline\s*37\b", r"federal\s+tax\s+owed"]),
+            ("wages_minor", [r"\b1z\s+(?:add\s+lines|total\s+wages|wages)", rf"{_LINE_REF_GUARD}\bline\s*1z\b", r"\b1a\s+total\s+amount\s+from\s+form", r"\b1[az]\s+wages", rf"{_LINE_REF_GUARD}\bline\s*1a\b", r"wages,\s*salaries,\s*tips", r"total\s+wages"]),
+            ("agi_minor", [r"this\s+is\s+your\s+adjusted\s+gross\s+income", r"\b11a?\s+subtract\s+line\s*10\s+from\s+line\s*9", r"\b11a?\s+adjusted\s+gross\s+income", rf"{_LINE_REF_GUARD}\bline\s*11a?\b", r"adjusted\s+gross\s+income", r"\bfed(?:eral)?\s+agi\b"]),
+            ("deduction_minor", [r"\b12e?\s+(?:standard|itemized)\s+deduction", r"standard\s+deduction\s+or\s+itemized", rf"{_LINE_REF_GUARD}\bline\s*12e?\b"]),
+            ("taxable_income_minor", [r"this\s+is\s+your\s+taxable\s+income", r"\b15\s+(?:subtract\s+line\s*14\s+from\s+line\s*11a?|taxable\s+income)", rf"{_LINE_REF_GUARD}\bline\s*15\b", r"(?:federal\s+)?taxable\s+income"]),
+            ("total_tax_minor", [r"this\s+is\s+your\s+total\s+tax", r"\b24\s+(?:add\s+lines\s*22\s+and\s+23|total\s+tax)", rf"{_LINE_REF_GUARD}\bline\s*24\b", r"total\s+tax", r"form\s*1040[^\n]{0,30}total\s*tax"]),
+            ("withheld_minor", [r"\b25d\s+(?:add\s+lines\s*25a|federal\s+income\s+tax\s+withheld)", rf"{_LINE_REF_GUARD}\bline\s*25d\b", r"\b25a\s+federal\s+income\s+tax\s+withheld", rf"{_LINE_REF_GUARD}\bline\s*25a\b", r"federal\s+income\s+tax\s+withheld", r"total\s+withheld"]),
+            ("estimated_paid_minor", [r"\b26\s+202[0-9]\s+estimated", rf"{_LINE_REF_GUARD}\bline\s*26\b", r"estimated\s+tax\s+payments"]),
+            ("refund_minor", [r"\b3[45]a?\s+(?:if\s+line\s*33\s+is\s+more|amount\s+you\s+overpaid|overpaid|amount\s+you\s+want\s+refunded)", r"amount\s+you\s+want\s+refunded", r"amount\s+you\s+overpaid", rf"{_LINE_REF_GUARD}\bline\s*3[45]a?\b", r"overpaid", r"federal\s+refund"]),
+            ("owed_minor", [r"\b37\s+(?:subtract\s+line\s*33|amount\s+you\s+owe)", r"amount\s+you\s+owe", rf"{_LINE_REF_GUARD}\bline\s*37\b", r"federal\s+tax\s+owed"]),
         ):
             v = _extract_tax_line_money(text, prefixes)
             if v:
                 metrics[k] = v
     elif form_type == "CA Form 540":
         for k, prefixes in (
-            ("ca_agi_minor", [r"\b17\s+(?:california|ca)\s+adjusted\s+gross\s+income", r"california\s+adjusted\s+gross\s+income", r"(?<!from\s)(?<!on\s)\bline\s*17\b", r"ca\s+adjusted\s+gross\s+income", r"california\s+agi"]),
-            ("ca_taxable_income_minor", [r"\b19\s+(?:subtract\s+line\s*18\s+from\s+line\s*17|(?:ca\s+|california\s+)?taxable\s+income)", r"(?<!from\s)(?<!on\s)\bline\s*19\b", r"(?:ca\s+|california\s+)?taxable\s+income"]),
-            ("ca_total_tax_minor", [r"this\s+is\s+your\s+total\s+tax", r"\b64\s+(?:add\s+line\s*48|total\s+tax)", r"(?<!from\s)(?<!on\s)\bline\s*64\b", r"ca\s+total\s+tax", r"california\s+total\s+tax"]),
-            ("ca_withheld_minor", [r"\b71\s+(?:california|ca)\s+income\s+tax\s+withheld", r"(?<!from\s)(?<!on\s)\bline\s*71\b", r"california\s+income\s+tax\s+withheld", r"ca\s+income\s+tax\s+withheld", r"california\s+tax\s+withheld"]),
-            ("ca_estimated_paid_minor", [r"\b72\s+estimated\s+tax", r"(?<!from\s)(?<!on\s)\bline\s*72\b"]),
-            ("ca_refund_minor", [r"\b(?:97|99)\s+(?:overpaid\s+tax|overpaid|refund\s+or\s+no\s+amount\s+due|refund)", r"(?<!from\s)(?<!on\s)\bline\s*(?:97|99)\b", r"ca\s+refund", r"overpaid\s+tax"]),
-            ("ca_owed_minor", [r"\b(?:100|111)\s+(?:tax\s+due|amount\s+you\s+owe)", r"(?<!from\s)(?<!on\s)\bline\s*(?:100|111)\b", r"ca\s+tax\s+due", r"amount\s+you\s+owe"]),
+            ("ca_agi_minor", [r"\b17\s+(?:california|ca)\s+adjusted\s+gross\s+income", r"combine\s+line\s*13\s+and\s+line\s*16", r"california\s+adjusted\s+gross\s+income", r"[●■•]\s*17\b", rf"{_LINE_REF_GUARD}\bline\s*17\b", r"ca\s+adjusted\s+gross\s+income", r"california\s+agi"]),
+            ("ca_taxable_income_minor", [r"\b19\s+(?:subtract\s+line\s*18\s+from\s+line\s*17|(?:ca\s+|california\s+)?taxable\s+income)", r"subtract\s+line\s*18\s+from\s+line\s*17", r"[●■•]\s*19\b", rf"{_LINE_REF_GUARD}\bline\s*19\b", r"(?:ca\s+|california\s+)?taxable\s+income"]),
+            ("ca_line31_tax_minor", [r"(?:^|\n)\s*31\s+tax\b", r"[●■•]\s*31\b"]),
+            (
+                "ca_total_tax_minor",
+                [
+                    r"add\s+line\s*48,\s*line\s*61,\s*line\s*62,\s*and\s+line\s*63",
+                    r"add\s+lines?\s*48[^\n]{0,45}63",
+                    r"this\s+is\s+your\s+total\s+tax",
+                    r"(?:^|\n)\s*64\s+(?:add\s+line|total\s+tax)",
+                    r"[●■•]\s*64\b",
+                    rf"{_LINE_REF_GUARD}\bline\s*64\b",
+                    r"ca\s+total\s+tax",
+                    r"california\s+total\s+tax",
+                ],
+            ),
+            ("ca_withheld_minor", [r"\b71\s+(?:california|ca)\s+income\s+tax\s+withheld", r"[●■•]\s*71\b", rf"{_LINE_REF_GUARD}\bline\s*71\b", r"california\s+income\s+tax\s+withheld", r"ca\s+income\s+tax\s+withheld", r"california\s+tax\s+withheld"]),
+            ("ca_estimated_paid_minor", [r"\b72\s+estimated\s+tax", rf"{_LINE_REF_GUARD}\bline\s*72\b"]),
+            ("ca_refund_minor", [r"if\s+line\s*78\s+is\s+more\s+than\s+line\s*64", r"\b(?:97|99)\s+(?:overpaid\s+tax|overpaid|refund\s+or\s+no\s+amount\s+due|refund)", rf"{_LINE_REF_GUARD}\bline\s*(?:97|99)\b", r"ca\s+refund", r"overpaid\s+tax"]),
+            ("ca_owed_minor", [r"if\s+line\s*64\s+is\s+more\s+than\s+line\s*78", r"\b(?:100|111)\s+(?:tax\s+due|amount\s+you\s+owe)", rf"{_LINE_REF_GUARD}\bline\s*(?:100|111)\b", r"ca\s+tax\s+due", r"amount\s+you\s+owe"]),
         ):
             v = _extract_tax_line_money(text, prefixes)
             if v:
                 metrics[k] = v
+        # Plausibility guard: if ca_total_tax looks like a balance due / refund or <2.5% on $200k+ AGI, prefer plausible Line 31 tax
+        c_agi = int(metrics.get("ca_agi_minor") or 0)
+        c_tot = int(metrics.get("ca_total_tax_minor") or 0)
+        c_l31 = int(metrics.get("ca_line31_tax_minor") or 0)
+        c_owed = int(metrics.get("ca_owed_minor") or 0)
+        c_ref = int(metrics.get("ca_refund_minor") or 0)
+        if c_tot > 0 and c_l31 > 0:
+            suspicious_low = c_agi >= 20_000_000 and (c_tot / float(c_agi)) < 0.025
+            matches_balance = (c_owed > 0 and c_tot == c_owed) or (c_ref > 0 and c_tot == c_ref)
+            l31_plausible = c_agi == 0 or (0.025 < (c_l31 / float(c_agi)) <= 0.15)
+            if (suspicious_low or matches_balance) and l31_plausible:
+                metrics["ca_total_tax_minor"] = c_l31
     elif form_type == "Schedule A":
         v = _extract_tax_line_money(text, [r"total\s+itemized\s+deductions", r"itemized\s+deductions"])
         if v:
@@ -506,6 +533,25 @@ def parse_tax_packet(
                     continue
                 valid.append(s)
             subs = valid
+
+            def _ca_implausibly_low(s: dict[str, Any]) -> int:
+                km = s.get("key_metrics") or {}
+                c_tax = int(km.get("ca_total_tax_minor") or 0)
+                c_agi = int(km.get("ca_agi_minor") or 0)
+                denom = c_agi if c_agi > 0 else fed_agi_ref
+                if denom >= 20_000_000 and c_tax > 0 and (c_tax / float(denom)) < 0.025:
+                    return 1
+                return 0
+
+            return sorted(
+                subs,
+                key=lambda s: (
+                    _ca_implausibly_low(s),
+                    0 if int(s.get("page_count") or 1) > 1 else 1,
+                    -sum(1 for v in (s.get("key_metrics") or {}).values() if v),
+                    int(s.get("page_start") or 0),
+                ),
+            )
         return sorted(
             subs,
             key=lambda s: (
@@ -583,6 +629,20 @@ def parse_tax_packet(
     ca_withheld = _from_primary_form("CA Form 540", "ca_withheld_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s+income\s+tax\s+withheld", r"california\s+tax\s+withheld"])
     ca_refund = _from_primary_form("CA Form 540", "ca_refund_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s+refund"])
     ca_owed = _from_primary_form("CA Form 540", "ca_owed_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s+tax\s+due"])
+    ca_line31 = _from_primary_form("CA Form 540", "ca_line31_tax_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi)
+    if ca_total_tax > 0:
+        suspicious_low = ca_denom_check >= 20_000_000 and (ca_total_tax / float(ca_denom_check)) < 0.025
+        matches_bal = (ca_owed > 0 and ca_total_tax == ca_owed) or (ca_refund > 0 and ca_total_tax == ca_refund)
+        if suspicious_low or matches_bal:
+            if ca_line31 > 0 and (ca_denom_check == 0 or 0.025 < (ca_line31 / float(ca_denom_check)) <= 0.15):
+                ca_total_tax = ca_line31
+            else:
+                alt_ca = _extract_tax_line_money(
+                    joined_text,
+                    [r"california\s+total\s+tax", r"ca\s*540[^\n]{0,40}total\s*tax", r"ca\s+total\s+tax"],
+                )
+                if alt_ca > 0 and alt_ca != fed_total_tax and (ca_denom_check == 0 or 0.025 < (alt_ca / float(ca_denom_check)) <= 0.15):
+                    ca_total_tax = alt_ca
 
     ord_divs = _from_additive_forms(("Form 1099-DIV", "Consolidated 1099"), "ordinary_dividends_minor") or _extract_tax_line_money(joined_text, [r"ordinary\s+dividends"])
     qual_divs = _from_additive_forms(("Form 1099-DIV", "Consolidated 1099"), "qualified_dividends_minor") or _extract_tax_line_money(joined_text, [r"qualified\s+dividends"])
