@@ -143,7 +143,7 @@ describe('v3.20.0 Vault Previews', () => {
     const dep = (await handleDemoApiRequest('/api/v1/system/deployment-status')) as {
       version: string;
     };
-    expect(dep.version).toBe('3.23.4');
+    expect(dep.version).toBe('3.23.5');
 
     const foldersRes = (await handleDemoApiRequest(
       '/api/v1/documents/folders?scope=household',

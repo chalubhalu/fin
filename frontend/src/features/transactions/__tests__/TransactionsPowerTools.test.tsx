@@ -462,8 +462,16 @@ describe('v3.1.0 Transactions Power-Tools, MerchantBadge & Visual IF/THEN Rules'
         expect(screen.queryByTestId('tx-receipt-pill-tx-bayes-1')).toBeNull();
       });
 
-      // Smart Suggest (Bayes)
-      fireEvent.click(screen.getByTestId('bayes-suggest-btn'));
+      // Date-grouped Monarch-style feed with zero <table> markup
+      expect(screen.getByTestId('tx-feed')).toBeInTheDocument();
+      expect(screen.getByTestId('tx-row-tx-bayes-1')).toBeInTheDocument();
+      expect(document.querySelector('table')).toBeNull();
+
+      // Smart Suggest (no Bayes jargon)
+      const suggestBtn = screen.getByTestId('bayes-suggest-btn');
+      expect(suggestBtn).toHaveTextContent('Smart Suggest');
+      expect(suggestBtn).not.toHaveTextContent(/Bayes/i);
+      fireEvent.click(suggestBtn);
       const sugRow = await screen.findByTestId('bayes-suggestion-tx-bayes-1');
       expect(sugRow).toHaveTextContent('92% confidence');
       expect(sugRow).toHaveTextContent('Groceries');
