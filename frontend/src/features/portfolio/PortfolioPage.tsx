@@ -57,10 +57,16 @@ export function PortfolioPage() {
 
   const holdingsQuery = useQuery({
     queryKey: ['portfolio', 'holdings', scope],
+    staleTime: 60_000,
     placeholderData: keepPreviousData,
     queryFn: () =>
       apiRequest(`/api/v1/portfolio/holdings?scope=${scope}`, { schema: HoldingsListSchema }),
   });
+
+  const holdingsGauge = useMemo(
+    () => buildHoldingsGaugeBuckets(holdingsQuery.data?.holdings ?? []),
+    [holdingsQuery.data?.holdings],
+  );
 
   const accountsQuery = useQuery({
     queryKey: ['accounts', scope],
@@ -492,23 +498,21 @@ export function PortfolioPage() {
       {/* Allocation Gauge (Asset Type | Holdings) */}
       {(summaryQuery.data?.allocation_by_asset_type?.length ||
         holdingsQuery.data?.holdings?.length) ? (() => {
-        const isHoldings = gaugeLens === 'holdings';
-        const { buckets: holdingsBuckets, totalMinor: holdingsTotalMinor } =
-          buildHoldingsGaugeBuckets(holdingsQuery.data?.holdings ?? []);
+        const assetBuckets = summaryQuery.data?.allocation_by_asset_type ?? [];
+        const assetTotalMinor = summaryQuery.data?.total_value_minor ?? 0;
+        const holdingsLoadingFirstTime =
+          gaugeLens === 'holdings' &&
+          holdingsQuery.data === undefined &&
+          holdingsQuery.isPending &&
+          !holdingsQuery.isError;
+        const showHoldings = gaugeLens === 'holdings' && !holdingsLoadingFirstTime;
         return (
           <div className="grid grid-cols-1 gap-4">
             <SemiCircleGauge
-              title={isHoldings ? 'Allocation by Holdings' : 'Allocation by Asset type'}
-              buckets={
-                isHoldings
-                  ? holdingsBuckets
-                  : (summaryQuery.data?.allocation_by_asset_type ?? [])
-              }
-              totalMinor={
-                isHoldings
-                  ? holdingsTotalMinor
-                  : (summaryQuery.data?.total_value_minor ?? 0)
-              }
+              title={gaugeLens === 'holdings' ? 'Allocation by Holdings' : 'Allocation by Asset type'}
+              buckets={showHoldings ? holdingsGauge.buckets : assetBuckets}
+              totalMinor={showHoldings ? holdingsGauge.totalMinor : assetTotalMinor}
+              loading={holdingsLoadingFirstTime}
               testId="portfolio-gauge-asset-type"
               headerRight={
                 <div

@@ -280,14 +280,6 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
       ),
   });
 
-  const holdingsOverviewQuery = useQuery({
-    queryKey: ['portfolio', 'holdings', scope],
-    enabled: allocationLens === 'holdings',
-    placeholderData: keepPreviousData,
-    queryFn: () =>
-      apiRequest(`/api/v1/portfolio/holdings?scope=${scope}`, { schema: HoldingsListSchema }),
-  });
-
   const invalidateNetWorthAndAccounts = () => {
     void queryClient.invalidateQueries({ queryKey: ['net-worth'] });
     void queryClient.invalidateQueries({ queryKey: ['accounts'] });
@@ -323,6 +315,20 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
     queryFn: () =>
       apiRequest(`/api/v1/portfolio/summary?scope=${scope}`, { schema: PortfolioSummarySchema }),
   });
+
+  const holdingsOverviewQuery = useQuery({
+    queryKey: ['portfolio', 'holdings', scope],
+    enabled: Boolean(portfolioQuery.data) || allocationLens === 'holdings',
+    staleTime: 60_000,
+    placeholderData: keepPreviousData,
+    queryFn: () =>
+      apiRequest(`/api/v1/portfolio/holdings?scope=${scope}`, { schema: HoldingsListSchema }),
+  });
+
+  const holdingsGauge = useMemo(
+    () => buildHoldingsGaugeBuckets(holdingsOverviewQuery.data?.holdings ?? []),
+    [holdingsOverviewQuery.data?.holdings],
+  );
 
   const cfMonths =
     cfTimeframe === '3m' ? 3 : cfTimeframe === '6m' ? 6 : cfTimeframe === '1y' ? 12 : 1;
@@ -867,25 +873,21 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
             );
           } else if (widgetId === 'portfolio_summary') {
             content = (() => {
-              const holdingsQueryEnabled = allocationLens === 'holdings';
-              const holdingsData = holdingsOverviewQuery.data?.holdings ?? [];
-              const { buckets: holdingsBuckets, totalMinor: holdingsTotalMinor } =
-                buildHoldingsGaugeBuckets(holdingsData);
-              const isHoldings = holdingsQueryEnabled;
+              const assetBuckets = portfolioQuery.data?.allocation_by_asset_type ?? [];
+              const assetTotalMinor = portfolioQuery.data?.total_value_minor ?? 0;
+              const holdingsLoadingFirstTime =
+                allocationLens === 'holdings' &&
+                holdingsOverviewQuery.data === undefined &&
+                holdingsOverviewQuery.isPending &&
+                !holdingsOverviewQuery.isError;
+              const showHoldings = allocationLens === 'holdings' && !holdingsLoadingFirstTime;
               return (
                 <div className="grid grid-cols-1 gap-4">
                   <SemiCircleGauge
-                    title={isHoldings ? 'Allocation by Holdings' : 'Allocation by Asset type'}
-                    buckets={
-                      isHoldings
-                        ? holdingsBuckets
-                        : (portfolioQuery.data?.allocation_by_asset_type ?? [])
-                    }
-                    totalMinor={
-                      isHoldings
-                        ? holdingsTotalMinor
-                        : (portfolioQuery.data?.total_value_minor ?? 0)
-                    }
+                    title={allocationLens === 'holdings' ? 'Allocation by Holdings' : 'Allocation by Asset type'}
+                    buckets={showHoldings ? holdingsGauge.buckets : assetBuckets}
+                    totalMinor={showHoldings ? holdingsGauge.totalMinor : assetTotalMinor}
+                    loading={holdingsLoadingFirstTime}
                     testId="gauge-asset-type"
                     headerRight={
                       <div

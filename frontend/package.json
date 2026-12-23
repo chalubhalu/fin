@@ -1,7 +1,7 @@
 {
   "name": "fin-frontend",
   "private": true,
-  "version": "3.23.5",
+  "version": "3.23.6",
   "description": "Fin - Personal Wealth — Local-first personal wealth platform",
   "type": "module",
   "scripts": {

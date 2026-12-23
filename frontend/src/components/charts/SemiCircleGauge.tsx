@@ -1,4 +1,4 @@
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 import type { GaugeAllocationBucket } from '../../types/api';
 import { SensitiveValue } from '../ui/SensitiveValue';
 import { formatBpsPercent, formatMinorCompact } from '../../lib/money';
@@ -10,6 +10,7 @@ interface SemiCircleGaugeProps {
   totalMinor: number;
   testId?: string;
   headerRight?: ReactNode;
+  loading?: boolean;
 }
 
 function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
@@ -27,9 +28,13 @@ function describeArc(cx: number, cy: number, r: number, startAngle: number, endA
   return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${r} ${r} 0 ${largeArcFlag} 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
 }
 
-function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId, headerRight }: SemiCircleGaugeProps) {
+function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId, headerRight, loading }: SemiCircleGaugeProps) {
   const privacyMode = useUiStore((s) => s.privacyMode);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setHoveredKey(null);
+  }, [title]);
 
   const nonZero = buckets.filter((b) => b.pct_bps > 0);
   const gapDeg = nonZero.length > 1 ? 4 : 0;
@@ -64,13 +69,21 @@ function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId, headerRight }
 
       {nonZero.length === 0 ? (
         <div
+          aria-busy={loading || undefined}
           className="h-[150px] flex items-center justify-center rounded-xl border border-dashed text-xs"
           style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
         >
-          No allocation data yet.
+          {loading ? 'Loading allocation…' : 'No allocation data yet.'}
         </div>
       ) : (
-        <>
+        <div
+          aria-busy={loading || undefined}
+          className={
+            loading
+              ? 'space-y-3 opacity-70 transition-opacity duration-150'
+              : 'space-y-3 opacity-100 transition-opacity duration-150'
+          }
+        >
           <div className="relative flex justify-center">
             <svg viewBox="0 0 220 125" className="w-full max-w-[200px] h-auto" role="img" aria-label={title}>
               <path
@@ -174,7 +187,7 @@ function SemiCircleGaugeImpl({ title, buckets, totalMinor, testId, headerRight }
               );
             })}
           </div>
-        </>
+        </div>
       )}
     </section>
   );
