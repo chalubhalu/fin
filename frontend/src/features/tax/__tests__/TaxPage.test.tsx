@@ -192,6 +192,20 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
             safe_harbor_target_minor: 8_503_000,
             safe_harbor_gap_minor: 553_000,
             quarterly_schedule: [],
+            data_source: is2025 ? 'filed_return' : 'paystubs',
+            income_reconciliation: is2025
+              ? {
+                  status: 'filed_return',
+                  cashflow_stream_count: 2,
+                  cashflow_annual_gross_minor: 31_500_000,
+                  tax_source_count: 1,
+                  tax_annual_gross_minor: 31_500_000,
+                  gap_minor: 0,
+                  summary: 'Derived from filed 2025 tax return actuals.',
+                  action_label: null,
+                  action_route: null,
+                }
+              : null,
             filed_return: is2025 ? filedReturn2025 : null,
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -212,6 +226,8 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
       fireEvent.change(screen.getByLabelText('Tax Year'), { target: { value: '2025' } });
 
       const card = await screen.findByTestId('filed-return-card');
+      expect(screen.getByText('Filed 2025 Tax Position')).toBeInTheDocument();
+      expect(screen.queryByTestId('income-reconciliation-banner')).not.toBeInTheDocument();
       expect(card).toHaveTextContent('Filed 2025 Tax Return & Supporting Packet');
       expect(screen.getByTestId('filed-fed-agi')).toHaveTextContent('$315,000');
       expect(screen.getByTestId('filed-fed-tax')).toHaveTextContent('$54,200');

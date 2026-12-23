@@ -10,11 +10,11 @@ from typing import Any
 import pdfplumber
 from pypdf import PdfReader
 
-TAX_PACKET_PARSER_VERSION = 4
+TAX_PACKET_PARSER_VERSION = 5
 
 _MONEY_RE = re.compile(r"\(?\$?\s*-?[\d,]+\.\d{2}\)?")
 _TAX_MONEY_REGEX = (
-    r"(?:\$\s*-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?|-?(?:\d{1,3}(?:,\d{3})+)(?:\.\d{2})?|-?\d+\.\d{2})"
+    r"(?:\$\s*-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?|-?(?:\d{1,3}(?:,\d{3})+)(?:\.\d{2})?|-?\d+\.\d{2}|(?<!line\s)(?<!lines\s)-?\d{3,}\.(?=\s*$))"
 )
 _PAGE_SPLIT_RE = re.compile(r"(?:^|\n)\s*\[Page\s+\d+\]\s*(?:\n|$)", re.IGNORECASE)
 
@@ -163,13 +163,47 @@ _FORM_RULES: list[tuple[str, str, str, tuple[str, ...]]] = [
 ]
 
 
+_COVER_SUMMARY_MARKERS: tuple[str, ...] = (
+    "filing instructions",
+    "tax return summary",
+    "return summary",
+    "summary of tax return",
+    "two-year comparison",
+    "client copy",
+    "transmittal letter",
+    "federal and state summary",
+    "filing summary",
+)
+
+_OFFICIAL_FORM_HEADERS: tuple[str, ...] = (
+    "department of the treasury",
+    "internal revenue service",
+    "omb no. 1545-0074",
+    "california resident income tax return",
+    "franchise tax board",
+    "540 side 1",
+    "540 side 2",
+)
+
+
 def _classify_page_form(page_text: str) -> dict[str, str]:
     low = re.sub(r"\s+", " ", (page_text or "").lower()).strip()
     head = low[:650]
     issuer = _detect_issuer(page_text)
+    if any(m in head for m in _COVER_SUMMARY_MARKERS) and not any(h in head for h in _OFFICIAL_FORM_HEADERS):
+        return {
+            "form_type": "Tax Return Summary",
+            "category_group": "summary",
+            "title": "Tax Return Summary",
+            "issuer": issuer,
+        }
+    has_1040_in_head = "form 1040" in head
+    has_authentic_540_in_head = "california resident income tax return" in head or "540 side" in head
     for region in (head, low):
         best: tuple[int, int, str, str, str] | None = None
         for rule_idx, (form_type, cat_group, title, needles) in enumerate(_FORM_RULES):
+            if form_type == "CA Form 540" and has_1040_in_head and not has_authentic_540_in_head:
+                continue
             positions = [region.find(n) for n in needles]
             found = [p for p in positions if p != -1]
             if found:
@@ -191,25 +225,39 @@ def _classify_page_form(page_text: str) -> dict[str, str]:
     }
 
 
+def _extract_rightmost_valid_money(segment: str) -> int:
+    """Return rightmost valid money token in `segment` (ignoring bare 4-digit years like 2025)."""
+    matches = list(re.finditer(_TAX_MONEY_REGEX, segment))
+    for m in reversed(matches):
+        raw = (m.group(0) or "").strip()
+        if not raw.startswith("$") and "." not in raw and "," not in raw:
+            continue
+        try:
+            val = _money_to_minor(raw)
+            if val != 0:
+                return val
+        except Exception:
+            continue
+    return 0
+
+
 def _extract_tax_line_money(text: str, prefixes: list[str]) -> int:
-    """Extract whole-dollar (e.g. 425,180 or $5,680) or .00 cents across dot-leaders or single-line wraps."""
+    """Extract rightmost valid money token on matched line (up to 280 chars), falling back to continuation line."""
     for prefix in prefixes:
-        pat = (
-            rf"(?:{prefix})[^\n]{{0,140}}?"
-            rf"(?:\n(?!\s*(?:line\s*\d+|\d{{1,3}}[a-z]?\s+[A-Za-z]))[^\n]{{0,60}}?)?"
-            rf"({_TAX_MONEY_REGEX})"
-        )
+        pat = rf"(?:{prefix})([^\n]{{0,280}})"
         for m in re.finditer(pat, text, re.IGNORECASE):
-            raw = (m.group(1) or "").strip()
-            # Ignore bare 4-digit years like 2025 unless explicitly $-prefixed or .dd
-            if not raw.startswith("$") and "." not in raw and "," not in raw:
-                continue
-            try:
-                val = _money_to_minor(raw)
-                if val != 0:
-                    return val
-            except Exception:
-                continue
+            same_line_tail = m.group(1) or ""
+            val = _extract_rightmost_valid_money(same_line_tail)
+            if val != 0:
+                return val
+            # Fallback to immediately following continuation line if not a new numbered form line
+            rest = text[m.end() :]
+            if rest.startswith("\n"):
+                next_line = rest[1:].split("\n", 1)[0][:280]
+                if next_line.strip() and not re.match(r"^\s*(?:line\s*\d+|\d{1,3}[a-z]?\s+[A-Za-z])", next_line, re.IGNORECASE):
+                    val2 = _extract_rightmost_valid_money(next_line)
+                    if val2 != 0:
+                        return val2
     return 0
 
 
@@ -229,13 +277,13 @@ def _extract_subdoc_metrics(form_type: str, text: str) -> dict[str, Any]:
     if form_type == "Form 1040":
         for k, prefixes in (
             ("wages_minor", [r"\b1z\s+(?:add\s+lines|total\s+wages|wages)", r"(?<!from\s)(?<!on\s)\bline\s*1z\b", r"\b1a\s+total\s+amount\s+from\s+form", r"\b1[az]\s+wages", r"(?<!from\s)(?<!on\s)\bline\s*1a\b", r"wages,\s*salaries,\s*tips", r"total\s+wages"]),
-            ("agi_minor", [r"this\s+is\s+your\s+adjusted\s+gross\s+income", r"\b11\s+subtract\s+line\s*10\s+from\s+line\s*9", r"\b11\s+adjusted\s+gross\s+income", r"(?<!from\s)(?<!on\s)\bline\s*11\b", r"adjusted\s+gross\s+income", r"\bfed(?:eral)?\s+agi\b"]),
-            ("deduction_minor", [r"\b12\s+(?:standard|itemized)\s+deduction", r"standard\s+deduction\s+or\s+itemized", r"(?<!from\s)(?<!on\s)\bline\s*12\b"]),
-            ("taxable_income_minor", [r"this\s+is\s+your\s+taxable\s+income", r"\b15\s+(?:subtract\s+line\s*14\s+from\s+line\s*11|taxable\s+income)", r"(?<!from\s)(?<!on\s)\bline\s*15\b", r"(?:federal\s+)?taxable\s+income"]),
+            ("agi_minor", [r"this\s+is\s+your\s+adjusted\s+gross\s+income", r"\b11a?\s+subtract\s+line\s*10\s+from\s+line\s*9", r"\b11a?\s+adjusted\s+gross\s+income", r"(?<!from\s)(?<!on\s)\bline\s*11a?\b", r"adjusted\s+gross\s+income", r"\bfed(?:eral)?\s+agi\b"]),
+            ("deduction_minor", [r"\b12e?\s+(?:standard|itemized)\s+deduction", r"standard\s+deduction\s+or\s+itemized", r"(?<!from\s)(?<!on\s)\bline\s*12e?\b"]),
+            ("taxable_income_minor", [r"this\s+is\s+your\s+taxable\s+income", r"\b15\s+(?:subtract\s+line\s*14\s+from\s+line\s*11a?|taxable\s+income)", r"(?<!from\s)(?<!on\s)\bline\s*15\b", r"(?:federal\s+)?taxable\s+income"]),
             ("total_tax_minor", [r"this\s+is\s+your\s+total\s+tax", r"\b24\s+(?:add\s+lines\s*22\s+and\s+23|total\s+tax)", r"(?<!from\s)(?<!on\s)\bline\s*24\b", r"total\s+tax", r"form\s*1040[^\n]{0,30}total\s*tax"]),
-            ("withheld_minor", [r"\b25[ad]\s+(?:add\s+lines\s*25a|federal\s+income\s+tax\s+withheld)", r"(?<!from\s)(?<!on\s)\bline\s*25[ad]\b", r"federal\s+income\s+tax\s+withheld", r"total\s+withheld"]),
+            ("withheld_minor", [r"\b25d\s+(?:add\s+lines\s*25a|federal\s+income\s+tax\s+withheld)", r"(?<!from\s)(?<!on\s)\bline\s*25d\b", r"\b25a\s+federal\s+income\s+tax\s+withheld", r"(?<!from\s)(?<!on\s)\bline\s*25a\b", r"federal\s+income\s+tax\s+withheld", r"total\s+withheld"]),
             ("estimated_paid_minor", [r"\b26\s+202[0-9]\s+estimated", r"(?<!from\s)(?<!on\s)\bline\s*26\b", r"estimated\s+tax\s+payments"]),
-            ("refund_minor", [r"\b3[45]a?\s+(?:if\s+line\s*33\s+is\s+more|overpaid|amount\s+you\s+want\s+refunded)", r"amount\s+you\s+want\s+refunded", r"(?<!from\s)(?<!on\s)\bline\s*3[45]a?\b", r"overpaid", r"federal\s+refund"]),
+            ("refund_minor", [r"\b3[45]a?\s+(?:if\s+line\s*33\s+is\s+more|amount\s+you\s+overpaid|overpaid|amount\s+you\s+want\s+refunded)", r"amount\s+you\s+want\s+refunded", r"amount\s+you\s+overpaid", r"(?<!from\s)(?<!on\s)\bline\s*3[45]a?\b", r"overpaid", r"federal\s+refund"]),
             ("owed_minor", [r"\b37\s+(?:subtract\s+line\s*33|amount\s+you\s+owe)", r"amount\s+you\s+owe", r"(?<!from\s)(?<!on\s)\bline\s*37\b", r"federal\s+tax\s+owed"]),
         ):
             v = _extract_tax_line_money(text, prefixes)
@@ -243,12 +291,12 @@ def _extract_subdoc_metrics(form_type: str, text: str) -> dict[str, Any]:
                 metrics[k] = v
     elif form_type == "CA Form 540":
         for k, prefixes in (
-            ("ca_agi_minor", [r"\b17\s+(?:ca\s+|california\s+)?adjusted\s+gross\s+income", r"california\s+adjusted\s+gross\s+income", r"(?<!from\s)(?<!on\s)\bline\s*17\b", r"ca\s+adjusted\s+gross\s+income", r"california\s+agi"]),
-            ("ca_taxable_income_minor", [r"\b19\s+(?:ca\s+|california\s+)?taxable\s+income", r"(?<!from\s)(?<!on\s)\bline\s*19\b", r"(?:ca\s+|california\s+)?taxable\s+income"]),
-            ("ca_total_tax_minor", [r"\b64\s+total\s+tax", r"(?<!from\s)(?<!on\s)\bline\s*64\b", r"ca\s+total\s+tax", r"total\s+tax"]),
-            ("ca_withheld_minor", [r"\b71\s+(?:ca\s+|california\s+)?income\s+tax\s+withheld", r"(?<!from\s)(?<!on\s)\bline\s*71\b", r"ca\s+income\s+tax\s+withheld", r"california\s+(?:income\s+)?tax\s+withheld"]),
+            ("ca_agi_minor", [r"\b17\s+(?:california|ca)\s+adjusted\s+gross\s+income", r"california\s+adjusted\s+gross\s+income", r"(?<!from\s)(?<!on\s)\bline\s*17\b", r"ca\s+adjusted\s+gross\s+income", r"california\s+agi"]),
+            ("ca_taxable_income_minor", [r"\b19\s+(?:subtract\s+line\s*18\s+from\s+line\s*17|(?:ca\s+|california\s+)?taxable\s+income)", r"(?<!from\s)(?<!on\s)\bline\s*19\b", r"(?:ca\s+|california\s+)?taxable\s+income"]),
+            ("ca_total_tax_minor", [r"this\s+is\s+your\s+total\s+tax", r"\b64\s+(?:add\s+line\s*48|total\s+tax)", r"(?<!from\s)(?<!on\s)\bline\s*64\b", r"ca\s+total\s+tax", r"california\s+total\s+tax"]),
+            ("ca_withheld_minor", [r"\b71\s+(?:california|ca)\s+income\s+tax\s+withheld", r"(?<!from\s)(?<!on\s)\bline\s*71\b", r"california\s+income\s+tax\s+withheld", r"ca\s+income\s+tax\s+withheld", r"california\s+tax\s+withheld"]),
             ("ca_estimated_paid_minor", [r"\b72\s+estimated\s+tax", r"(?<!from\s)(?<!on\s)\bline\s*72\b"]),
-            ("ca_refund_minor", [r"\b(?:97|99)\s+(?:overpaid|refund)", r"(?<!from\s)(?<!on\s)\bline\s*(?:97|99)\b", r"ca\s+refund", r"overpaid\s+tax"]),
+            ("ca_refund_minor", [r"\b(?:97|99)\s+(?:overpaid\s+tax|overpaid|refund\s+or\s+no\s+amount\s+due|refund)", r"(?<!from\s)(?<!on\s)\bline\s*(?:97|99)\b", r"ca\s+refund", r"overpaid\s+tax"]),
             ("ca_owed_minor", [r"\b(?:100|111)\s+(?:tax\s+due|amount\s+you\s+owe)", r"(?<!from\s)(?<!on\s)\bline\s*(?:100|111)\b", r"ca\s+tax\s+due", r"amount\s+you\s+owe"]),
         ):
             v = _extract_tax_line_money(text, prefixes)
@@ -436,18 +484,55 @@ def parse_tax_packet(
     for sub in sub_documents:
         sub_by_form.setdefault(sub["form_type"], []).append(sub)
 
-    def _from_primary_form(form_type: str, key: str) -> int:
-        """Pick canonical primary sub-doc for singleton forms (never sum duplicate copies; fill missing 0s only)."""
-        subs = sub_by_form.get(form_type, [])
+    def _rank_singleton_subdocs(
+        form_type: str,
+        *,
+        fed_tax_ref: int = 0,
+        fed_agi_ref: int = 0,
+    ) -> list[dict[str, Any]]:
+        subs = list(sub_by_form.get(form_type, []))
         if not subs:
-            return 0
-        ranked = sorted(
+            return []
+        if form_type == "CA Form 540":
+            valid: list[dict[str, Any]] = []
+            for s in subs:
+                km = s.get("key_metrics") or {}
+                c_tax = int(km.get("ca_total_tax_minor") or 0)
+                c_agi = int(km.get("ca_agi_minor") or 0)
+                if fed_tax_ref > 0 and c_tax > 0 and c_tax == fed_tax_ref:
+                    continue
+                denom = c_agi if c_agi > 0 else fed_agi_ref
+                if denom > 0 and c_tax > 0 and (c_tax / float(denom)) > 0.15:
+                    continue
+                valid.append(s)
+            subs = valid
+        return sorted(
             subs,
             key=lambda s: (
+                0 if int(s.get("page_count") or 1) > 1 else 1,
                 -sum(1 for v in (s.get("key_metrics") or {}).values() if v),
                 int(s.get("page_start") or 0),
             ),
         )
+
+    def _pick_primary_subdoc(
+        form_type: str,
+        *,
+        fed_tax_ref: int = 0,
+        fed_agi_ref: int = 0,
+    ) -> dict[str, Any] | None:
+        ranked = _rank_singleton_subdocs(form_type, fed_tax_ref=fed_tax_ref, fed_agi_ref=fed_agi_ref)
+        return ranked[0] if ranked else None
+
+    def _from_primary_form(
+        form_type: str,
+        key: str,
+        *,
+        fed_tax_ref: int = 0,
+        fed_agi_ref: int = 0,
+    ) -> int:
+        """Pick canonical primary sub-doc for singleton forms (never sum duplicate copies; fill missing 0s only)."""
+        ranked = _rank_singleton_subdocs(form_type, fed_tax_ref=fed_tax_ref, fed_agi_ref=fed_agi_ref)
         for s in ranked:
             val = int((s.get("key_metrics") or {}).get(key, 0) or 0)
             if val != 0:
@@ -487,12 +572,17 @@ def parse_tax_packet(
         joined_text, [r"federal\s+tax\s+owed"] if has_1040 else [r"federal\s+tax\s+owed", r"amount\s+you\s+owe"]
     )
 
-    ca_agi = _from_primary_form("CA Form 540", "ca_agi_minor") or _extract_tax_line_money(joined_text, [r"ca\s+adjusted\s+gross\s+income", r"california\s+agi"])
-    ca_taxable = _from_primary_form("CA Form 540", "ca_taxable_income_minor") or _extract_tax_line_money(joined_text, [r"ca\s+taxable\s+income"])
-    ca_total_tax = _from_primary_form("CA Form 540", "ca_total_tax_minor") or _extract_tax_line_money(joined_text, [r"ca\s*540[^\n]*tax", r"ca\s*total\s*tax", r"total\s*ca\s*tax"])
-    ca_withheld = _from_primary_form("CA Form 540", "ca_withheld_minor") or _extract_tax_line_money(joined_text, [r"ca\s+income\s+tax\s+withheld", r"california\s+tax\s+withheld"])
-    ca_refund = _from_primary_form("CA Form 540", "ca_refund_minor") or _extract_tax_line_money(joined_text, [r"ca\s+refund"])
-    ca_owed = _from_primary_form("CA Form 540", "ca_owed_minor") or _extract_tax_line_money(joined_text, [r"ca\s+tax\s+due"])
+    ca_agi = _from_primary_form("CA Form 540", "ca_agi_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s+adjusted\s+gross\s+income", r"california\s+agi"])
+    ca_taxable = _from_primary_form("CA Form 540", "ca_taxable_income_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s+taxable\s+income"])
+    ca_total_tax = _from_primary_form("CA Form 540", "ca_total_tax_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s*540[^\n]*tax", r"ca\s*total\s*tax", r"total\s*ca\s*tax"])
+    if fed_total_tax > 0 and ca_total_tax == fed_total_tax:
+        ca_total_tax = 0
+    ca_denom_check = ca_agi if ca_agi > 0 else fed_agi
+    if ca_denom_check > 0 and ca_total_tax > 0 and (ca_total_tax / float(ca_denom_check)) > 0.15:
+        ca_total_tax = 0
+    ca_withheld = _from_primary_form("CA Form 540", "ca_withheld_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s+income\s+tax\s+withheld", r"california\s+tax\s+withheld"])
+    ca_refund = _from_primary_form("CA Form 540", "ca_refund_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s+refund"])
+    ca_owed = _from_primary_form("CA Form 540", "ca_owed_minor", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi) or _extract_tax_line_money(joined_text, [r"ca\s+tax\s+due"])
 
     ord_divs = _from_additive_forms(("Form 1099-DIV", "Consolidated 1099"), "ordinary_dividends_minor") or _extract_tax_line_money(joined_text, [r"ordinary\s+dividends"])
     qual_divs = _from_additive_forms(("Form 1099-DIV", "Consolidated 1099"), "qualified_dividends_minor") or _extract_tax_line_money(joined_text, [r"qualified\s+dividends"])
@@ -505,7 +595,7 @@ def parse_tax_packet(
     w2_hsa = _from_additive_forms(("Form W-2",), "w2_pretax_hsa_minor")
 
     fed_eff_bps = _bps(fed_total_tax, fed_agi)
-    ca_eff_bps = _bps(ca_total_tax, ca_agi)
+    ca_eff_bps = _bps(ca_total_tax, ca_agi if ca_agi > 0 else fed_agi)
     comb_eff_bps = _bps(fed_total_tax + ca_total_tax, fed_agi)
     sh_fed_110 = int((Decimal(fed_total_tax) * Decimal("1.10")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)) if fed_total_tax > 0 else 0
     sh_ca_110 = int((Decimal(ca_total_tax) * Decimal("1.10")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)) if ca_total_tax > 0 else 0
@@ -543,9 +633,9 @@ def parse_tax_packet(
     }
 
     insights: list[dict[str, Any]] = []
-    f1040 = (sub_by_form.get("Form 1040") or [None])[0]
-    f540 = (sub_by_form.get("CA Form 540") or [None])[0]
-    sched_a = (sub_by_form.get("Schedule A") or [None])[0]
+    f1040 = _pick_primary_subdoc("Form 1040")
+    f540 = _pick_primary_subdoc("CA Form 540", fed_tax_ref=fed_total_tax, fed_agi_ref=fed_agi)
+    sched_a = _pick_primary_subdoc("Schedule A")
     f1098 = (sub_by_form.get("Form 1098") or [None])[0]
     f1099_div = (sub_by_form.get("Form 1099-DIV") or sub_by_form.get("Consolidated 1099") or [None])[0]
 

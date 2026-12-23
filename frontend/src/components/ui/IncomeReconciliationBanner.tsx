@@ -12,7 +12,8 @@ export function IncomeReconciliationBanner({
   if (
     !reconciliation ||
     reconciliation.status === 'reconciled' ||
-    reconciliation.status === 'no_data'
+    reconciliation.status === 'no_data' ||
+    reconciliation.status === 'filed_return'
   ) {
     return null;
   }

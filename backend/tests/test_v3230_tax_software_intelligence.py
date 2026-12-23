@@ -114,7 +114,7 @@ def test_full_pro_tax_engine_schedule2_salt_ca1m_rsu_gap_yoy_carryover_and_what_
             # Seed prior-year (2025) filed tax return with sub_documents for auto-linked safe harbor, YoY, & carryover checklist
             prior_pkt = {
                 "tax_packet": {
-                    "parser_version": 4,
+                    "parser_version": 5,
                     "tax_year": 2025,
                     "page_count": 4,
                     "actuals": {

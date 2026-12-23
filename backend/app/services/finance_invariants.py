@@ -194,8 +194,9 @@ def validate_filed_tax_return_invariants(
             )
         )
 
-    if ca_agi > 0 and ca_total_tax > 0:
-        ca_eff = ca_total_tax / float(ca_agi)
+    ca_denom = ca_agi if ca_agi > 0 else fed_agi
+    if ca_denom > 0 and ca_total_tax > 0:
+        ca_eff = ca_total_tax / float(ca_denom)
         if ca_eff <= 0.0 or ca_eff > 0.15:
             violations.append(
                 _violation(
@@ -206,6 +207,17 @@ def validate_filed_tax_return_invariants(
                     actual=round(ca_eff, 4),
                 )
             )
+
+    if fed_total_tax > 0 and ca_total_tax > 0 and ca_total_tax == fed_total_tax:
+        violations.append(
+            _violation(
+                "FILED_RETURN_CA_EQUALS_FED_TAX_ANOMALY",
+                "tax",
+                f"Filed return CA total tax ({ca_total_tax}) equals Federal total tax ({fed_total_tax}){yr_tag} — possible cover-page cross-form mis-extraction.",
+                expected="ca_total_tax != fed_total_tax",
+                actual=(fed_total_tax, ca_total_tax),
+            )
+        )
 
     if (fed_refund > 0 and fed_owed > 0) or (ca_refund > 0 and ca_owed > 0):
         violations.append(

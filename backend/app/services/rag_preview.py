@@ -126,8 +126,10 @@ def ensure_tax_packet_parsed(
             prof_next = get_or_create_tax_profile(db, doc.household_id, next_yr, commit=False)
         if fed_tax > 0:
             prof_next.prior_year_fed_tax_minor = fed_tax
-        if ca_tax > 0:
+        if ca_tax > 0 and (fed_tax == 0 or ca_tax != fed_tax):
             prof_next.prior_year_ca_tax_minor = ca_tax
+        elif ca_tax == 0 and fed_tax > 0 and int(prof_next.prior_year_ca_tax_minor or 0) == fed_tax:
+            prof_next.prior_year_ca_tax_minor = 0
 
     if commit:
         db.commit()

@@ -517,6 +517,7 @@ export const TaxEstimateResponseSchema = z.object({
   schedule_2_total_minor: z.number().int().optional(),
   additional_medicare_withheld_credit_minor: z.number().int().optional(),
   prior_year_source: z.string().nullable().optional(),
+  data_source: z.string().optional(),
 });
 export type TaxEstimateResponse = z.infer<typeof TaxEstimateResponseSchema>;
 

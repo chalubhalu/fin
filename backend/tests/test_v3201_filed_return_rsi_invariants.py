@@ -87,10 +87,10 @@ _SYNTHETIC_MULTI_COPY_PACKET_TEXT = "\f".join(
 
 def test_multi_copy_cpa_packet_zero_double_counting_and_line_1z_priority() -> None:
     """Duplicate Form 1040, CA Form 540, and identical W-2 copies extract exact single-copy values with 0 warnings."""
-    assert TAX_PACKET_PARSER_VERSION == 4
+    assert TAX_PACKET_PARSER_VERSION == 5
     pkt = parse_tax_packet("2025_cpa_packet.pdf", None, _SYNTHETIC_MULTI_COPY_PACKET_TEXT, document_title="2025 CPA Tax Packet")
 
-    assert pkt["parser_version"] == 4
+    assert pkt["parser_version"] == 5
     assert pkt["tax_year"] == 2025
     act = pkt["actuals"]
 
@@ -195,9 +195,9 @@ def test_v2_cached_packet_auto_repairs_audit_21_checks_and_advisor_labels(tmp_pa
             db.add(doc)
             db.commit()
 
-            # ensure_tax_packet_parsed sees parser_version=2 < 4 -> auto re-parses & repairs!
+            # ensure_tax_packet_parsed sees parser_version=2 < 5 -> auto re-parses & repairs!
             repaired = ensure_tax_packet_parsed(db, doc, commit=True)
-            assert repaired["parser_version"] == 4
+            assert repaired["parser_version"] == 5
             assert repaired["actuals"]["fed_wages_minor"] == 34_000_000
             assert repaired["actuals"]["fed_total_tax_minor"] == 6_300_000
 
@@ -217,7 +217,7 @@ def test_v2_cached_packet_auto_repairs_audit_21_checks_and_advisor_labels(tmp_pa
             # Now inject a corrupted v3 packet -> audit fails check #21 AND Advisor surfaces [VALIDATION WARNING: ...]
             corrupt_v3 = {
                 "tax_packet": {
-                    "parser_version": 4,
+                    "parser_version": 5,
                     "tax_year": 2024,
                     "page_count": 2,
                     "actuals": {
@@ -295,7 +295,7 @@ def test_v3222_form1040_line11_vs_line15_ca540_w2_box12_and_advisor_tax_context(
     )
 
     pkt = parse_tax_packet("2025_authentic_packet.txt", b"", authentic_packet, document_title="2025 Filed Return")
-    assert pkt["parser_version"] == 4
+    assert pkt["parser_version"] == 5
     act = pkt["actuals"]
     assert act["fed_agi_minor"] == 37_500_000
     assert act["fed_taxable_income_minor"] == 34_350_000
@@ -355,7 +355,7 @@ def test_v3222_form1040_line11_vs_line15_ca540_w2_box12_and_advisor_tax_context(
             # Prior-year filed return with unextracted ca_taxable_income_minor == 0 and W-2 Box 12 values
             prior_pkt = {
                 "tax_packet": {
-                    "parser_version": 4,
+                    "parser_version": 5,
                     "tax_year": cur_yr - 1,
                     "page_count": 3,
                     "actuals": {
@@ -410,3 +410,271 @@ def test_v3222_form1040_line11_vs_line15_ca540_w2_box12_and_advisor_tax_context(
             assert "State Taxable $0" not in ctx_text
             assert "W-2 Pre-Tax 401(k) (Box 12 Code D)" in ctx_text
             assert "W-2 Pre-Tax HSA (Box 12 Code W)" in ctx_text
+
+
+def test_v3232_cover_sheet_not_ca540_wide_layout_1040_and_ca540_line64() -> None:
+    """v3.23.2: Cover sheet mentioning Form 1040 + Form 540 is Tax Return Summary; wide 190-char layout lines & CA 540 Line 64 extract cleanly."""
+    wide_line_11a = (
+        "11a Subtract line 10 from line 9. This is your adjusted gross income"
+        + (" " * 110)
+        + "11a     412,500."
+    )
+    wide_line_12e = (
+        "12e Standard deduction or itemized deductions (from Schedule A)"
+        + (" " * 115)
+        + "12e      31,500."
+    )
+    wide_line_15 = (
+        "15  Subtract line 14 from line 11b. If zero or less, enter -0-. This is your taxable income"
+        + (" " * 85)
+        + "15      381,000."
+    )
+    wide_line_24 = (
+        "24  Add lines 22 and 23. This is your total tax"
+        + (" " * 130)
+        + "24       82,400."
+    )
+    wide_line_25d = (
+        "25d Add lines 25a through 25c (total federal tax withheld)"
+        + (" " * 115)
+        + "25d      78,000."
+    )
+    wide_line_37 = (
+        "37  Subtract line 33 from line 24. This is the amount you owe"
+        + (" " * 110)
+        + "37        4,400."
+    )
+    assert len(wide_line_11a) >= 185
+
+    packet = "\f".join(
+        [
+            # Page 1: Filing instructions
+            "Filing Instructions - 2025 Federal and California Returns\nPlease review and sign Form 8879.\n",
+            # Page 2: CPA Cover / Tax Return Summary mentioning BOTH Form 1040 and Form 540 + Federal Total Tax
+            (
+                "2025 Tax Return Summary — Client Copy\n"
+                "Federal Form 1040 and California Form 540 Filing Summary\n"
+                "Total tax ........................................ $82,400.00\n"
+                "Federal Balance Due .............................. $4,400.00\n"
+            ),
+            # Page 3: Authentic Form 1040 Page 1 (wide 190-char layout)
+            (
+                "Form 1040  Department of the Treasury — Internal Revenue Service  2025\n"
+                "U.S. Individual Income Tax Return\n"
+                "1z  Add lines 1a through 1h" + (" " * 145) + "1z      395,000.\n"
+                + wide_line_11a + "\n"
+                + wide_line_12e + "\n"
+                + wide_line_15 + "\n"
+            ),
+            # Page 4: Authentic Form 1040 Page 2 (wide 190-char layout)
+            (
+                "Form 1040 (2025) Page 2\n"
+                + wide_line_24 + "\n"
+                + wide_line_25d + "\n"
+                + wide_line_37 + "\n"
+            ),
+            # Page 5: Authentic CA Form 540 Side 1
+            (
+                "TAXABLE YEAR 2025  California Resident Income Tax Return  FORM 540 Side 1\n"
+                "17  California adjusted gross income. Subtract line 16 from line 15"
+                + (" " * 100)
+                + "17      415,000.\n"
+                "19  Taxable income. Subtract line 18 from line 17"
+                + (" " * 118)
+                + "19      403,000.\n"
+            ),
+            # Page 6: Authentic CA Form 540 Side 3 with full Line 64 wording
+            (
+                "FORM 540 Side 3  California Resident Income Tax Return 2025\n"
+                "64  Add line 48, line 61, line 62, and line 63. This is your total tax"
+                + (" " * 95)
+                + "64       33,200.\n"
+                "71  California income tax withheld"
+                + (" " * 130)
+                + "71       34,000.\n"
+                "97  Overpaid tax"
+                + (" " * 148)
+                + "97          800.\n"
+            ),
+        ]
+    )
+
+    pkt = parse_tax_packet("2025_cpa_wide_packet.pdf", b"", packet, document_title="2025 CPA Packet")
+    assert pkt["parser_version"] == 5
+
+    # Page 2 must be classified as Tax Return Summary, NEVER CA Form 540
+    page2_subdocs = [s for s in pkt["sub_documents"] if s["page_start"] <= 2 <= s["page_end"]]
+    assert page2_subdocs
+    assert all(s["form_type"] == "Tax Return Summary" for s in page2_subdocs)
+    assert not any(s["form_type"] == "CA Form 540" and s["page_start"] == 2 for s in pkt["sub_documents"])
+
+    # Insights must cite authentic Form 1040 (pp. 3-4) and CA Form 540 (pp. 5-6), never cover page 2
+    for ins in pkt["insights"]:
+        if ins.get("category") == "Federal Tax":
+            assert ins["page_start"] == 3
+        if ins.get("category") == "California Tax":
+            assert ins["page_start"] == 5
+
+    act = pkt["actuals"]
+    assert act["fed_wages_minor"] == 39_500_000
+    assert act["fed_agi_minor"] == 41_250_000
+    assert act["fed_taxable_income_minor"] == 38_100_000
+    assert act["fed_total_tax_minor"] == 8_240_000
+    assert act["fed_withheld_minor"] == 7_800_000
+    assert act["fed_owed_minor"] == 440_000
+    assert act["ca_agi_minor"] == 41_500_000
+    assert act["ca_taxable_income_minor"] == 40_300_000
+    assert act["ca_total_tax_minor"] == 3_320_000
+    assert act["ca_withheld_minor"] == 3_400_000
+    assert act["ca_refund_minor"] == 80_000
+    assert pkt["validation_warnings"] == []
+
+
+def test_v3232_ca_equals_fed_and_ca_eff_rate_with_zero_ca_agi_invariants() -> None:
+    """v3.23.2: FILED_RETURN_CA_EQUALS_FED_TAX_ANOMALY and CA eff rate >15% fire even when ca_agi == 0 (using fed_agi)."""
+    bad = {
+        "fed_agi_minor": 35_000_000,
+        "fed_taxable_income_minor": 32_000_000,
+        "fed_total_tax_minor": 7_000_000,
+        "ca_agi_minor": 0,                 # unextracted CA AGI -> falls back to fed_agi!
+        "ca_total_tax_minor": 7_000_000,   # == fed_total_tax AND 20.0% > 15%!
+    }
+    viols = validate_filed_tax_return_invariants(bad, tax_year=2025)
+    codes = {v["code"] for v in viols}
+    assert "FILED_RETURN_CA_EQUALS_FED_TAX_ANOMALY" in codes
+    assert "FILED_RETURN_CA_EFFECTIVE_RATE_BOUNDS" in codes
+
+
+def test_v3232_income_reconciliation_suppresses_action_for_filed_and_prior_years(tmp_path: Path) -> None:
+    """v3.23.2: reconcile_income_sources returns status='filed_return' and action_label=None for prior/filed years."""
+    from datetime import date
+    from app.services.income_reconciliation import reconcile_income_sources
+
+    app = create_app(Settings(data_dir=tmp_path / "vault_v3232_rec", secure_cookies=False))
+    with TestClient(app, base_url="http://127.0.0.1:8420") as c:
+        c.post(
+            "/api/v1/vault/init",
+            json={
+                "household_name": "Synthetic v3232 Rec Household",
+                "display_name": "Alex",
+                "email": "alex@example.com",
+                "passphrase": "passphrase123456",
+            },
+        )
+        with Session(app.state.vault_runtime.engine) as db:
+            alex = db.scalar(select(User).where(User.email == "alex@example.com"))
+            assert alex is not None
+            ctx = ViewerContext(user_id=alex.id, household_id=alex.household_id, session_id="s-v3232-rec")
+            prior_year = date.today().year - 1
+
+            # Case A: prior year (< current year)
+            res_prior = reconcile_income_sources(db, ctx, tax_year=prior_year, scope="household")
+            assert res_prior["status"] == "filed_return"
+            assert res_prior["action_label"] is None
+            assert res_prior["action_route"] is None
+            assert f"filed {prior_year} tax return actuals" in res_prior["summary"]
+
+            # Case B: current year with tax_data_source == "filed_return"
+            res_filed = reconcile_income_sources(
+                db,
+                ctx,
+                tax_year=date.today().year,
+                scope="household",
+                tax_annual_gross_minor=35_000_000,
+                tax_source_count=1,
+                tax_data_source="filed_return",
+            )
+            assert res_filed["status"] == "filed_return"
+            assert res_filed["action_label"] is None
+            assert res_filed["action_route"] is None
+
+
+def test_v3232_ensure_tax_packet_parsed_clears_polluted_prior_year_ca_tax(tmp_path: Path) -> None:
+    """v3.23.2: Re-parsing a packet with no valid CA Form 540 clears polluted TaxProfile.prior_year_ca_tax_minor == fed_tax."""
+    from app.db.models import TaxProfile
+
+    app = create_app(Settings(data_dir=tmp_path / "vault_v3232_clear", secure_cookies=False))
+    with TestClient(app, base_url="http://127.0.0.1:8420") as c:
+        c.post(
+            "/api/v1/vault/init",
+            json={
+                "household_name": "Synthetic v3232 Clear Household",
+                "display_name": "Alex",
+                "email": "alex@example.com",
+                "passphrase": "passphrase123456",
+            },
+        )
+        with Session(app.state.vault_runtime.engine) as db:
+            alex = db.scalar(select(User).where(User.email == "alex@example.com"))
+            assert alex is not None
+
+            # Seed 2026 TaxProfile polluted with prior_year_ca_tax_minor == fed_tax ($63,000)
+            prof_2026 = TaxProfile(
+                household_id=alex.household_id,
+                tax_year=2026,
+                filing_status="mfj",
+                prior_year_fed_tax_minor=6_300_000,
+                prior_year_ca_tax_minor=6_300_000,
+            )
+            db.add(prof_2026)
+
+            # Packet has Form 1040 + cover sheet mentioning Form 540 (NO real CA Form 540)
+            fed_only_packet = "\f".join(
+                [
+                    (
+                        "2025 Tax Return Summary — Client Copy\n"
+                        "Federal Form 1040 and California Form 540\n"
+                        "Total tax ................................... $63,000.00\n"
+                    ),
+                    (
+                        "Form 1040 U.S. Individual Income Tax Return 2025\n"
+                        "1z Add lines 1a through 1h .................. $340,000.00\n"
+                        "11 Adjusted gross income .................... $350,000.00\n"
+                        "15 Taxable income ........................... $320,000.00\n"
+                        "24 Total tax ................................ $63,000.00\n"
+                        "25d Total federal tax withheld .............. $65,000.00\n"
+                        "34 Overpaid ................................. $2,000.00\n"
+                    ),
+                ]
+            )
+            stale_v4 = {
+                "tax_packet": {
+                    "parser_version": 4,
+                    "tax_year": 2025,
+                    "page_count": 2,
+                    "actuals": {
+                        "fed_total_tax_minor": 6_300_000,
+                        "ca_total_tax_minor": 6_300_000,
+                    },
+                    "sub_documents": [],
+                    "insights": [],
+                }
+            }
+            doc = VaultDocument(
+                household_id=alex.household_id,
+                owner_user_id=alex.id,
+                series_key="tax-2025-fed-only",
+                version_number=1,
+                category="tax_returns",
+                title="2025 Federal Packet",
+                document_date="2026-04-05",
+                filename="2025_fed_only.txt",
+                file_ext=".txt",
+                sha256="f" * 64,
+                byte_size=len(fed_only_packet),
+                visibility="household",
+                structured_summary_json=json.dumps(stale_v4),
+                raw_text_char_count=len(fed_only_packet),
+                raw_content=fed_only_packet.encode("utf-8"),
+            )
+            db.add(doc)
+            db.commit()
+
+            repaired = ensure_tax_packet_parsed(db, doc, commit=True)
+            assert repaired["parser_version"] == 5
+            assert repaired["actuals"]["fed_total_tax_minor"] == 6_300_000
+            assert repaired["actuals"]["ca_total_tax_minor"] == 0
+
+            db.refresh(prof_2026)
+            assert prof_2026.prior_year_fed_tax_minor == 6_300_000
+            assert prof_2026.prior_year_ca_tax_minor == 0

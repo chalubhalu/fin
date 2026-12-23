@@ -83,6 +83,22 @@ def reconcile_income_sources(
     tx_src = str(tax_data_source or "estimate")
     gap_minor = cf_annual_gross - tx_gross
 
+    if tx_src == "filed_return" or eff_year < date.today().year:
+        return {
+            "status": "filed_return",
+            "tax_year": eff_year,
+            "cashflow_stream_count": cf_stream_count,
+            "cashflow_annual_gross_minor": cf_annual_gross,
+            "tax_source_count": tx_count,
+            "tax_annual_gross_minor": tx_gross,
+            "tax_data_source": tx_src,
+            "gap_minor": 0,
+            "has_rsu_stream": has_rsu_stream,
+            "summary": f"Derived from filed {eff_year} tax return actuals.",
+            "action_label": None,
+            "action_route": None,
+        }
+
     if cf_annual_gross <= 0 and tx_gross <= 0:
         return {
             "status": "no_data",

@@ -367,7 +367,10 @@ export function TaxPage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold">
-            Estimated {taxYear} Tax Position
+            {est?.filed_return != null &&
+            (est?.data_source === 'filed_return' || taxYear < new Date().getFullYear())
+              ? `Filed ${taxYear} Tax Position`
+              : `Estimated ${taxYear} Tax Position`}
           </h2>
           <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
             {estFsShort} · {estStateName}
