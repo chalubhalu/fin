@@ -521,28 +521,36 @@ def build_financial_context_snapshot(
         fed_eff = round(int((tx.get("federal") or {}).get("effective_rate_bps") or 0) / 100.0, 1)
         st_eff = round(int((tx.get("state") or {}).get("effective_rate_bps") or 0) / 100.0, 1)
 
+        net_bal = int(tx.get("net_balance_due_minor") or 0)
+        if net_bal < 0:
+            net_bal_str = f"Estimated Net Refund {_fmt_usd(abs(net_bal))} (overpaid; NOT balance due)"
+        elif net_bal > 0:
+            net_bal_str = f"Estimated Net Balance Due {_fmt_usd(net_bal)}"
+        else:
+            net_bal_str = "Estimated Net Balance $0 (even)"
+
         tx_snippet = (
-            f"Gross {_fmt_usd(tx.get('annualized_gross_minor'))}, AGI {_fmt_usd(tx.get('agi_minor'))}, "
-            f"Total Tax {_fmt_usd(tx.get('total_liability_minor'))}, "
+            f"Pre-Tax Gross {_fmt_usd(tx.get('annualized_gross_minor'))}, AGI {_fmt_usd(tx.get('agi_minor'))}, "
+            f"Combined Tax {_fmt_usd(tx.get('total_liability_minor'))}, "
             f"Withheld {_fmt_usd(tx.get('projected_total_withheld_minor'))}, "
-            f"Balance {_fmt_usd(tx.get('net_balance_due_minor'))}"
+            f"{net_bal_str}"
         )
         tx_detail = (
             f"{tax_year} {st_lbl} (source: {tx.get('data_source', 'estimate')}): "
-            f"Annualized Gross {_fmt_usd(tx.get('annualized_gross_minor'))}, "
-            f"Pre-tax Deductions {_fmt_usd(tx.get('pretax_deductions_minor'))}, "
+            f"Annualized Pre-Tax Gross {_fmt_usd(tx.get('annualized_gross_minor'))}, "
+            f"Pre-Tax Deductions (401k + HSA) {_fmt_usd(tx.get('pretax_deductions_minor'))}, "
             f"Employer 401k Match {_fmt_usd(tx.get('employer_401k_match_minor'))}, "
             f"After-tax 401k {_fmt_usd(tx.get('aftertax_401k_minor'))}, "
-            f"AGI {_fmt_usd(tx.get('agi_minor'))}, "
+            f"Federal AGI (apples-to-apples with prior-year Form 1040 Line 11 AGI) {_fmt_usd(tx.get('agi_minor'))}, "
             f"Fed Taxable {_fmt_usd(tx.get('fed_taxable_income_minor'))}, "
             f"State Taxable {_fmt_usd(tx.get('state_taxable_income_minor'))}, "
             f"Fed Tax {_fmt_usd(tx.get('fed_liability_minor'))} ({fed_eff}% eff), "
             f"State Tax {_fmt_usd(tx.get('state_liability_minor'))} ({st_eff}% eff), "
             f"FICA {_fmt_usd(tx.get('fica_total_liability_minor'))}, "
-            f"Total Liability {_fmt_usd(tx.get('total_liability_minor'))}, "
+            f"Combined Total Tax Liability (Fed + State) {_fmt_usd(tx.get('total_liability_minor'))}, "
             f"Projected Withheld {_fmt_usd(tx.get('projected_total_withheld_minor'))} "
             f"(Fed {_fmt_usd(tx.get('projected_fed_withheld_minor'))}, State {_fmt_usd(tx.get('projected_state_withheld_minor'))}), "
-            f"Net Balance Due/Refund {_fmt_usd(tx.get('net_balance_due_minor'))}, "
+            f"{net_bal_str}, "
             f"Safe Harbor Target {_fmt_usd(tx.get('safe_harbor_target_minor'))}, "
             f"Safe Harbor Gap {_fmt_usd(tx.get('safe_harbor_gap_minor'))}"
             + (", HSA State Non-Conforming" if tx.get("hsa_state_nonconforming") else "")
@@ -572,6 +580,8 @@ def build_financial_context_snapshot(
             if filed_hist:
                 hist_lines: list[str] = []
                 cur_agi = int(tx.get("agi_minor") or 0)
+                cur_fed_tax = int(tx.get("fed_liability_minor") or 0)
+                cur_st_tax = int(tx.get("state_liability_minor") or 0)
                 cur_tot_tax = int(tx.get("total_liability_minor") or 0)
                 for fr in filed_hist:
                     yr = int(fr["tax_year"])
@@ -588,32 +598,64 @@ def build_financial_context_snapshot(
                     c_tax = int(act.get("ca_total_tax_minor") or 0)
                     c_ref = int(act.get("ca_refund_minor") or 0)
                     c_owed = int(act.get("ca_owed_minor") or 0)
+                    w2_401k = int(act.get("w2_pretax_401k_minor") or 0)
+                    w2_hsa = int(act.get("w2_pretax_hsa_minor") or 0)
+                    comb_tax = f_tax + c_tax
                     f_eff = round(f_tax * 100.0 / f_agi, 1) if f_agi > 0 else 0.0
                     c_eff = round(c_tax * 100.0 / c_agi, 1) if c_agi > 0 else 0.0
                     sh_110_fed = int(round(f_tax * 1.10))
                     sh_110_st = int(round(c_tax * 1.10))
+
+                    fed_parts = [
+                        f"Fed W-2 Box 1 Wages (Form 1040 Line 1z, post-pretax) {_fmt_usd(f_wages)}",
+                        f"Fed AGI (post-pretax) {_fmt_usd(f_agi)}",
+                        f"Fed Taxable {_fmt_usd(f_taxable)}" if f_taxable > 0 else "Fed Taxable Not extracted",
+                        f"Fed Total Tax {_fmt_usd(f_tax)} ({f_eff}% eff)",
+                    ]
+                    if f_wh > 0:
+                        fed_parts.append(f"Fed Withheld {_fmt_usd(f_wh)}")
+                    if f_ref > 0:
+                        fed_parts.append(f"Fed Refund {_fmt_usd(f_ref)}")
+                    elif f_owed > 0:
+                        fed_parts.append(f"Fed Owed {_fmt_usd(f_owed)}")
+                    if w2_401k > 0:
+                        fed_parts.append(f"W-2 Pre-Tax 401(k) (Box 12 Code D) {_fmt_usd(w2_401k)}")
+                    if w2_hsa > 0:
+                        fed_parts.append(f"W-2 Pre-Tax HSA (Box 12 Code W) {_fmt_usd(w2_hsa)}")
+
+                    st_parts = [
+                        f"State AGI {_fmt_usd(c_agi)}",
+                        f"State Taxable {_fmt_usd(c_taxable)}" if c_taxable > 0 else "State Taxable Not extracted",
+                        f"State Total Tax {_fmt_usd(c_tax)} ({c_eff}% eff)",
+                    ]
+                    if c_ref > 0:
+                        st_parts.append(f"State Refund {_fmt_usd(c_ref)}")
+                    elif c_owed > 0:
+                        st_parts.append(f"State Owed {_fmt_usd(c_owed)}")
+
                     yr_line = (
                         f"TY {yr} ({fr.get('document_title')}, {fs_label}): "
-                        f"Fed W-2 Box 1 Wages (Form 1040 Line 1z, post-pretax) {_fmt_usd(f_wages)}, Fed AGI {_fmt_usd(f_agi)}, "
-                        f"Fed Taxable {_fmt_usd(f_taxable)}, Fed Total Tax {_fmt_usd(f_tax)} ({f_eff}% eff), "
-                        f"Fed Withheld {_fmt_usd(f_wh)}, Fed Refund {_fmt_usd(f_ref)} / Owed {_fmt_usd(f_owed)}; "
-                        f"State AGI {_fmt_usd(c_agi)}, State Taxable {_fmt_usd(c_taxable)}, "
-                        f"State Total Tax {_fmt_usd(c_tax)} ({c_eff}% eff), "
-                        f"State Refund {_fmt_usd(c_ref)} / Owed {_fmt_usd(c_owed)}; "
-                        f"110% Safe Harbor Target for {yr + 1}: Fed {_fmt_usd(sh_110_fed)}, State {_fmt_usd(sh_110_st)}"
+                        f"Combined Total Tax (Fed + State) {_fmt_usd(comb_tax)} (Fed {_fmt_usd(f_tax)} + State {_fmt_usd(c_tax)}); "
+                        + ", ".join(fed_parts)
+                        + "; "
+                        + ", ".join(st_parts)
+                        + f"; 110% Safe Harbor Target for {yr + 1}: Fed {_fmt_usd(sh_110_fed)}, State {_fmt_usd(sh_110_st)}"
                     )
                     val_warns = fr.get("validation_warnings") or []
                     if val_warns:
                         warn_txt = "; ".join(f"{w.get('code')}: {w.get('message')}" for w in val_warns[:3])
                         yr_line += f" [VALIDATION WARNING: {warn_txt}]"
                     if yr < tax_year and (cur_agi > 0 or cur_tot_tax > 0):
-                        prior_tot_tax = f_tax + c_tax
                         agi_delta = cur_agi - f_agi
-                        tax_delta = cur_tot_tax - prior_tot_tax
+                        fed_tax_delta = cur_fed_tax - f_tax
+                        st_tax_delta = cur_st_tax - c_tax
+                        comb_tax_delta = cur_tot_tax - comb_tax
                         yr_line += (
                             f" | YoY ({tax_year} est vs {yr} filed): "
                             f"AGI delta {'+' if agi_delta >= 0 else ''}{_fmt_usd(agi_delta)}, "
-                            f"Total Tax delta {'+' if tax_delta >= 0 else ''}{_fmt_usd(tax_delta)}"
+                            f"Fed Tax delta {'+' if fed_tax_delta >= 0 else ''}{_fmt_usd(fed_tax_delta)}, "
+                            f"State Tax delta {'+' if st_tax_delta >= 0 else ''}{_fmt_usd(st_tax_delta)}, "
+                            f"Combined Tax delta {'+' if comb_tax_delta >= 0 else ''}{_fmt_usd(comb_tax_delta)}"
                         )
                     hist_lines.append(yr_line)
                 yrs_str = ", ".join(str(r["tax_year"]) for r in filed_hist)

@@ -159,6 +159,16 @@ def validate_filed_tax_return_invariants(
                 actual=(fed_agi, fed_taxable),
             )
         )
+    elif fed_agi > 0 and fed_taxable > 0 and fed_agi == fed_taxable:
+        violations.append(
+            _violation(
+                "FILED_RETURN_AGI_EQUALS_TAXABLE_ANOMALY",
+                "tax",
+                f"Filed return Federal AGI ({fed_agi}) exactly equals Federal taxable income ({fed_taxable}){yr_tag} — possible Form 1040 Line 15/Line 11 mis-extraction.",
+                expected="fed_agi > fed_taxable (deduction > 0)",
+                actual=(fed_agi, fed_taxable),
+            )
+        )
 
     if fed_agi > 0 and fed_total_tax > 0:
         fed_eff = fed_total_tax / float(fed_agi)

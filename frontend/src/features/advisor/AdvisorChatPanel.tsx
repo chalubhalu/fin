@@ -397,10 +397,10 @@ export function AdvisorChatPanel({
   return (
     <div
       data-testid="advisor-chat-panel"
-      className="h-[calc(100dvh-8.5rem-env(safe-area-inset-bottom))] md:h-[calc(100dvh-6rem)] flex flex-col max-w-[760px] mx-auto w-full"
+      className="pt-1.5 sm:pt-1 h-[calc(100dvh-8.5rem-env(safe-area-inset-bottom))] md:h-[calc(100dvh-6rem)] flex flex-col max-w-[760px] mx-auto w-full"
     >
       {/* Sleek Minimal Header */}
-      <header className="flex items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+      <header className="shrink-0 flex items-center justify-between gap-2 pt-1 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"

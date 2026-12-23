@@ -87,10 +87,10 @@ _SYNTHETIC_MULTI_COPY_PACKET_TEXT = "\f".join(
 
 def test_multi_copy_cpa_packet_zero_double_counting_and_line_1z_priority() -> None:
     """Duplicate Form 1040, CA Form 540, and identical W-2 copies extract exact single-copy values with 0 warnings."""
-    assert TAX_PACKET_PARSER_VERSION == 3
+    assert TAX_PACKET_PARSER_VERSION == 4
     pkt = parse_tax_packet("2025_cpa_packet.pdf", None, _SYNTHETIC_MULTI_COPY_PACKET_TEXT, document_title="2025 CPA Tax Packet")
 
-    assert pkt["parser_version"] == 3
+    assert pkt["parser_version"] == 4
     assert pkt["tax_year"] == 2025
     act = pkt["actuals"]
 
@@ -195,9 +195,9 @@ def test_v2_cached_packet_auto_repairs_audit_21_checks_and_advisor_labels(tmp_pa
             db.add(doc)
             db.commit()
 
-            # ensure_tax_packet_parsed sees parser_version=2 < 3 -> auto re-parses & repairs!
+            # ensure_tax_packet_parsed sees parser_version=2 < 4 -> auto re-parses & repairs!
             repaired = ensure_tax_packet_parsed(db, doc, commit=True)
-            assert repaired["parser_version"] == 3
+            assert repaired["parser_version"] == 4
             assert repaired["actuals"]["fed_wages_minor"] == 34_000_000
             assert repaired["actuals"]["fed_total_tax_minor"] == 6_300_000
 
@@ -217,7 +217,7 @@ def test_v2_cached_packet_auto_repairs_audit_21_checks_and_advisor_labels(tmp_pa
             # Now inject a corrupted v3 packet -> audit fails check #21 AND Advisor surfaces [VALIDATION WARNING: ...]
             corrupt_v3 = {
                 "tax_packet": {
-                    "parser_version": 3,
+                    "parser_version": 4,
                     "tax_year": 2024,
                     "page_count": 2,
                     "actuals": {
@@ -257,3 +257,156 @@ def test_v2_cached_packet_auto_repairs_audit_21_checks_and_advisor_labels(tmp_pa
             )
             assert "[VALIDATION WARNING:" in ctx_text_bad
             assert "FILED_RETURN_WAGES_EXCEED_AGI_ANOMALY" in ctx_text_bad
+
+
+def test_v3222_form1040_line11_vs_line15_ca540_w2_box12_and_advisor_tax_context(tmp_path: Path) -> None:
+    """v3.22.2: Authentic Form 1040 Line 11/15 wording, CA 540 Lines 17/19/64, W-2 Box 12 D/W, AGI==Taxable anomaly, and Advisor refund/YoY clarity."""
+    from datetime import date
+    from app.db.models import PaystubSnapshot
+
+    authentic_packet = "\f".join(
+        [
+            (
+                "Form 1040 U.S. Individual Income Tax Return 2025\n"
+                "1z Add lines 1a through 1h (Total wages) . . . . . . . 1z   360,000.00\n"
+                "11 Subtract line 10 from line 9. This is your adjusted gross income . . 11   375,000.00\n"
+                "12 Standard deduction or itemized deductions . . . . . 12    31,500.00\n"
+                "15 Subtract line 14 from line 11. If zero or less, enter -0-. This is your taxable income . . 15   343,500.00\n"
+                "24 Add lines 22 and 23. This is your total tax . . . . 24    68,500.00\n"
+                "25a Federal income tax withheld from Form(s) W-2 . . . 25a   72,000.00\n"
+                "34 If line 33 is more than line 24, subtract line 24 from line 33. Overpaid . . 34    3,500.00\n"
+            ),
+            (
+                "CA Form 540 California Resident Income Tax Return 2025\n"
+                "17 California adjusted gross income. Subtract line 16 from line 15 . . 17   382,000.00\n"
+                "19 Taxable income. Subtract line 18 from line 17 . . . 19   370,000.00\n"
+                "64 Total tax . . . . . . . . . . . . . . . . . . . . . 64    28,400.00\n"
+                "71 California income tax withheld . . . . . . . . . . . 71    29,000.00\n"
+            ),
+            (
+                "Form W-2 Wage and Tax Statement 2025\n"
+                "Employer's Name: Synthetic Tech Inc\n"
+                "Box 1 Wages, tips, other compensation . . . $360,000.00\n"
+                "Box 2 Federal income tax withheld . . . . . $72,000.00\n"
+                "Box 12a Code D 401(k) elective deferrals . . $23,500.00\n"
+                "Box 12b Code W Employer HSA contributions . . $8,550.00\n"
+            ),
+        ]
+    )
+
+    pkt = parse_tax_packet("2025_authentic_packet.txt", b"", authentic_packet, document_title="2025 Filed Return")
+    assert pkt["parser_version"] == 4
+    act = pkt["actuals"]
+    assert act["fed_agi_minor"] == 37_500_000
+    assert act["fed_taxable_income_minor"] == 34_350_000
+    assert act["fed_agi_minor"] != act["fed_taxable_income_minor"]
+    assert act["fed_total_tax_minor"] == 6_850_000
+    assert act["ca_agi_minor"] == 38_200_000
+    assert act["ca_taxable_income_minor"] == 37_000_000
+    assert act["ca_total_tax_minor"] == 2_840_000
+    assert act["ca_withheld_minor"] == 2_900_000
+    assert act["w2_pretax_401k_minor"] == 2_350_000
+    assert act["w2_pretax_hsa_minor"] == 855_000
+    assert pkt["validation_warnings"] == []
+
+    # Invariant: FILED_RETURN_AGI_EQUALS_TAXABLE_ANOMALY fires when fed_agi == fed_taxable > 0
+    eq_viols = validate_filed_tax_return_invariants(
+        {"fed_agi_minor": 34_350_000, "fed_taxable_income_minor": 34_350_000, "fed_total_tax_minor": 6_850_000},
+        tax_year=2025,
+    )
+    assert "FILED_RETURN_AGI_EQUALS_TAXABLE_ANOMALY" in {v["code"] for v in eq_viols}
+
+    # Advisor context: refund phrasing, Combined Total Tax, separate Fed/State/Combined YoY deltas, and NO literal $0 for unextracted State Taxable
+    app = create_app(Settings(data_dir=tmp_path / "vault_v3222_adv", secure_cookies=False))
+    with TestClient(app, base_url="http://127.0.0.1:8420") as c:
+        c.post(
+            "/api/v1/vault/init",
+            json={
+                "household_name": "Synthetic v3222 Household",
+                "display_name": "Alex",
+                "email": "alex@example.com",
+                "passphrase": "passphrase123456",
+            },
+        )
+        with Session(app.state.vault_runtime.engine) as db:
+            alex = db.scalar(select(User).where(User.email == "alex@example.com"))
+            assert alex is not None
+            ctx = ViewerContext(user_id=alex.id, household_id=alex.household_id, session_id="s-v3222")
+            cur_yr = date.today().year
+
+            # Over-withheld paystub so net_balance_due_minor < 0 (refund!)
+            db.add(
+                PaystubSnapshot(
+                    household_id=alex.household_id,
+                    partner_user_id=alex.id,
+                    tax_year=cur_yr,
+                    source_type="manual",
+                    employer_name="Synthetic Corp",
+                    pay_date=date(cur_yr, 6, 30),
+                    pay_periods_per_year=24,
+                    periods_elapsed=12,
+                    ytd_gross_minor=15_000_000,
+                    ytd_fed_withheld_minor=5_500_000,
+                    ytd_ca_withheld_minor=2_500_000,
+                    ytd_pretax_401k_minor=1_225_000,
+                    ytd_pretax_hsa_minor=400_000,
+                )
+            )
+            # Prior-year filed return with unextracted ca_taxable_income_minor == 0 and W-2 Box 12 values
+            prior_pkt = {
+                "tax_packet": {
+                    "parser_version": 4,
+                    "tax_year": cur_yr - 1,
+                    "page_count": 3,
+                    "actuals": {
+                        "fed_wages_minor": 30_000_000,
+                        "fed_agi_minor": 31_000_000,
+                        "fed_taxable_income_minor": 27_850_000,
+                        "fed_total_tax_minor": 5_500_000,
+                        "ca_agi_minor": 31_500_000,
+                        "ca_taxable_income_minor": 0,  # unextracted -> must NOT print literal $0!
+                        "ca_total_tax_minor": 2_200_000,
+                        "w2_pretax_401k_minor": 2_350_000,
+                        "w2_pretax_hsa_minor": 855_000,
+                    },
+                    "sub_documents": [{"form_type": "Form 1040", "title": "Form 1040", "page_start": 1, "page_end": 1}],
+                    "insights": [],
+                }
+            }
+            db.add(
+                VaultDocument(
+                    household_id=alex.household_id,
+                    owner_user_id=alex.id,
+                    series_key="prior-tax-v4",
+                    version_number=1,
+                    category="tax_returns",
+                    title=f"{cur_yr - 1} Filed Return",
+                    document_date=f"{cur_yr}-04-01",
+                    filename="prior_return.pdf",
+                    file_ext=".pdf",
+                    sha256="c" * 64,
+                    byte_size=1200,
+                    visibility="household",
+                    structured_summary_json=json.dumps(prior_pkt),
+                    raw_text_char_count=200,
+                )
+            )
+            db.commit()
+
+            ctx_text, _tags, _srcs, _metrics = build_financial_context_snapshot(
+                db, ctx, scope="household", context_preset="tax", query="Compare my taxes YoY"
+            )
+            assert "Estimated Net Refund" in ctx_text
+            assert "overpaid; NOT balance due" in ctx_text
+            assert "Annualized Pre-Tax Gross" in ctx_text
+            assert "Pre-Tax Deductions (401k + HSA)" in ctx_text
+            assert "Federal AGI (apples-to-apples with prior-year Form 1040 Line 11 AGI)" in ctx_text
+            assert "Combined Total Tax Liability (Fed + State)" in ctx_text
+            assert "Combined Total Tax (Fed + State)" in ctx_text
+            assert "Fed Tax delta" in ctx_text
+            assert "State Tax delta" in ctx_text
+            assert "Combined Tax delta" in ctx_text
+            assert "State Taxable Not extracted" in ctx_text
+            assert "State Taxable $0" not in ctx_text
+            assert "W-2 Pre-Tax 401(k) (Box 12 Code D)" in ctx_text
+            assert "W-2 Pre-Tax HSA (Box 12 Code W)" in ctx_text
