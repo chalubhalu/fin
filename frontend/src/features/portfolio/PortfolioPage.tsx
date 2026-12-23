@@ -340,24 +340,6 @@ export function PortfolioPage() {
               { value: 'accounts', label: 'By Account' },
             ]}
           />
-          <button
-            type="button"
-            data-testid="backfill-market-history-btn"
-            disabled={backfillHistory.isPending}
-            onClick={() => {
-              setBackfillMsg(null);
-              backfillHistory.mutate();
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
-            style={{
-              backgroundColor: 'var(--bg-surface)',
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <History className="h-3.5 w-3.5" />
-            <span>{backfillHistory.isPending ? 'Backfilling…' : 'Backfill Market History'}</span>
-          </button>
         </div>
       </div>
 
@@ -623,7 +605,7 @@ export function PortfolioPage() {
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-[15px] font-semibold">Account Cost Basis &amp; Value Breakdown</h2>
           </div>
-          <div className="overflow-x-auto rounded-lg border" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="overflow-x-auto max-w-full rounded-lg border" style={{ borderColor: 'var(--border-subtle)' }}>
             <table className="w-full text-xs tabular-nums">
               <thead style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}>
                 <tr>
@@ -761,7 +743,7 @@ export function PortfolioPage() {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto max-w-full">
           <table className="w-full text-sm">
             <thead>
               <tr
@@ -1015,60 +997,26 @@ export function PortfolioPage() {
         )}
       </section>
 
-      {/* Secondary Drill-Down: Dual-Lens Asset Allocation */}
-      <section
-        className="rounded-[14px] border p-5 space-y-4"
-        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-[15px] font-semibold">Asset Allocation</h2>
-          <div
-            className="inline-flex rounded-lg p-0.5 border text-xs"
-            style={{
-              backgroundColor: 'var(--bg-surface-subtle)',
-              borderColor: 'var(--border-subtle)',
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setLens('asset_class');
-                setSelectedBucket(null);
-              }}
-              className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
-              style={
-                lens === 'asset_class'
-                  ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
-                  : { color: 'var(--text-secondary)' }
-              }
-            >
-              By Asset Class
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setLens('account_class');
-                setSelectedBucket(null);
-              }}
-              className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
-              style={
-                lens === 'account_class'
-                  ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
-                  : { color: 'var(--text-secondary)' }
-              }
-            >
-              By Tax Wrapper
-            </button>
-          </div>
-        </div>
-
-        <AllocationChart
-          buckets={buckets}
-          totalMinor={totalValue}
-          selectedKey={selectedBucket}
-          onSelectKey={setSelectedBucket}
-        />
-      </section>
+      <div className="flex justify-end">
+        <button
+          type="button"
+          data-testid="backfill-market-history-btn"
+          disabled={backfillHistory.isPending}
+          onClick={() => {
+            setBackfillMsg(null);
+            backfillHistory.mutate();
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-60"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-muted)',
+          }}
+        >
+          <History className="h-3 w-3" />
+          <span>{backfillHistory.isPending ? 'Backfilling…' : 'Backfill Market History'}</span>
+        </button>
+      </div>
 
       {/* Statement Ingest Modal */}
       {docOpen && (

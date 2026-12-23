@@ -440,7 +440,7 @@ export function CashflowPage({
         </div>
       </div>
 
-      {!isEmbeddedSubpage && auditQuery.data && (
+      {!isEmbeddedSubpage && auditQuery.data && auditQuery.data.flags.length > 0 && (
         <CashflowHealthBanner audit={auditQuery.data} onAction={handleAuditAction} />
       )}
 
@@ -547,20 +547,24 @@ export function CashflowPage({
                   ? Math.min(100, Math.round((b.spent_minor / b.target_minor) * 100))
                   : 0;
               const pacePct = Math.min(100, Math.round(flex.expected_pace_bps / 100));
-              const statusColor =
-                b.pace_status === 'over'
+              const hasTarget = b.target_minor > 0;
+              const statusColor = !hasTarget
+                ? 'var(--text-muted)'
+                : b.pace_status === 'over'
                   ? 'var(--status-error)'
                   : b.pace_status === 'ahead'
                     ? 'var(--status-stale)'
                     : 'var(--status-fresh)';
-              const statusBg =
-                b.pace_status === 'over'
+              const statusBg = !hasTarget
+                ? 'var(--bg-surface-subtle)'
+                : b.pace_status === 'over'
                   ? 'var(--status-error-bg)'
                   : b.pace_status === 'ahead'
                     ? 'var(--status-stale-bg)'
                     : 'var(--status-fresh-bg)';
-              const statusLabel =
-                b.pace_status === 'over'
+              const statusLabel = !hasTarget
+                ? 'No target set'
+                : b.pace_status === 'over'
                   ? 'Over budget'
                   : b.pace_status === 'ahead'
                     ? 'Ahead of pace'

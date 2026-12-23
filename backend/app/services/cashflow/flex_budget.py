@@ -115,13 +115,53 @@ def _default_effective_tax_bps(db: Session, ctx: ViewerContext, scope: str) -> i
     return 3500
 
 
+def _deduplicate_income_streams(raw_streams: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate income streams by normalized (owner_user_id, name) preferring authoritative / taxed entries."""
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    order: list[tuple[str, str]] = []
+    for inc in raw_streams:
+        if not isinstance(inc, dict):
+            continue
+        owner_k = str(inc.get("owner_user_id") or "").strip().lower()
+        name_k = " ".join(str(inc.get("name") or "income").strip().lower().split())
+        key = (owner_k, name_k)
+        if key not in by_key:
+            by_key[key] = dict(inc)
+            order.append(key)
+            continue
+        prev = by_key[key]
+        prev_score = (
+            1 if prev.get("source_document_id") else 0,
+            1 if int(prev.get("effective_tax_bps") or 0) > 0 else 0,
+            1 if prev.get("auto_fed") else 0,
+            int(prev.get("effective_tax_bps") or 0),
+        )
+        cur_score = (
+            1 if inc.get("source_document_id") else 0,
+            1 if int(inc.get("effective_tax_bps") or 0) > 0 else 0,
+            1 if inc.get("auto_fed") else 0,
+            int(inc.get("effective_tax_bps") or 0),
+        )
+        winner = dict(inc) if cur_score > prev_score else dict(prev)
+        loser = prev if cur_score > prev_score else inc
+        if winner.get("effective_tax_bps") is None and loser.get("effective_tax_bps") is not None:
+            winner["effective_tax_bps"] = loser["effective_tax_bps"]
+        if not winner.get("pretax_deductions_monthly_minor") and loser.get("pretax_deductions_monthly_minor"):
+            winner["pretax_deductions_monthly_minor"] = loser["pretax_deductions_monthly_minor"]
+        if not winner.get("source_document_id") and loser.get("source_document_id"):
+            winner["source_document_id"] = loser["source_document_id"]
+            winner["source_document_title"] = loser["source_document_title"]
+        by_key[key] = winner
+    return [by_key[k] for k in order]
+
+
 def _compute_response(
     record: CashflowModelRecord,
     ctx: ViewerContext,
     scope: str,
     default_tax_bps: int = 0,
 ) -> dict[str, Any]:
-    raw_incomes: list[dict[str, Any]] = json.loads(record.income_streams_json or "[]")
+    raw_incomes: list[dict[str, Any]] = _deduplicate_income_streams(json.loads(record.income_streams_json or "[]"))
     raw_fixed: list[dict[str, Any]] = json.loads(record.fixed_expenses_json or "[]")
     raw_everyday: dict[str, Any] = json.loads(record.everyday_expenses_json or "{}")
     raw_sporadic: list[dict[str, Any]] = json.loads(record.sporadic_buckets_json or "[]")
@@ -139,7 +179,15 @@ def _compute_response(
         monthly_eq = _monthly_equivalent(amt, cadence)
         gross_m = int(inc["gross_monthly_minor"]) if inc.get("gross_monthly_minor") is not None else monthly_eq
         pretax_m = int(inc.get("pretax_deductions_monthly_minor") or 0)
-        eff_bps = int(inc["effective_tax_bps"]) if inc.get("effective_tax_bps") is not None else (default_tax_bps if inc.get("gross_monthly_minor") is not None else 0)
+        is_gross_w2 = bool(
+            inc.get("gross_monthly_minor") is not None
+            or inc.get("is_pretax") is True
+            or inc.get("auto_fed") is True
+        )
+        if inc.get("effective_tax_bps") is not None:
+            eff_bps = int(inc["effective_tax_bps"])
+        else:
+            eff_bps = default_tax_bps if is_gross_w2 else 0
         taxable_m = max(0, gross_m - pretax_m)
         tax_m = int((Decimal(taxable_m) * Decimal(eff_bps) / Decimal("10000")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
         net_m = max(0, taxable_m - tax_m)
@@ -314,7 +362,7 @@ def update_cashflow_model(
     if record is None:
         record = _seed_default_model(db, ctx.household_id)
 
-    record.income_streams_json = json.dumps(payload.get("income_streams", []))
+    record.income_streams_json = json.dumps(_deduplicate_income_streams(payload.get("income_streams", [])))
     record.fixed_expenses_json = json.dumps(payload.get("fixed_expenses", []))
     record.everyday_expenses_json = json.dumps(payload.get("everyday_expenses", {}))
     record.sporadic_buckets_json = json.dumps(payload.get("sporadic_buckets", []))

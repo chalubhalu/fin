@@ -311,11 +311,44 @@ def _compute_portfolio_uncached(
     return summary, holding_dtos
 
 def compute_portfolio_performance(db: Session, ctx: ViewerContext, scope: ScopeType) -> dict:
-    """Compute portfolio performance summary with top gainers & losers for /api/v1/portfolio/performance."""
+    """Compute portfolio performance summary with symbol-deduplicated top gainers & losers for /api/v1/portfolio/performance."""
     summary, holdings = compute_portfolio(db, ctx, scope)
     with_ug = [h for h in holdings if h["unrealized_gain_minor"] is not None]
-    gainers = sorted([h for h in with_ug if (h["unrealized_gain_minor"] or 0) > 0], key=lambda h: h["unrealized_gain_minor"] or 0, reverse=True)[:5]
-    losers = sorted([h for h in with_ug if (h["unrealized_gain_minor"] or 0) < 0], key=lambda h: h["unrealized_gain_minor"] or 0)[:5]
+    # Deduplicate by normalized ticker symbol (aggregating market value & cost basis across accounts)
+    agg_by_sym: dict[str, dict] = {}
+    for h in with_ug:
+        sym = str(h.get("symbol") or "").strip().upper()
+        if not sym:
+            continue
+        mv = int(h.get("market_value_minor") or 0)
+        cb = int(h.get("cost_basis_minor") or 0)
+        if sym not in agg_by_sym:
+            agg = dict(h)
+            agg["symbol"] = sym
+            agg["market_value_minor"] = mv
+            agg["cost_basis_minor"] = cb
+            agg_by_sym[sym] = agg
+        else:
+            agg = agg_by_sym[sym]
+            agg["market_value_minor"] += mv
+            agg["cost_basis_minor"] += cb
+            if h.get("account_name") and h["account_name"] not in str(agg.get("account_name") or ""):
+                agg["account_name"] = f"{agg.get('account_name')}, {h['account_name']}"
+    deduped: list[dict] = []
+    for agg in agg_by_sym.values():
+        mv = int(agg["market_value_minor"])
+        cb = int(agg["cost_basis_minor"])
+        ug = mv - cb
+        agg["unrealized_gain_minor"] = ug
+        agg["unrealized_gain_bps"] = (
+            int((Decimal(ug) * Decimal("10000") / Decimal(cb)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+            if cb > 0
+            else None
+        )
+        deduped.append(agg)
+
+    gainers = sorted([h for h in deduped if (h["unrealized_gain_minor"] or 0) > 0], key=lambda h: h["unrealized_gain_minor"] or 0, reverse=True)[:5]
+    losers = sorted([h for h in deduped if (h["unrealized_gain_minor"] or 0) < 0], key=lambda h: h["unrealized_gain_minor"] or 0)[:5]
     result = {
         "scope": scope,
         "total_market_value_minor": summary["total_value_minor"],

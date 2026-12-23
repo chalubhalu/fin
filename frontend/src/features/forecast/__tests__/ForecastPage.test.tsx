@@ -254,7 +254,7 @@ describe('v2.31.0 ForecastPage Monte Carlo Simulation Card', () => {
       const toggle = screen.getByTestId('forecast-assumptions-toggle');
       expect(toggle).toHaveAttribute('aria-expanded', 'false');
       expect(toggle).toHaveTextContent('10Y Mix: 11.2%');
-      expect(toggle).toHaveTextContent('DRIP: ON (+$1.2M)');
+      expect(toggle).toHaveTextContent('DRIP: ON');
 
       fireEvent.click(toggle);
       expect(screen.getByTestId('growth-rate-slider')).toHaveValue('11.2');

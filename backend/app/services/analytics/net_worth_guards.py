@@ -523,6 +523,7 @@ def _compute_realtime_net_worth_uncached(db: Session, ctx: ViewerContext, scope:
             "account_class": acc.account_class,
             "pricing_mode": pricing_mode,
             "proxy_symbol": effective_proxy_symbol,
+            "raw_value_minor": raw_val,
             "value_minor": attr_val,
             "day_change_minor": attr_day,
             "reason": reason,

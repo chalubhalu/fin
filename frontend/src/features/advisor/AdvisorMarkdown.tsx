@@ -206,7 +206,7 @@ export function AdvisorMarkdown({
           ),
           table: ({ children }) => (
             <div
-              className="my-2 overflow-x-auto rounded-xl border"
+              className="my-2 overflow-x-auto max-w-full rounded-xl border"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
             >
               <table className="w-full border-collapse text-xs tabular-nums">{children}</table>

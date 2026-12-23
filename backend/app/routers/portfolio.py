@@ -259,20 +259,27 @@ def get_portfolio_growth_inflows(
     tot_end = 0
     out_stmts = []
 
+    # Group statements per account chronologically so multi-period statements for the same account
+    # NEVER double-count beginning/ending portfolio values (earliest beg, latest end, summed flows).
+    stmts_by_acc: dict[str, list[PortfolioStatement]] = {}
     for s in stmts:
-        acc = acc_map[s.account_id]
+        stmts_by_acc.setdefault(s.account_id, []).append(s)
+        out_stmts.append(_statement_dto(s, acc_map[s.account_id].name))
+
+    for aid, acc_stmts in stmts_by_acc.items():
+        acc = acc_map[aid]
         split_bps = get_account_split_bps(db, acc, ctx.user_id, valid_scope)
-        beg = attribute_minor(s.beginning_value_minor, split_bps)
-        end = attribute_minor(s.ending_value_minor, split_bps)
-        contrib = attribute_minor(s.net_contributions_minor, split_bps)
-        div = attribute_minor(s.dividends_minor, split_bps)
-        growth = end - beg - contrib
-        tot_beg += beg
-        tot_contrib += contrib
-        tot_growth += growth
-        tot_div += div
-        tot_end += end
-        out_stmts.append(_statement_dto(s, acc.name))
+        ordered = sorted(acc_stmts, key=lambda x: (x.period_end, x.created_at))
+        acc_beg = attribute_minor(ordered[0].beginning_value_minor, split_bps)
+        acc_end = attribute_minor(ordered[-1].ending_value_minor, split_bps)
+        acc_contrib = sum(attribute_minor(x.net_contributions_minor, split_bps) for x in ordered)
+        acc_div = sum(attribute_minor(x.dividends_minor, split_bps) for x in ordered)
+        acc_growth = acc_end - acc_beg - acc_contrib
+        tot_beg += acc_beg
+        tot_contrib += acc_contrib
+        tot_growth += acc_growth
+        tot_div += acc_div
+        tot_end += acc_end
 
     denom = max(Decimal("1"), Decimal(tot_beg) + Decimal(tot_contrib) / Decimal("2"))
     weighted_bps = int((Decimal(tot_growth) * Decimal("10000") / denom).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)) if stmts else 0

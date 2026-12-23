@@ -436,7 +436,34 @@ def _compute_tax_estimate_uncached(
             ytd_rsu_bonus_minor += int(s.ytd_rsu_minor or 0) + int(s.ytd_bonus_minor or 0)
             remaining_paychecks_list.append(max(1, int(s.pay_periods_per_year or 24) - int(s.periods_elapsed or 0)))
 
-    medicare_base = max(0, annual_w2_gross - annual_health_fsa)
+    # Populate core inputs from filed_return actuals BEFORE evaluate_tax_core when viewing a filed year without paystubs
+    # so marginal_rates, cliff_radar, deduction_summary, and form_trace compute accurately on real filed AGI (never $0!).
+    core_annual_w2_gross = annual_w2_gross
+    core_proj_fed_withheld = proj_fed_withheld
+    core_proj_state_withheld = proj_state_withheld
+    core_annual_401k = annual_401k
+    core_annual_hsa = annual_hsa
+    core_itemized_deductions = int(prof.itemized_deductions_minor or 0)
+    if filed_return is not None and not latest_by_partner:
+        fr_act_pre = filed_return.get("actuals") or {}
+        fr_wages_pre = int(fr_act_pre.get("fed_wages_minor") or 0)
+        fr_agi_pre = int(fr_act_pre.get("fed_agi_minor") or 0)
+        fr_401k_pre = int(fr_act_pre.get("w2_pretax_401k_minor") or 0)
+        fr_hsa_pre = int(fr_act_pre.get("w2_pretax_hsa_minor") or 0)
+        if fr_agi_pre > 0 or fr_wages_pre > 0:
+            # Box 1 wages / AGI are already post-pretax; add back pretax 401k/HSA so evaluate_tax_core lands on exact fed_agi
+            base_pre = fr_agi_pre if fr_agi_pre > 0 else fr_wages_pre
+            core_annual_401k = fr_401k_pre
+            core_annual_hsa = fr_hsa_pre
+            core_annual_w2_gross = base_pre + fr_401k_pre + fr_hsa_pre
+        if int(fr_act_pre.get("fed_withheld_minor") or 0) > 0:
+            core_proj_fed_withheld = int(fr_act_pre["fed_withheld_minor"])
+        if int(fr_act_pre.get("ca_withheld_minor") or 0) > 0:
+            core_proj_state_withheld = int(fr_act_pre["ca_withheld_minor"])
+        if int(fr_act_pre.get("fed_deduction_minor") or 0) > core_itemized_deductions:
+            core_itemized_deductions = int(fr_act_pre["fed_deduction_minor"])
+
+    medicare_base = max(0, core_annual_w2_gross - annual_health_fsa)
     remaining_paychecks_est = max(remaining_paychecks_list) if remaining_paychecks_list else 12
 
     from app.services.tax_intelligence import (
@@ -454,23 +481,23 @@ def _compute_tax_estimate_uncached(
         is_non_us=is_non_us,
         hsa_nonconforming=hsa_nonconforming,
         dependents_count=int(prof.dependents_count or 0),
-        annual_w2_gross=annual_w2_gross,
+        annual_w2_gross=core_annual_w2_gross,
         base_other_income_minor=int(prof.other_income_minor or 0),
         qualified_dividends_minor=int(getattr(prof, "qualified_dividends_minor", 0) or 0),
         long_term_cap_gains_minor=int(getattr(prof, "long_term_cap_gains_minor", 0) or 0),
         short_term_cap_gains_minor=int(getattr(prof, "short_term_cap_gains_minor", 0) or 0),
         interest_income_minor=int(getattr(prof, "interest_income_minor", 0) or 0),
         capital_loss_carryover_minor=int(getattr(prof, "capital_loss_carryover_minor", 0) or 0),
-        annual_401k=annual_401k,
-        annual_hsa=annual_hsa,
+        annual_401k=core_annual_401k,
+        annual_hsa=core_annual_hsa,
         annual_hsa_er_seed=annual_hsa_er_seed,
         annual_health_fsa=annual_health_fsa,
-        itemized_deductions_minor=int(prof.itemized_deductions_minor or 0),
+        itemized_deductions_minor=core_itemized_deductions,
         mortgage_interest_minor=int(getattr(prof, "mortgage_interest_minor", 0) or 0),
         property_tax_minor=int(getattr(prof, "property_tax_minor", 0) or 0),
         charitable_contributions_minor=int(getattr(prof, "charitable_contributions_minor", 0) or 0),
-        proj_fed_withheld_base=proj_fed_withheld,
-        proj_state_withheld=proj_state_withheld,
+        proj_fed_withheld_base=core_proj_fed_withheld,
+        proj_state_withheld=core_proj_state_withheld,
         quarterly_payments_made_minor=int(prof.quarterly_payments_made_minor or 0),
         ss_liability=ss_liability,
         medicare_base=medicare_base,
@@ -568,6 +595,14 @@ def _compute_tax_estimate_uncached(
             fed_balance_due = (f_owed - f_refund) if (f_owed or f_refund) else (fed_liability - fed_taxes_paid)
             state_balance_due = (c_owed - c_refund) if (c_owed or c_refund) else (state_liability - proj_state_withheld)
             net_balance_due = fed_balance_due + state_balance_due
+            # Reconcile fed_taxes_paid so Balance Due never contradicts (Estimated Tax - Taxes Paid)
+            if (f_owed or f_refund) and fed_liability > 0:
+                reconciled_fed_paid = max(0, fed_liability - fed_balance_due)
+                if reconciled_fed_paid != fed_taxes_paid:
+                    fed_taxes_paid = reconciled_fed_paid
+                    if proj_fed_withheld == 0:
+                        proj_fed_withheld = reconciled_fed_paid
+                        proj_total_withheld = proj_fed_withheld + proj_state_withheld
         else:
             fed_balance_due = fed_liability - fed_taxes_paid
             state_balance_due = state_liability - proj_state_withheld

@@ -17,9 +17,11 @@ const ROUTE_MAP: Record<string, NavRoute> = {
 
 export function AdvisorSpotlightCard({
   recommendations,
+  hasAccounts = false,
   onNavigate,
 }: {
   recommendations: AdvisorRecommendation[];
+  hasAccounts?: boolean;
   onNavigate: (r: NavRoute) => void;
 }) {
   const [index, setIndex] = useState(0);
@@ -54,7 +56,9 @@ export function AdvisorSpotlightCard({
 
       {!current ? (
         <div className="text-xs py-4" style={{ color: 'var(--text-muted)' }}>
-          Add accounts or paystubs to unlock personalized Advisor insights.
+          {hasAccounts
+            ? 'No urgent advisor alerts right now. Open Advisor to ask about taxes, portfolio, or cashflow.'
+            : 'Add accounts or paystubs to unlock personalized Advisor insights.'}
         </div>
       ) : (
         <>

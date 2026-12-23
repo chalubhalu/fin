@@ -1293,6 +1293,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                 <PendingActionsCard scope={scope} onNavigate={onNavigate} />
                 <AdvisorSpotlightCard
                   recommendations={advisorQuery.data?.recommendations ?? []}
+                  hasAccounts={(accountsQuery.data?.accounts?.length ?? 0) > 0}
                   onNavigate={onNavigate}
                 />
                 <UpcomingEventsCard

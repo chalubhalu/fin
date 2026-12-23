@@ -1021,7 +1021,7 @@ export function AdvisorChatPanel({
               <article
                 key={m.id}
                 data-testid={`advisor-msg-${m.id}`}
-                className="space-y-2.5"
+                className="space-y-2.5 min-w-0 max-w-full"
               >
                 <AdvisorMarkdown
                   content={m.content}
@@ -1189,7 +1189,7 @@ export function AdvisorChatPanel({
 
         {/* Live Streaming Assistant Response */}
         {streaming && (
-          <article data-testid="advisor-streaming-msg" className="space-y-2">
+          <article data-testid="advisor-streaming-msg" className="space-y-2 min-w-0 max-w-full">
             {!streaming.content && (
               <div className="text-xs animate-pulse" style={{ color: 'var(--text-muted)' }}>
                 {streaming.phase}

@@ -54,6 +54,7 @@ export function TaxPage({
   const [previewDoc, setPreviewDoc] = useState<{ id: string; page?: number | null } | null>(null);
   const [expandedKpi, setExpandedKpi] = useState<'gross' | 'liability' | 'withheld' | 'net' | null>(null);
   const setPendingAdvisorPrompt = useUiStore((s) => s.setPendingAdvisorPrompt);
+  const scope = useUiStore((s) => s.scope);
 
   const askTaxAdvisor = (prompt: string) => {
     const strategicPrompt = `${prompt} Quantify with my exact household dollar figures, rank 2–4 concrete levers by dollar/tax impact, and call out key tradeoffs.`;
@@ -123,9 +124,11 @@ export function TaxPage({
   const taxStateOptions = jurisdictionsQuery.data?.states ?? DEFAULT_US_STATES;
 
   const profileQuery = useQuery({
-    queryKey: ['tax', 'profile', taxYear],
+    queryKey: ['tax', 'profile', taxYear, scope],
     queryFn: () =>
-      apiRequest(`/api/v1/tax/profile?tax_year=${taxYear}`, { schema: TaxProfileSchema }),
+      apiRequest(`/api/v1/tax/profile?tax_year=${taxYear}&scope=${scope}`, {
+        schema: TaxProfileSchema,
+      }),
   });
 
   const paystubsQuery = useQuery({
@@ -134,10 +137,10 @@ export function TaxPage({
   });
 
   const estimateQuery = useQuery({
-    queryKey: ['tax', 'estimate', taxYear],
+    queryKey: ['tax', 'estimate', taxYear, scope],
     placeholderData: keepPreviousData,
     queryFn: () =>
-      apiRequest(`/api/v1/tax/estimate?tax_year=${taxYear}`, {
+      apiRequest(`/api/v1/tax/estimate?tax_year=${taxYear}&scope=${scope}`, {
         schema: TaxEstimateResponseSchema,
       }),
   });
@@ -798,7 +801,7 @@ export function TaxPage({
                   onClick={() => setExpandedKpi((prev) => (prev === 'net' ? null : 'net'))}
                   className="flex items-center gap-1 text-left cursor-pointer hover:opacity-85 min-w-0"
                 >
-                  <span className="truncate">{est.net_balance_due_minor < 0 ? 'Estimated Refund' : 'Net Balance Due'}</span>
+                  <span className="leading-tight">{est.net_balance_due_minor < 0 ? 'Estimated Refund' : 'Net Balance Due'}</span>
                   {expandedKpi === 'net' ? (
                     <ChevronDown className="h-3.5 w-3.5 shrink-0" />
                   ) : (

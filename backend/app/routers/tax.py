@@ -137,11 +137,14 @@ def _profile_dto(p: Any) -> dict[str, Any]:
     }
 
 
-def _paystub_dto(s: PaystubSnapshot) -> dict[str, Any]:
+def _paystub_dto(s: PaystubSnapshot, partner_name: str | None = None) -> dict[str, Any]:
     bd = json.loads(s.breakdown_json) if s.breakdown_json else {"earnings_items": [], "deduction_items": [], "tax_items": []}
+    p_name = (partner_name or "").strip() or "Partner"
     return {
         "id": s.id,
         "partner_user_id": s.partner_user_id,
+        "partner_name": p_name,
+        "partner_display_name": p_name,
         "tax_year": s.tax_year,
         "source_type": s.source_type,
         "employer_name": s.employer_name,
@@ -262,7 +265,11 @@ def get_tax_paystubs(
             .order_by(PaystubSnapshot.pay_date.desc(), PaystubSnapshot.created_at.desc())
         )
     )
-    return {"paystubs": [_paystub_dto(s) for s in stubs]}
+    user_names = {
+        u.id: u.display_name
+        for u in db.scalars(select(User).where(User.household_id == ctx.household_id))
+    }
+    return {"paystubs": [_paystub_dto(s, partner_name=user_names.get(s.partner_user_id)) for s in stubs]}
 
 
 @router.post("/tax/paystubs/preview")
@@ -433,7 +440,10 @@ async def post_tax_paystub_ingest(
             },
         )
     return {
-        "paystub": _paystub_dto(stub),
+        "paystub": _paystub_dto(
+            stub,
+            partner_name=(db.get(User, stub.partner_user_id).display_name if db.get(User, stub.partner_user_id) else None),
+        ),
         "extracted_fields": extracted_fields,
         "matched_lines": matched_lines,
         "raw_line_count": raw_line_count,

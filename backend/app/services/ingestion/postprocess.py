@@ -84,8 +84,9 @@ def _upsert_cashflow_w2_income(
         if prev_yr is not None and tax_year is not None and int(tax_year) < int(prev_yr):
             return
 
-    entry = {
-        "id": streams[matched_idx]["id"] if matched_idx is not None else new_uuid(),
+    prev_entry = streams[matched_idx] if matched_idx is not None else {}
+    entry: dict[str, Any] = {
+        "id": prev_entry.get("id") or new_uuid(),
         "name": f"{partner.display_name} W-2",
         "owner_user_id": partner.id,
         "cadence": "annual",
@@ -95,11 +96,18 @@ def _upsert_cashflow_w2_income(
         "tax_year": tax_year,
         "pay_date": pay_date_iso,
     }
+    if prev_entry.get("effective_tax_bps") is not None:
+        entry["effective_tax_bps"] = prev_entry["effective_tax_bps"]
+    if prev_entry.get("pretax_deductions_monthly_minor"):
+        entry["pretax_deductions_monthly_minor"] = prev_entry["pretax_deductions_monthly_minor"]
     if matched_idx is not None:
         streams[matched_idx] = entry
     else:
         streams.append(entry)
-    record.income_streams_json = json.dumps(streams)
+    # Remove any duplicate W-2 streams for the same partner + normalized name
+    from app.services.cashflow.flex_budget import _deduplicate_income_streams
+
+    record.income_streams_json = json.dumps(_deduplicate_income_streams(streams))
 
 
 def _upsert_cashflow_everyday_expenses(db: Session, household_id: str, sr: dict[str, Any]) -> None:

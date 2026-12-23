@@ -54,11 +54,8 @@ const StrategiesPage = lazy(() =>
 const CreditPage = lazy(() =>
   import('../credit/CreditPage').then((m) => ({ default: m.CreditPage })),
 );
-const AdvisorPage = lazy(() =>
-  import('../advisor/AdvisorPage').then((m) => ({ default: m.AdvisorPage })),
-);
 
-export type PlanWorkspaceTab = 'forecast' | 'strategies' | 'credit' | 'advisor';
+export type PlanWorkspaceTab = 'forecast' | 'strategies' | 'credit';
 
 export function formatOrdinal(n: number): string {
   const abs = Math.abs(Math.trunc(n));
@@ -146,14 +143,14 @@ export function ForecastPage({
   externalTab = null,
 }: {
   onNavigate?: (route: NavRoute) => void;
-  externalTab?: 'strategies' | 'credit' | 'advisor' | null;
+  externalTab?: 'strategies' | 'credit' | null;
 } = {}) {
   const scope = useUiStore((s) => s.scope);
   const privacyMode = useUiStore((s) => s.privacyMode);
   const queryClient = useQueryClient();
 
   const [planTab, setPlanTab] = useState<PlanWorkspaceTab>(() => externalTab ?? 'forecast');
-  const prevExternalTabRef = useRef<'strategies' | 'credit' | 'advisor' | null>(externalTab);
+  const prevExternalTabRef = useRef<'strategies' | 'credit' | null>(externalTab);
   const [subTab, setSubTab] = useState<'forecast' | 'goals' | 'estate'>('forecast');
 
   useEffect(() => {
@@ -494,7 +491,6 @@ export function ForecastPage({
     setPlanTab(next);
     if (next === 'strategies') onNavigate?.('strategies');
     else if (next === 'credit') onNavigate?.('credit');
-    else if (next === 'advisor') onNavigate?.('advisor');
     else if (externalTab) onNavigate?.('forecast');
   };
 
@@ -509,7 +505,6 @@ export function ForecastPage({
             { value: 'forecast', label: 'Forecast & Goals' },
             { value: 'strategies', label: 'Strategies' },
             { value: 'credit', label: 'Credit Rating' },
-            { value: 'advisor', label: 'Advisor' },
           ]}
         />
 
@@ -535,11 +530,6 @@ export function ForecastPage({
       {planTab === 'credit' && (
         <Suspense fallback={<div className="min-h-[320px]" aria-busy="true" />}>
           <CreditPage />
-        </Suspense>
-      )}
-      {planTab === 'advisor' && (
-        <Suspense fallback={<div className="min-h-[320px]" aria-busy="true" />}>
-          <AdvisorPage onNavigate={onNavigate ?? (() => {})} />
         </Suspense>
       )}
 
@@ -756,9 +746,6 @@ export function ForecastPage({
               }}
             >
               DRIP: {reinvestDividends ? 'ON' : 'OFF'}
-              {reinvestDividends && dripGainMinor > 0
-                ? ` (+${privacyMode ? '$•••' : formatMinorCompact(dripGainMinor)})`
-                : ''}
             </span>
           </span>
           <ChevronDown
@@ -1381,11 +1368,7 @@ export function ForecastPage({
                         useUiStore.getState().setPendingAdvisorPrompt(
                           `${strategy.advisor_prompt} Quantify with my exact household net worth, 10Y holdings return mix, and Monte Carlo P10/P50/P90 figures, rank 2–4 concrete levers by dollar impact, and call out key tradeoffs.`,
                         );
-                        if (onNavigate) {
-                          onNavigate('advisor');
-                        } else {
-                          setPlanTab('advisor');
-                        }
+                        onNavigate?.('advisor');
                       }}
                       className="text-[11px] font-semibold cursor-pointer hover:underline"
                       style={{ color: 'var(--brand-primary)' }}

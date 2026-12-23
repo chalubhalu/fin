@@ -159,7 +159,7 @@ def get_upcoming_events(
             events.append(
                 {
                     "id": f"liab-due-{liab.id}",
-                    "kind": "tax_deadline",
+                    "kind": "bill_due",
                     "title": f"{'OVERDUE: ' if liab.is_overdue else 'Payment Due: '}{acc.name}",
                     "due_date": due_dt.isoformat(),
                     "month_label": due_dt.strftime("%b"),
@@ -195,7 +195,7 @@ def get_upcoming_events(
             events.append(
                 {
                     "id": f"rec-bill-{rec.id}",
-                    "kind": "tax_deadline",
+                    "kind": "bill_due",
                     "title": f"Upcoming Bill: {rec.merchant_name or rec.description}",
                     "due_date": due_dt.isoformat(),
                     "month_label": due_dt.strftime("%b"),

@@ -240,6 +240,9 @@ def _classify_portfolio_account_type(acc: Account) -> str:
     ):
         return "retirement"
 
+    if ac in ("investment", "brokerage"):
+        return "taxable_brokerage"
+
     if ac == "depository" or sub in ("checking", "savings", "money_market", "cd", "hysa", "cash"):
         return "bank_accounts"
 
@@ -249,7 +252,7 @@ def _classify_portfolio_account_type(acc: Account) -> str:
         return "liability"
 
     tax_hay = " ".join(p for p in (sub, name, inst, cust) if p)
-    if ac == "investment" or any(
+    if any(
         k in tax_hay
         for k in (
             "brokerage",

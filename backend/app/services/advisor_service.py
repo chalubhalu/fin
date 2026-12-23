@@ -141,7 +141,7 @@ def _generate_recommendations_uncached(
     port_metric = "Well diversified" if port_score >= 16 else ("Needs attention" if port_score < 12 else "Moderate concentration")
 
     # --- Pillar 2: Tax Optimization (Multi-State & All Filers) ---
-    tax_est = compute_tax_estimate(db, ctx, year)
+    tax_est = compute_tax_estimate(db, ctx, year, scope=scope)
     state_code = str(tax_est.get("state_code") or "CA")
     state_name = str(tax_est.get("state_name") or "California")
     state_agency = str(tax_est.get("state_agency") or "CA FTB")

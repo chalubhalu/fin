@@ -227,13 +227,32 @@ export function AccountsPage({
   const pricingByAccountId = new Map(
     (realtimeNwQuery.data?.accounts ?? []).map((a) => [a.account_id, a]),
   );
+  const [importInboxOpen, setImportInboxOpen] = useState(false);
   const inputCls =
     'w-full rounded-lg border px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400';
 
   return (
     <div className="space-y-6">
-      {/* Real-Time Statement Watch-Folder Inbox (v0.11.0) */}
-      <WatchFolderInbox accounts={allAccounts} />
+      {/* Collapsible Statement Watch-Folder Inbox (closed by default so accounts sit above the fold on mobile) */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-end">
+          <button
+            type="button"
+            data-testid="accounts-import-toggle"
+            aria-expanded={importInboxOpen}
+            onClick={() => setImportInboxOpen((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer"
+            style={{
+              backgroundColor: importInboxOpen ? 'var(--brand-subtle)' : 'var(--bg-surface)',
+              borderColor: importInboxOpen ? 'var(--brand-primary)' : 'var(--border-subtle)',
+              color: importInboxOpen ? 'var(--brand-primary)' : 'var(--text-secondary)',
+            }}
+          >
+            <span>{importInboxOpen ? 'Hide Import Statements' : 'Import Statements'}</span>
+          </button>
+        </div>
+        {importInboxOpen && <WatchFolderInbox accounts={allAccounts} />}
+      </div>
 
       {/* Institution Connections (Owner-Scoped per SEC-26) */}
       {(() => {
@@ -953,7 +972,10 @@ export function AccountsPage({
                       }
                     />
                   </div>
-                  {(acct.is_liability || acct.account_class === 'loan') && (
+                  {(acct.account_class === 'loan' ||
+                    (acct.is_liability &&
+                      Math.abs(acct.current_balance_minor) > 0 &&
+                      acct.account_class !== 'credit_card')) && (
                     <button
                       type="button"
                       data-testid="loan-amortization-btn"

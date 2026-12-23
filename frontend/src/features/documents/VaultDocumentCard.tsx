@@ -194,7 +194,7 @@ export function VaultDocumentCard({
           backgroundColor: 'var(--bg-surface-subtle)',
         }}
       >
-        {isPdf && (previewThumbOverride || latest.has_raw_file !== false) && !thumbFailed ? (
+        {isPdf && (previewThumbOverride || latest.has_raw_file === true) && !thumbFailed ? (
           <img
             src={previewThumbOverride ?? `/api/v1/documents/${latest.id}/thumbnail`}
             alt={latest.title}
@@ -202,7 +202,7 @@ export function VaultDocumentCard({
             onError={() => setThumbFailed(true)}
             className="w-full h-full object-cover object-top bg-white"
           />
-        ) : isImage && (previewThumbOverride || latest.has_raw_file !== false) && imageStage !== 'fallback' ? (
+        ) : isImage && (previewThumbOverride || latest.has_raw_file === true) && imageStage !== 'fallback' ? (
           <img
             src={
               imageStage === 'thumb'

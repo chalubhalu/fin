@@ -123,10 +123,25 @@ def _resolve_institution_display(acc: Account) -> str:
     return acc.custom_institution_name or acc.institution_id or "Manual Account"
 
 
-def _account_dto(db: Session, acc: Account, user_id: str, scope: Literal["household", "mine", "partner"]) -> dict:
+def _account_dto(
+    db: Session,
+    acc: Account,
+    user_id: str,
+    scope: Literal["household", "mine", "partner"],
+    *,
+    rt_raw_balance_minor: int | None = None,
+) -> dict:
     split_bps = get_account_split_bps(db, acc, user_id, scope)
     ccy = (acc.currency or "USD").upper()
     bal = acc.current_balance_minor or 0
+    if (
+        rt_raw_balance_minor is not None
+        and rt_raw_balance_minor > 0
+        and acc.is_active is not False
+        and not acc.is_hidden
+        and (acc.account_class or "").lower() in ("investment", "retirement", "529", "hsa")
+    ):
+        bal = rt_raw_balance_minor
     owner = db.get(User, acc.owner_user_id)
     shared_owners: list[dict] = []
     if acc.ownership_scope == "shared":
@@ -201,10 +216,28 @@ def get_accounts(
     ctx: ViewerContext = Depends(get_viewer_context),
     db: Session = Depends(get_db),
 ) -> dict:
+    from app.services.analytics.net_worth_guards import compute_realtime_net_worth
+
     valid_scope = validate_scope(scope)
     accounts = list(db.scalars(scoped_accounts_stmt(ctx, valid_scope)))
+    rt_raw_map: dict[str, int] = {}
+    try:
+        rt = compute_realtime_net_worth(db, ctx, valid_scope)
+        for row in rt.get("accounts", []):
+            aid = row.get("account_id")
+            if aid:
+                raw_v = row.get("raw_value_minor")
+                if raw_v is None:
+                    raw_v = row.get("value_minor")
+                if raw_v is not None and int(raw_v) > 0:
+                    rt_raw_map[str(aid)] = int(raw_v)
+    except Exception:
+        pass
     return {
-        "accounts": [_account_dto(db, a, ctx.user_id, valid_scope) for a in accounts],
+        "accounts": [
+            _account_dto(db, a, ctx.user_id, valid_scope, rt_raw_balance_minor=rt_raw_map.get(a.id))
+            for a in accounts
+        ],
         "scope": valid_scope,
     }
 

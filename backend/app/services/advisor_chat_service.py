@@ -1465,13 +1465,17 @@ def _contextual_fallback_followups(
             hr = int(crit_cliff.get("headroom_minor") or 0)
             out.append(f"How do I stay below the {_fmt_usd(hr)} {str(crit_cliff.get('label') or 'cliff')[:26]} headroom?")
         util = tx.get("tax_advantaged_utilization") or {}
-        partners = util.get("partners") or []
+        partners = util.get("per_partner") or util.get("partners") or []
         mbdr_rem = sum(
-            max(0, int(p.get("remaining_415c_minor") or 0) - int(p.get("remaining_401k_ee_minor") or 0))
+            max(
+                0,
+                int(p.get("remaining_415c_minor") or 0)
+                - int(p.get("ee_401k_remaining_minor", p.get("remaining_401k_ee_minor")) or 0),
+            )
             for p in partners
             if int(p.get("aftertax_401k_minor") or 0) > 0
         )
-        ee_rem = sum(int(p.get("remaining_401k_ee_minor") or 0) for p in partners)
+        ee_rem = sum(int(p.get("ee_401k_remaining_minor", p.get("remaining_401k_ee_minor")) or 0) for p in partners)
         if mbdr_rem > 0 and len(out) < 3:
             out.append(f"How should I fund my remaining {_fmt_usd(mbdr_rem)} Mega Backdoor room?")
         elif ee_rem > 0 and len(out) < 3:
@@ -1755,12 +1759,12 @@ def _build_deterministic_fallback_answer(
     # 1. Mega Backdoor / 401(k) / HSA / Tax-Advantaged Room query
     if tx is not None and any(kw in ql for kw in ("mega backdoor", "401k", "401(k)", "415(c)", "hsa", "tax-advantaged", "contribution room")):
         util = tx.get("tax_advantaged_utilization") or {}
-        partners = util.get("partners") or []
+        partners = util.get("per_partner") or util.get("partners") or []
         hh_hsa = util.get("household_hsa") or {}
         lines.append(f"**{tx.get('tax_year', date.today().year)} Tax-Advantaged Contribution Room**{tax_cite}")
         for p in partners:
-            pname = str(p.get("display_name") or "Partner")
-            ee_rem = int(p.get("remaining_401k_ee_minor") or 0)
+            pname = str(p.get("partner_name") or p.get("display_name") or "Partner")
+            ee_rem = int(p.get("ee_401k_remaining_minor", p.get("remaining_401k_ee_minor")) or 0)
             tot_rem = int(p.get("remaining_415c_minor") or 0)
             mbdr_rem = max(0, tot_rem - ee_rem) if int(p.get("aftertax_401k_minor") or 0) > 0 else 0
             lines.append(
@@ -1769,9 +1773,11 @@ def _build_deterministic_fallback_answer(
                 + (f" (Mega Backdoor Roth room **{_fmt_usd(mbdr_rem)}** — after-tax, grows tax-free, does not reduce current-year taxable income)" if mbdr_rem > 0 else "")
             )
         if hh_hsa:
+            hsa_rem = hh_hsa.get("hsa_remaining_minor", hh_hsa.get("remaining_minor"))
+            hsa_lim = hh_hsa.get("hsa_limit_minor", hh_hsa.get("limit_minor"))
             lines.append(
-                f"- **Household HSA:** Remaining **{_fmt_usd(hh_hsa.get('remaining_minor'))}** "
-                f"({_fmt_usd(hh_hsa.get('total_hsa_minor'))} of {_fmt_usd(hh_hsa.get('limit_minor'))} limit)"
+                f"- **Household HSA:** Remaining **{_fmt_usd(hsa_rem)}** "
+                f"({_fmt_usd(hh_hsa.get('total_hsa_minor'))} of {_fmt_usd(hsa_lim)} limit)"
             )
         return "\n".join(lines).strip()
 
@@ -1874,6 +1880,8 @@ def _build_system_prompt(eff_scope: ScopeType, context_preset: str, context_text
         "- Zero filler preamble, zero generic disclaimers, zero unsolicited 90-day plans.\n"
         "- Cite supporting facts inline using [1], [2] matching the exact numbered SOURCES list below. Only cite numbers present in SOURCES. Never invent figures or cite missing data.\n"
         "- Tax mechanics: After-tax 401(k) / Mega Backdoor Roth contributions are AFTER-TAX (they grow tax-free and do NOT reduce current-year taxable income); only pre-tax 401(k), HSA, FSA, and pre-tax deductions reduce current-year taxable income.\n"
+        "- Tax-cliff direction: Higher AGI or taxable income ALWAYS reduces cliff headroom and moves closer to triggering a surtax — NEVER claim increasing AGI increases headroom.\n"
+        "- Completeness: If the user asks for specific metrics present in SOURCES (e.g., 10Y holdings return mix, Monte Carlo P10/P50/P90, remaining Mega Backdoor room), include EVERY requested figure explicitly.\n"
         "- Continuity: Actively apply PERSISTENT MEMORY & PRIOR CONVERSATIONS in SOURCES — honor pinned rules/preferences, never re-ask goals or constraints the user already stated, and build continuously across threads.\n"
         "- At the very end, on a single optional line prefixed with `FOLLOWUPS:` (pipe-separated, max 3 short questions under 65 chars each), suggest sharp, dollar-anchored strategic next moves based on THIS answer (never generic questions like 'What is my effective tax rate?').\n\n"
         f"Scope: {eff_scope} | Focus: {context_preset}\n{context_text}"
