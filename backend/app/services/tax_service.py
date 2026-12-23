@@ -19,7 +19,6 @@ from app.services.tax_tables import (
     FILING_STATUS_SHORT,
     US_STATE_TAX_RULES,
     compute_progressive_tax,
-    compute_state_tax,
     get_federal_tax_table,
     normalize_filing_status,
     normalize_tax_state,
@@ -407,73 +406,18 @@ def _compute_tax_estimate_uncached(
                 }
             )
 
-    annualized_gross = annual_w2_gross + prof.other_income_minor
-    pretax_fed = annual_401k + annual_hsa + annual_health_fsa
-    # Only CA and NJ do not conform to federal HSA pre-tax exclusion; other states conform
-    pretax_state = (annual_401k + annual_health_fsa) if hsa_nonconforming else pretax_fed
-    state_hsa_addback = annual_hsa_er_seed if hsa_nonconforming else 0
+    # Lookup ALL visible filed tax returns (lazily parsing & caching all prior years too)
+    all_filed_returns = list_filed_tax_returns(db, ctx, scope)
+    filed_return: dict[str, Any] | None = next((r for r in all_filed_returns if int(r["tax_year"]) == tax_year), None)
+    prior_filed_return: dict[str, Any] | None = next(
+        (r for r in all_filed_returns if int(r["tax_year"]) == tax_year - 1), None
+    )
 
-    fed_agi = max(0, annualized_gross - pretax_fed)
-    state_agi = max(0, annualized_gross - pretax_state + state_hsa_addback)
-
-    fed_deduction = 0
-    if is_non_us:
-        fed_taxable = 0
-        state_taxable = 0
-        fed_liability = 0
-        state_liability = 0
-    else:
-        fed_deduction = max(fed_table.standard_deduction_minor[filing_status], prof.itemized_deductions_minor)
-        fed_taxable = max(0, fed_agi - fed_deduction)
-        fed_liability = compute_progressive_tax(fed_taxable, fed_table.brackets[filing_status])
-
-        # Child Tax Credit ($2,000 per dependent, phasing out above $400k MFJ or $200k Single/MFS/HOH)
-        if prof.dependents_count > 0:
-            raw_ctc = prof.dependents_count * 200_000
-            ctc_threshold = fed_table.ctc_phaseout_threshold_minor[filing_status]
-            phaseout_excess = max(0, fed_agi - ctc_threshold)
-            reduction = ((phaseout_excess + 99_999) // 100_000) * 5_000 if phaseout_excess > 0 else 0
-            fed_liability = max(0, fed_liability - max(0, raw_ctc - reduction))
-
-        state_taxable, state_liability, _ = compute_state_tax(
-            state_code,
-            filing_status,
-            state_agi,
-            prof.itemized_deductions_minor,
-        )
-
-    total_liability = fed_liability + state_liability
-    proj_total_withheld = proj_fed_withheld + proj_state_withheld + prof.quarterly_payments_made_minor
-    net_balance_due = total_liability - proj_total_withheld
-
-    # Safe Harbor: 90% current year OR 100%/110% prior year ($150k AGI threshold; $75k MFS)
-    ninety_pct = int((Decimal(total_liability) * Decimal("0.90")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-    prior_total = prof.prior_year_fed_tax_minor + prof.prior_year_ca_tax_minor
-    if is_non_us:
-        safe_harbor_target = 0
-    elif prior_total > 0:
-        agi_thresh = fed_table.safe_harbor_110_agi_threshold_minor[filing_status]
-        mult = Decimal("1.10") if fed_agi > agi_thresh else Decimal("1.00")
-        prior_safe = int((Decimal(prior_total) * mult).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-        safe_harbor_target = min(ninety_pct, prior_safe)
-    else:
-        safe_harbor_target = ninety_pct
-
-    safe_harbor_gap = max(0, safe_harbor_target - proj_total_withheld)
-
-    remaining_to_pay = max(0, net_balance_due)
-    q_base = remaining_to_pay // 4
-    q_rem = remaining_to_pay - (q_base * 4)
-    quarterly_schedule = [
-        {"quarter": "Q1", "due_date": f"{tax_year}-04-15", "recommended_payment_minor": q_base + (1 if q_rem >= 1 else 0)},
-        {"quarter": "Q2", "due_date": f"{tax_year}-06-15", "recommended_payment_minor": q_base + (1 if q_rem >= 2 else 0)},
-        {"quarter": "Q3", "due_date": f"{tax_year}-09-15", "recommended_payment_minor": q_base + (1 if q_rem >= 3 else 0)},
-        {"quarter": "Q4", "due_date": f"{tax_year + 1}-01-15", "recommended_payment_minor": q_base},
-    ]
-
-    # FICA (Social Security 6.2% up to $184,500/earner in 2026 + Medicare 1.45% + 0.9% Additional Medicare)
+    # FICA Social Security per-earner cap + RSU/bonus supplemental totals
     ss_wage_cap = 18_450_000
     ss_liability = 0
+    ytd_rsu_bonus_minor = 0
+    remaining_paychecks_list: list[int] = []
     if not is_non_us:
         for s in latest_by_partner.values():
             as_is = bool(s.is_full_year_summary) or (s.periods_elapsed >= s.pay_periods_per_year)
@@ -489,22 +433,81 @@ def _compute_tax_estimate_uncached(
             p_sec125 = s.ytd_pretax_health_fsa_minor if as_is else _annualize(s.ytd_pretax_health_fsa_minor, s.pay_periods_per_year, s.periods_elapsed)
             fica_wages = min(ss_wage_cap, max(0, p_gross - p_sec125))
             ss_liability += int((Decimal(fica_wages) * Decimal("0.062")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+            ytd_rsu_bonus_minor += int(s.ytd_rsu_minor or 0) + int(s.ytd_bonus_minor or 0)
+            remaining_paychecks_list.append(max(1, int(s.pay_periods_per_year or 24) - int(s.periods_elapsed or 0)))
 
-        medicare_base = max(0, annual_w2_gross - annual_health_fsa)
-        medicare_liability = int((Decimal(medicare_base) * Decimal("0.0145")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-        addl_med_thresh = fed_table.addl_medicare_threshold_minor[filing_status]
-        addl_medicare_excess = max(0, medicare_base - addl_med_thresh)
-        additional_medicare = int((Decimal(addl_medicare_excess) * Decimal("0.009")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-        fica_total_liability = ss_liability + medicare_liability + additional_medicare
-    else:
-        medicare_liability = 0
-        additional_medicare = 0
-        fica_total_liability = 0
-    fica_total_withheld = annual_ss_withheld + annual_medicare_withheld
+    medicare_base = max(0, annual_w2_gross - annual_health_fsa)
+    remaining_paychecks_est = max(remaining_paychecks_list) if remaining_paychecks_list else 12
 
-    # Lookup ALL visible filed tax returns (lazily parsing & caching all prior years too)
-    all_filed_returns = list_filed_tax_returns(db, ctx, scope)
-    filed_return: dict[str, Any] | None = next((r for r in all_filed_returns if int(r["tax_year"]) == tax_year), None)
+    from app.services.tax_intelligence import (
+        build_document_carryover_checklist,
+        build_yoy_comparison,
+        evaluate_tax_core,
+    )
+
+    core = evaluate_tax_core(
+        tax_year=tax_year,
+        filing_status=filing_status,
+        state_code=state_code,
+        fed_table=fed_table,
+        state_rule=state_rule,
+        is_non_us=is_non_us,
+        hsa_nonconforming=hsa_nonconforming,
+        dependents_count=int(prof.dependents_count or 0),
+        annual_w2_gross=annual_w2_gross,
+        base_other_income_minor=int(prof.other_income_minor or 0),
+        qualified_dividends_minor=int(getattr(prof, "qualified_dividends_minor", 0) or 0),
+        long_term_cap_gains_minor=int(getattr(prof, "long_term_cap_gains_minor", 0) or 0),
+        short_term_cap_gains_minor=int(getattr(prof, "short_term_cap_gains_minor", 0) or 0),
+        interest_income_minor=int(getattr(prof, "interest_income_minor", 0) or 0),
+        capital_loss_carryover_minor=int(getattr(prof, "capital_loss_carryover_minor", 0) or 0),
+        annual_401k=annual_401k,
+        annual_hsa=annual_hsa,
+        annual_hsa_er_seed=annual_hsa_er_seed,
+        annual_health_fsa=annual_health_fsa,
+        itemized_deductions_minor=int(prof.itemized_deductions_minor or 0),
+        mortgage_interest_minor=int(getattr(prof, "mortgage_interest_minor", 0) or 0),
+        property_tax_minor=int(getattr(prof, "property_tax_minor", 0) or 0),
+        charitable_contributions_minor=int(getattr(prof, "charitable_contributions_minor", 0) or 0),
+        proj_fed_withheld_base=proj_fed_withheld,
+        proj_state_withheld=proj_state_withheld,
+        quarterly_payments_made_minor=int(prof.quarterly_payments_made_minor or 0),
+        ss_liability=ss_liability,
+        medicare_base=medicare_base,
+        annual_medicare_withheld=annual_medicare_withheld,
+        annual_ss_withheld=annual_ss_withheld,
+        prof_prior_fed_tax=int(prof.prior_year_fed_tax_minor or 0),
+        prof_prior_state_tax=int(prof.prior_year_ca_tax_minor or 0),
+        prior_filed_return=prior_filed_return,
+        ytd_rsu_bonus_minor=ytd_rsu_bonus_minor,
+        remaining_paychecks_est=remaining_paychecks_est,
+    )
+
+    annualized_gross = core["annualized_gross"]
+    pretax_fed = core["pretax_fed"]
+    pretax_state = core["pretax_state"]
+    fed_agi = core["fed_agi"]
+    state_agi = core["state_agi"]
+    fed_deduction = core["fed_deduction"]
+    fed_taxable = core["fed_taxable"]
+    state_taxable = core["state_taxable"]
+    fed_liability = core["fed_liability"]
+    state_liability = core["state_liability"]
+    total_liability = core["total_liability"]
+    proj_fed_withheld = core["proj_fed_withheld"]
+    proj_state_withheld = core["proj_state_withheld"]
+    proj_total_withheld = core["proj_total_withheld"]
+    net_balance_due = core["net_balance_due"]
+    safe_harbor_target = core["safe_harbor_target"]
+    safe_harbor_gap = core["safe_harbor_gap"]
+    quarterly_schedule = core["quarterly_schedule"]
+    medicare_liability = core["medicare_liability"]
+    additional_medicare = core["additional_medicare"]
+    fica_total_liability = core["fica_total_liability"]
+    fica_total_withheld = core["fica_total_withheld"]
+    fed_taxes_paid = core["fed_taxes_paid"]
+    fed_balance_due = core["fed_balance_due"]
+    state_balance_due = core["state_balance_due"]
 
     stub_years_cond = PaystubSnapshot.household_id == ctx.household_id
     if scope == "mine":
@@ -519,7 +522,7 @@ def _compute_tax_estimate_uncached(
     )
 
     missing: list[str] = []
-    if not latest_by_partner and (prof.other_income_minor or 0) == 0 and filed_return is None:
+    if not latest_by_partner and core["other_income_total"] == 0 and filed_return is None:
         missing.append("paystub_or_income")
     tax_status = "needs_setup" if missing else "ready"
     data_source = "paystubs" if latest_by_partner else ("filed_return" if filed_return is not None else "profile")
@@ -529,9 +532,6 @@ def _compute_tax_estimate_uncached(
         (q["due_date"] for q in quarterly_schedule if q["due_date"] >= today_iso),
         f"{tax_year + 1}-01-15",
     )
-    fed_taxes_paid = proj_fed_withheld + prof.quarterly_payments_made_minor
-    fed_balance_due = fed_liability - fed_taxes_paid
-    state_balance_due = state_liability - proj_state_withheld
     fed_eff_denom = fed_agi if fed_agi > 0 else annualized_gross
     state_eff_denom = state_agi if state_agi > 0 else fed_eff_denom
     fed_rate_bps = (
@@ -600,17 +600,13 @@ def _compute_tax_estimate_uncached(
         income_breakdown = {
             "included_paystubs": included_paystubs_breakdown,
             "superseded_paystubs": superseded_paystubs_breakdown,
-            "other_income_minor": prof.other_income_minor,
+            "other_income_minor": core["other_income_total"],
             "w2_gross_total_minor": annual_w2_gross,
             "total_gross_minor": annualized_gross,
             "pretax_fed_minor": pretax_fed,
             "pretax_state_minor": pretax_state,
             "fed_deduction_minor": fed_deduction,
-            "fed_deduction_type": (
-                "itemized"
-                if (not is_non_us and prof.itemized_deductions_minor > fed_table.standard_deduction_minor[filing_status])
-                else "standard"
-            ),
+            "fed_deduction_type": core["deduction_summary"]["fed_chosen_type"],
             "selection_rule": "Latest YTD summary per partner for the selected tax year",
         }
 
@@ -636,6 +632,24 @@ def _compute_tax_estimate_uncached(
         },
         "health_fsa_minor": annual_health_fsa,
     }
+
+    yoy_comparison = build_yoy_comparison(
+        tax_year=tax_year,
+        prior_filed_return=prior_filed_return,
+        cur_agi=fed_agi,
+        cur_fed_tax=fed_liability,
+        cur_state_tax=state_liability,
+        cur_total_tax=total_liability,
+        cur_fed_eff_bps=fed_rate_bps,
+    )
+    document_carryover_checklist = build_document_carryover_checklist(
+        db,
+        ctx,
+        scope=scope,
+        tax_year=tax_year,
+        prior_filed_return=prior_filed_return,
+        current_stubs=list(latest_by_partner.values()),
+    )
 
     result = {
         "status": tax_status,
@@ -666,6 +680,14 @@ def _compute_tax_estimate_uncached(
         "fed_taxable_income_minor": fed_taxable,
         "state_taxable_income_minor": state_taxable,
         "ca_taxable_income_minor": state_taxable,
+        "fed_regular_tax_minor": core["fed_regular_tax_minor"],
+        "fed_ltcg_tax_minor": core["fed_ltcg_tax_minor"],
+        "niit_minor": core["niit_minor"],
+        "nii_minor": core["nii_minor"],
+        "preferential_income_minor": core["preferential_income_minor"],
+        "unused_cap_loss_carryover_minor": core["unused_cap_loss_carryover_minor"],
+        "schedule_2_total_minor": core["schedule_2_total_minor"],
+        "additional_medicare_withheld_credit_minor": core["additional_medicare_withheld_credit_minor"],
         "fed_liability_minor": fed_liability,
         "state_liability_minor": state_liability,
         "ca_liability_minor": state_liability,
@@ -681,9 +703,19 @@ def _compute_tax_estimate_uncached(
         "projected_ca_withheld_minor": proj_state_withheld,
         "projected_total_withheld_minor": proj_total_withheld,
         "net_balance_due_minor": net_balance_due,
+        "prior_year_source": core["prior_year_source"],
         "safe_harbor_target_minor": safe_harbor_target,
         "safe_harbor_gap_minor": safe_harbor_gap,
+        "federal_safe_harbor": core["federal_safe_harbor"],
+        "state_safe_harbor": core["state_safe_harbor"],
         "quarterly_schedule": quarterly_schedule,
+        "deduction_summary": core["deduction_summary"],
+        "marginal_rates": core["marginal_rates"],
+        "cliff_radar": core["cliff_radar"],
+        "form_trace": core["form_trace"],
+        "yoy_comparison": yoy_comparison,
+        "document_carryover_checklist": document_carryover_checklist,
+        "diagnostics": core["diagnostics"],
         "federal": {
             "label": "Non-US (Exempt)" if is_non_us else "Federal",
             "period_label": f"Jan {tax_year} - Dec {tax_year}",
@@ -745,3 +777,156 @@ def _attach_tax_reconciliation(
     except Exception:
         pass
     return result
+
+
+def simulate_tax_scenario(
+    db: Session,
+    ctx: ViewerContext,
+    *,
+    tax_year: int = 2026,
+    scope: ScopeType = "household",
+    scenario_deltas: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Zero-DB-mutation What-If tax scenario simulator sharing evaluate_tax_core with compute_tax_estimate."""
+    from app.services.tax_intelligence import evaluate_tax_core
+
+    d = scenario_deltas or {}
+    delta_ord = int(d.get("delta_ordinary_income_minor") or 0)
+    delta_ltcg = int(d.get("delta_ltcg_minor") or 0)
+    delta_qdiv = int(d.get("delta_qualified_dividends_minor") or 0)
+    delta_401k = int(d.get("delta_pretax_401k_minor") or 0)
+    delta_hsa = int(d.get("delta_pretax_hsa_minor") or 0)
+    delta_charity = int(d.get("delta_charitable_minor") or 0)
+    delta_roth = int(d.get("delta_roth_conversion_minor") or 0)
+    delta_wh = int(d.get("delta_withholding_minor") or 0)
+
+    baseline = _compute_tax_estimate_uncached(db, ctx, tax_year, scope, _include_reconciliation=False)
+    prof = get_or_create_tax_profile(db, ctx.household_id, tax_year)
+    filing_status = normalize_filing_status(prof.filing_status, default="mfj")
+    state_code = normalize_tax_state(prof.state, default="CA")
+    is_non_us = filing_status == "non_us"
+    state_rule = US_STATE_TAX_RULES[state_code]
+    fed_table = get_federal_tax_table(tax_year)
+    hsa_nonconforming = (not is_non_us) and (not state_rule.hsa_conforms) and state_rule.tax_type != "none"
+
+    all_filed_returns = list_filed_tax_returns(db, ctx, scope)
+    prior_filed_return = next((r for r in all_filed_returns if int(r["tax_year"]) == tax_year - 1), None)
+
+    w2_gross = int((baseline.get("income_breakdown") or {}).get("w2_gross_total_minor") or 0)
+    base_fed_wh = int(baseline["projected_fed_withheld_minor"]) - int(baseline.get("additional_medicare_withheld_credit_minor") or 0)
+    base_st_wh = int(baseline["projected_state_withheld_minor"])
+    base_med_base = max(0, w2_gross - int(baseline.get("pretax_health_fsa_minor") or 0))
+    base_med_wh = int(baseline["fica_total_withheld_minor"]) - max(0, int(baseline["fica_total_withheld_minor"]) - int(baseline["medicare_liability_minor"]) - int(baseline.get("additional_medicare_withheld_credit_minor") or 0))
+    base_ss_wh = max(0, int(baseline["fica_total_withheld_minor"]) - base_med_wh)
+
+    scen_core = evaluate_tax_core(
+        tax_year=tax_year,
+        filing_status=filing_status,
+        state_code=state_code,
+        fed_table=fed_table,
+        state_rule=state_rule,
+        is_non_us=is_non_us,
+        hsa_nonconforming=hsa_nonconforming,
+        dependents_count=int(prof.dependents_count or 0),
+        annual_w2_gross=max(0, w2_gross + delta_ord),
+        base_other_income_minor=int(prof.other_income_minor or 0),
+        qualified_dividends_minor=max(0, int(getattr(prof, "qualified_dividends_minor", 0) or 0) + delta_qdiv),
+        long_term_cap_gains_minor=int(getattr(prof, "long_term_cap_gains_minor", 0) or 0) + delta_ltcg,
+        short_term_cap_gains_minor=int(getattr(prof, "short_term_cap_gains_minor", 0) or 0),
+        interest_income_minor=int(getattr(prof, "interest_income_minor", 0) or 0),
+        capital_loss_carryover_minor=int(getattr(prof, "capital_loss_carryover_minor", 0) or 0),
+        annual_401k=max(0, int(baseline.get("pretax_401k_minor") or 0) + delta_401k),
+        annual_hsa=max(0, int(baseline.get("pretax_hsa_minor") or 0) + delta_hsa),
+        annual_hsa_er_seed=int(baseline.get("hsa_er_seed_minor") or 0),
+        annual_health_fsa=int(baseline.get("pretax_health_fsa_minor") or 0),
+        itemized_deductions_minor=max(0, int(prof.itemized_deductions_minor or 0) + delta_charity),
+        mortgage_interest_minor=int(getattr(prof, "mortgage_interest_minor", 0) or 0),
+        property_tax_minor=int(getattr(prof, "property_tax_minor", 0) or 0),
+        charitable_contributions_minor=max(0, int(getattr(prof, "charitable_contributions_minor", 0) or 0) + delta_charity),
+        proj_fed_withheld_base=max(0, base_fed_wh + delta_wh),
+        proj_state_withheld=base_st_wh,
+        quarterly_payments_made_minor=int(prof.quarterly_payments_made_minor or 0),
+        ss_liability=int(baseline.get("ss_liability_minor") or 0),
+        medicare_base=max(0, base_med_base + delta_ord),
+        annual_medicare_withheld=base_med_wh,
+        annual_ss_withheld=base_ss_wh,
+        prof_prior_fed_tax=int(prof.prior_year_fed_tax_minor or 0),
+        prof_prior_state_tax=int(prof.prior_year_ca_tax_minor or 0),
+        prior_filed_return=prior_filed_return,
+        extra_ordinary_income_minor=max(0, delta_roth),
+    )
+
+    scen_agi = scen_core["fed_agi"]
+    scen_eff_denom = scen_agi if scen_agi > 0 else scen_core["annualized_gross"]
+    scen_tot_eff_bps = (
+        int((Decimal(scen_core["total_liability"]) * Decimal("10000") / Decimal(scen_eff_denom)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        if scen_eff_denom > 0
+        else 0
+    )
+    base_agi = int(baseline["agi_minor"] or 0)
+    base_eff_denom = base_agi if base_agi > 0 else int(baseline["annualized_gross_minor"] or 0)
+    base_tot_eff_bps = (
+        int((Decimal(baseline["total_liability_minor"]) * Decimal("10000") / Decimal(base_eff_denom)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        if base_eff_denom > 0
+        else 0
+    )
+
+    fed_delta = scen_core["fed_liability"] - int(baseline["fed_liability_minor"])
+    st_delta = scen_core["state_liability"] - int(baseline["state_liability_minor"])
+    niit_delta = scen_core["niit_minor"] - int(baseline.get("niit_minor") or 0)
+    tot_delta = scen_core["total_liability"] - int(baseline["total_liability_minor"])
+    net_bal_delta = scen_core["net_balance_due"] - int(baseline["net_balance_due_minor"])
+    base_marg = int((baseline.get("marginal_rates") or {}).get("combined_ordinary_marginal_bps") or 0)
+    scen_marg = int(scen_core["marginal_rates"]["combined_ordinary_marginal_bps"])
+
+    income_or_ded_change = abs(delta_ord + delta_ltcg + delta_qdiv + delta_roth - delta_401k - delta_hsa - delta_charity)
+    eff_marg_on_delta_bps = (
+        int((Decimal(abs(tot_delta)) * Decimal("10000") / Decimal(income_or_ded_change)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        if income_or_ded_change > 0
+        else 0
+    )
+
+    base_triggered = {c["id"] for c in (baseline.get("cliff_radar") or []) if c.get("status") == "triggered"}
+    newly_triggered_cliffs = [
+        c for c in scen_core["cliff_radar"] if c.get("status") == "triggered" and c["id"] not in base_triggered
+    ]
+
+    return {
+        "tax_year": tax_year,
+        "scope": scope,
+        "baseline": {
+            "agi_minor": base_agi,
+            "fed_liability_minor": int(baseline["fed_liability_minor"]),
+            "state_liability_minor": int(baseline["state_liability_minor"]),
+            "niit_minor": int(baseline.get("niit_minor") or 0),
+            "total_liability_minor": int(baseline["total_liability_minor"]),
+            "net_balance_due_minor": int(baseline["net_balance_due_minor"]),
+            "effective_rate_bps": base_tot_eff_bps,
+            "combined_ordinary_marginal_bps": base_marg,
+            "deduction_summary": baseline.get("deduction_summary"),
+            "marginal_rates": baseline.get("marginal_rates"),
+        },
+        "scenario": {
+            "agi_minor": scen_agi,
+            "fed_liability_minor": scen_core["fed_liability"],
+            "state_liability_minor": scen_core["state_liability"],
+            "niit_minor": scen_core["niit_minor"],
+            "total_liability_minor": scen_core["total_liability"],
+            "net_balance_due_minor": scen_core["net_balance_due"],
+            "effective_rate_bps": scen_tot_eff_bps,
+            "combined_ordinary_marginal_bps": scen_marg,
+            "deduction_summary": scen_core["deduction_summary"],
+            "marginal_rates": scen_core["marginal_rates"],
+        },
+        "deltas": {
+            "fed_tax_delta_minor": fed_delta,
+            "state_tax_delta_minor": st_delta,
+            "niit_delta_minor": niit_delta,
+            "total_tax_delta_minor": tot_delta,
+            "net_balance_delta_minor": net_bal_delta,
+            "effective_rate_delta_bps": scen_tot_eff_bps - base_tot_eff_bps,
+            "marginal_rate_delta_bps": scen_marg - base_marg,
+            "effective_marginal_rate_on_delta_bps": eff_marg_on_delta_bps,
+        },
+        "newly_triggered_cliffs": newly_triggered_cliffs,
+    }

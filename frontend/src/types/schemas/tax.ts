@@ -38,6 +38,14 @@ export const TaxProfileSchema = z.object({
   prior_year_ca_tax_minor: z.number().int(),
   prior_year_state_tax_minor: z.number().int().optional(),
   quarterly_payments_made_minor: z.number().int(),
+  qualified_dividends_minor: z.number().int().default(0).optional(),
+  long_term_cap_gains_minor: z.number().int().default(0).optional(),
+  short_term_cap_gains_minor: z.number().int().default(0).optional(),
+  interest_income_minor: z.number().int().default(0).optional(),
+  capital_loss_carryover_minor: z.number().int().default(0).optional(),
+  mortgage_interest_minor: z.number().int().default(0).optional(),
+  property_tax_minor: z.number().int().default(0).optional(),
+  charitable_contributions_minor: z.number().int().default(0).optional(),
 });
 export type TaxProfile = z.infer<typeof TaxProfileSchema>;
 
@@ -164,6 +172,8 @@ export const QuarterlyTaxPaymentSchema = z.object({
   quarter: z.string(),
   due_date: z.string(),
   recommended_payment_minor: z.number().int(),
+  fed_recommended_minor: z.number().int().optional(),
+  state_recommended_minor: z.number().int().optional(),
 });
 
 export const TaxJurisdictionSummarySchema = z.object({
@@ -303,6 +313,86 @@ export const TaxIncomeBreakdownSchema = z.object({
 });
 export type TaxIncomeBreakdown = z.infer<typeof TaxIncomeBreakdownSchema>;
 
+export const TaxMarginalRatesSchema = z
+  .object({
+    fed_ordinary_marginal_bps: z.number().int(),
+    fed_ltcg_marginal_bps: z.number().int(),
+    state_marginal_bps: z.number().int(),
+    niit_marginal_bps: z.number().int().default(0),
+    addl_medicare_marginal_bps: z.number().int().default(0),
+    combined_ordinary_marginal_bps: z.number().int(),
+    combined_ltcg_marginal_bps: z.number().int(),
+    fed_bracket_headroom_minor: z.number().int().nullable(),
+    state_bracket_headroom_minor: z.number().int().nullable(),
+    fed_bracket_ladder: z
+      .array(
+        z.object({
+          rate_bps: z.number().int(),
+          floor_minor: z.number().int(),
+          ceiling_minor: z.number().int().nullable(),
+          filled_minor: z.number().int(),
+          width_minor: z.number().int().nullable(),
+          is_current: z.boolean(),
+        }),
+      )
+      .default([]),
+    state_bracket_ladder: z
+      .array(
+        z.object({
+          rate_bps: z.number().int(),
+          floor_minor: z.number().int(),
+          ceiling_minor: z.number().int().nullable(),
+          filled_minor: z.number().int(),
+          width_minor: z.number().int().nullable(),
+          is_current: z.boolean(),
+        }),
+      )
+      .default([]),
+  })
+  .passthrough();
+
+export const TaxCliffItemSchema = z
+  .object({
+    id: z.string(),
+    label: z.string(),
+    status: z.enum(['below', 'approaching', 'triggered']).or(z.string()),
+    current_minor: z.number().int(),
+    threshold_minor: z.number().int(),
+    headroom_minor: z.number().int(),
+    detail: z.string(),
+    estimated_shortfall_minor: z.number().int().optional(),
+    w4_extra_per_paycheck_minor: z.number().int().optional(),
+  })
+  .passthrough();
+
+export const TaxDeductionSummarySchema = z
+  .object({
+    fed_standard_minor: z.number().int(),
+    fed_itemized_minor: z.number().int(),
+    fed_chosen_type: z.string(),
+    fed_deduction_minor: z.number().int().optional(),
+    salt_cap_minor: z.number().int(),
+    fed_salt_deductible_minor: z.number().int().optional(),
+    salt_capped_loss_minor: z.number().int(),
+    state_standard_minor: z.number().int().optional(),
+    state_itemized_minor: z.number().int().optional(),
+    state_chosen_type: z.string().optional(),
+    itemizing_advantage_minor: z.number().int().optional(),
+  })
+  .passthrough();
+
+export const TaxSafeHarborSchema = z
+  .object({
+    target_minor: z.number().int(),
+    paid_minor: z.number().int(),
+    gap_minor: z.number().int(),
+    rule_used: z.string().optional(),
+    prior_year_tax_minor: z.number().int().optional(),
+    prior_year_source: z.string().nullable().optional(),
+    ca_high_income_disallowed: z.boolean().optional(),
+  })
+  .passthrough();
+
 export const TaxEstimateResponseSchema = z.object({
   status: z.enum(['ok', 'ready', 'needs_setup']).optional(),
   missing: z.array(z.string()).optional(),
@@ -349,5 +439,132 @@ export const TaxEstimateResponseSchema = z.object({
   filed_return: TaxFiledReturnSchema.nullable().optional(),
   income_reconciliation: IncomeReconciliationSchema.nullable().optional(),
   income_breakdown: TaxIncomeBreakdownSchema.nullable().optional(),
+  marginal_rates: TaxMarginalRatesSchema.nullable().optional(),
+  cliff_radar: z.array(TaxCliffItemSchema).optional(),
+  form_trace: z
+    .object({
+      federal_form: z.string(),
+      federal_lines: z.array(
+        z.object({
+          line: z.string(),
+          label: z.string(),
+          amount_minor: z.number().int(),
+          source: z.string(),
+          note: z.string().nullable().optional(),
+        }),
+      ),
+      state_form: z.string(),
+      state_lines: z.array(
+        z.object({
+          line: z.string(),
+          label: z.string(),
+          amount_minor: z.number().int(),
+          source: z.string(),
+          note: z.string().nullable().optional(),
+        }),
+      ),
+    })
+    .passthrough()
+    .nullable()
+    .optional(),
+  deduction_summary: TaxDeductionSummarySchema.nullable().optional(),
+  federal_safe_harbor: TaxSafeHarborSchema.nullable().optional(),
+  state_safe_harbor: TaxSafeHarborSchema.nullable().optional(),
+  yoy_comparison: z
+    .object({
+      prior_year: z.number().int(),
+      prior_fed_agi_minor: z.number().int().nullable().optional(),
+      current_fed_agi_minor: z.number().int(),
+      agi_delta_minor: z.number().int().nullable().optional(),
+      prior_total_tax_minor: z.number().int().nullable().optional(),
+      current_total_tax_minor: z.number().int(),
+      total_tax_delta_minor: z.number().int().nullable().optional(),
+    })
+    .passthrough()
+    .nullable()
+    .optional(),
+  document_carryover_checklist: z
+    .array(
+      z.object({
+        form_type: z.string(),
+        issuer: z.string().nullable().optional(),
+        prior_citation: z.string().nullable().optional(),
+        status: z.enum(['matched', 'missing']).or(z.string()),
+        current_doc_title: z.string().nullable().optional(),
+      }),
+    )
+    .optional(),
+  diagnostics: z
+    .array(
+      z
+        .object({
+          id: z.string(),
+          severity: z.enum(['high', 'medium', 'info']).or(z.string()),
+          title: z.string(),
+          detail: z.string(),
+          impact_minor: z.number().int().nullable().optional(),
+          action_label: z.string().nullable().optional(),
+          action_kind: z.enum(['what_if', 'advisor', 'setup']).or(z.string()).nullable().optional(),
+          advisor_prompt: z.string().nullable().optional(),
+          what_if_preset: z.record(z.string(), z.number()).nullable().optional(),
+        })
+        .passthrough(),
+    )
+    .optional(),
+  fed_regular_tax_minor: z.number().int().optional(),
+  fed_ltcg_tax_minor: z.number().int().optional(),
+  niit_minor: z.number().int().optional(),
+  schedule_2_total_minor: z.number().int().optional(),
+  additional_medicare_withheld_credit_minor: z.number().int().optional(),
+  prior_year_source: z.string().nullable().optional(),
 });
 export type TaxEstimateResponse = z.infer<typeof TaxEstimateResponseSchema>;
+
+export interface TaxScenarioRequest {
+  tax_year: number;
+  scope?: string;
+  delta_ordinary_income_minor?: number;
+  delta_ltcg_minor?: number;
+  delta_qualified_dividends_minor?: number;
+  delta_pretax_401k_minor?: number;
+  delta_pretax_hsa_minor?: number;
+  delta_charitable_minor?: number;
+  delta_roth_conversion_minor?: number;
+  delta_withholding_minor?: number;
+}
+
+export const TaxScenarioSummarySchema = z
+  .object({
+    agi_minor: z.number().int(),
+    fed_liability_minor: z.number().int(),
+    state_liability_minor: z.number().int(),
+    niit_minor: z.number().int().default(0),
+    total_liability_minor: z.number().int(),
+    net_balance_due_minor: z.number().int(),
+    effective_rate_bps: z.number().int(),
+    combined_ordinary_marginal_bps: z.number().int(),
+    deduction_summary: TaxDeductionSummarySchema.nullable().optional(),
+    marginal_rates: TaxMarginalRatesSchema.nullable().optional(),
+  })
+  .passthrough();
+
+export const TaxScenarioResponseSchema = z
+  .object({
+    baseline: TaxScenarioSummarySchema,
+    scenario: TaxScenarioSummarySchema,
+    deltas: z
+      .object({
+        fed_tax_delta_minor: z.number().int(),
+        state_tax_delta_minor: z.number().int(),
+        niit_delta_minor: z.number().int(),
+        total_tax_delta_minor: z.number().int(),
+        net_balance_delta_minor: z.number().int(),
+        effective_rate_delta_bps: z.number().int(),
+        marginal_rate_delta_bps: z.number().int(),
+        effective_marginal_rate_on_delta_bps: z.number().int(),
+      })
+      .passthrough(),
+    newly_triggered_cliffs: z.array(TaxCliffItemSchema).default([]),
+  })
+  .passthrough();
+export type TaxScenarioResponse = z.infer<typeof TaxScenarioResponseSchema>;

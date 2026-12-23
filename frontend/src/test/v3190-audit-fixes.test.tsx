@@ -86,7 +86,7 @@ describe('v3.19.0 Audit Fixes', () => {
     const dep = (await handleDemoApiRequest('/api/v1/system/deployment-status')) as {
       version: string;
     };
-    expect(dep.version).toBe('3.22.2');
+    expect(dep.version).toBe('3.23.0');
 
     const perf = (await handleDemoApiRequest(
       '/api/v1/portfolio/performance?scope=household',

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TaxPage } from '../TaxPage';
 import { FederalStateTaxCard } from '../../../components/widgets/FederalStateTaxCard';
@@ -646,6 +646,241 @@ describe('v2.27.0 TaxPage Filed Return & Sub-Documents Inspector', () => {
       expect(screen.getByTestId('ingested-paystub-ps-b-new')).toHaveTextContent('Included in 2026');
       expect(screen.getByTestId('ingested-paystub-ps-a-old')).toHaveTextContent('Superseded');
     } finally {
+      qc.clear();
+    }
+  });
+
+  it('renders Estimated Refund, TaxIntelligencePanel tabs (Insights, Sandbox, Form Trace), Split Safe Harbor, and Privacy Mode masking', async () => {
+    const scenarioCalls: Array<{ url: string; body: unknown }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/v1/household/summary')) {
+        return new Response(
+          JSON.stringify({ members: [{ id: 'u-1', display_name: 'Partner A' }], scope: 'household' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/tax/jurisdictions')) {
+        return new Response(
+          JSON.stringify({
+            filing_statuses: [{ code: 'mfj', label: 'Married Filing Jointly', short_label: 'MFJ' }],
+            states: [{ code: 'CA', name: 'California', agency: 'FTB', tax_type: 'progressive', hsa_conforms: false, has_sdi_vpdi: true }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/tax/profile')) {
+        return new Response(
+          JSON.stringify({
+            tax_year: 2026,
+            filing_status: 'mfj',
+            state: 'CA',
+            dependents_count: 0,
+            other_income_minor: 0,
+            itemized_deductions_minor: 0,
+            prior_year_fed_tax_minor: 11_000_000,
+            prior_year_ca_tax_minor: 3_500_000,
+            quarterly_payments_made_minor: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/tax/paystubs')) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      const baseEstimate = {
+        tax_year: 2026,
+        filing_status: 'mfj',
+        state: 'CA',
+        state_agency: 'FTB',
+        annualized_gross_minor: 110_000_000,
+        pretax_deductions_minor: 5_000_000,
+        agi_minor: 105_000_000,
+        fed_taxable_income_minor: 101_850_000,
+        ca_taxable_income_minor: 103_900_000,
+        fed_liability_minor: 11_000_000,
+        ca_liability_minor: 3_500_000,
+        state_liability_minor: 3_500_000,
+        total_liability_minor: 14_500_000,
+        projected_fed_withheld_minor: 11_500_000,
+        projected_ca_withheld_minor: 3_800_000,
+        projected_state_withheld_minor: 3_800_000,
+        projected_total_withheld_minor: 15_300_000,
+        safe_harbor_target_minor: 13_050_000,
+        safe_harbor_gap_minor: 0,
+        net_balance_due_minor: -800_000,
+        prior_year_source: 'filed_return',
+        federal_safe_harbor: {
+          target_minor: 10_000_000,
+          paid_minor: 11_500_000,
+          gap_minor: 0,
+          rule_used: '110% prior year',
+        },
+        state_safe_harbor: {
+          target_minor: 3_150_000,
+          paid_minor: 3_800_000,
+          gap_minor: 0,
+          rule_used: '90% current year',
+          ca_high_income_disallowed: true,
+        },
+        marginal_rates: {
+          fed_ordinary_marginal_bps: 2400,
+          fed_ltcg_marginal_bps: 1500,
+          state_marginal_bps: 930,
+          niit_marginal_bps: 380,
+          addl_medicare_marginal_bps: 0,
+          combined_ordinary_marginal_bps: 3710,
+          combined_ltcg_marginal_bps: 2810,
+          fed_bracket_headroom_minor: 4_000_000,
+          state_bracket_headroom_minor: 2_500_000,
+          fed_bracket_ladder: [
+            { rate_bps: 1000, floor_minor: 0, ceiling_minor: 2_385_000, filled_minor: 2_385_000, width_minor: 2_385_000, is_current: false },
+            { rate_bps: 2400, floor_minor: 20_670_000, ceiling_minor: 39_460_000, filled_minor: 14_790_000, width_minor: 18_790_000, is_current: true },
+          ],
+          state_bracket_ladder: [],
+        },
+        cliff_radar: [
+          {
+            id: 'niit',
+            label: 'NIIT ($250k)',
+            status: 'triggered',
+            current_minor: 105_000_000,
+            threshold_minor: 25_000_000,
+            headroom_minor: 0,
+            detail: '3.8% Net Investment Income Tax applies above $250k MAGI.',
+          },
+        ],
+        form_trace: {
+          federal_form: 'Form 1040',
+          federal_lines: [
+            { line: 'Line 1a', label: 'Wages, salaries, tips', amount_minor: 110_000_000, source: 'Paystubs', note: null },
+            { line: 'Line 11', label: 'Adjusted Gross Income', amount_minor: 105_000_000, source: 'Computed', note: null },
+          ],
+          state_form: 'CA Form 540',
+          state_lines: [
+            { line: 'Line 13', label: 'Federal AGI', amount_minor: 105_000_000, source: 'Form 1040', note: null },
+            { line: 'Line 19', label: 'CA Taxable Income', amount_minor: 103_900_000, source: 'Computed', note: null },
+          ],
+        },
+        quarterly_schedule: [
+          { quarter: 'Q1', due_date: '2026-04-15', recommended_payment_minor: 0, fed_recommended_minor: 0, state_recommended_minor: 0 },
+          { quarter: 'Q2', due_date: '2026-06-15', recommended_payment_minor: 0, fed_recommended_minor: 0, state_recommended_minor: 0 },
+          { quarter: 'Q3', due_date: '2026-09-15', recommended_payment_minor: 0, fed_recommended_minor: 0, state_recommended_minor: 0 },
+          { quarter: 'Q4', due_date: '2027-01-15', recommended_payment_minor: 0, fed_recommended_minor: 0, state_recommended_minor: 0 },
+        ],
+      };
+
+      if (url.includes('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'test-csrf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/tax/scenario')) {
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        scenarioCalls.push({ url, body });
+        return new Response(
+          JSON.stringify({
+            baseline: {
+              agi_minor: baseEstimate.agi_minor,
+              fed_liability_minor: baseEstimate.fed_liability_minor,
+              state_liability_minor: baseEstimate.state_liability_minor,
+              niit_minor: 0,
+              total_liability_minor: baseEstimate.total_liability_minor,
+              net_balance_due_minor: baseEstimate.net_balance_due_minor,
+              effective_rate_bps: 1318,
+              combined_ordinary_marginal_bps: 3710,
+              marginal_rates: baseEstimate.marginal_rates,
+            },
+            scenario: {
+              agi_minor: baseEstimate.agi_minor - 500_000,
+              fed_liability_minor: 10_760_000,
+              state_liability_minor: 3_390_000,
+              niit_minor: 0,
+              total_liability_minor: 14_150_000,
+              net_balance_due_minor: -1_150_000,
+              effective_rate_bps: 1286,
+              combined_ordinary_marginal_bps: 3710,
+              marginal_rates: baseEstimate.marginal_rates,
+            },
+            deltas: {
+              fed_tax_delta_minor: -240_000,
+              state_tax_delta_minor: -110_000,
+              niit_delta_minor: 0,
+              total_tax_delta_minor: -350_000,
+              net_balance_delta_minor: -350_000,
+              effective_rate_delta_bps: -32,
+              marginal_rate_delta_bps: 0,
+              effective_marginal_rate_on_delta_bps: 3710,
+            },
+            newly_triggered_cliffs: [
+              {
+                id: 'niit_38',
+                label: 'NIIT ($250k)',
+                status: 'triggered',
+                current_minor: 105_000_000,
+                threshold_minor: 25_000_000,
+                headroom_minor: 0,
+                detail: '3.8% Net Investment Income Tax applies above $250k MAGI.',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/tax/estimate')) {
+        return new Response(
+          JSON.stringify(baseEstimate),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(
+        <QueryClientProvider client={qc}>
+          <TaxPage />
+        </QueryClientProvider>,
+      );
+
+      const netDue = await screen.findByTestId('tax-net-due');
+      expect(netDue).toHaveTextContent('$8,000');
+      expect(screen.getByText('Estimated Refund')).toBeInTheDocument();
+      expect(screen.getByTestId('safe-harbor-split-pills')).toHaveTextContent('IRS Safe Harbor');
+      expect(screen.getByTestId('ca-high-income-safe-harbor-notice')).toHaveTextContent('California $1M+ AGI rule');
+      expect(screen.getByTestId('prior-year-auto-linked-pill')).toHaveTextContent('Auto-linked from Filed Return');
+
+      // Insights tab
+      const panel = screen.getByTestId('tax-intelligence-panel');
+      expect(panel).toHaveTextContent('24.00%');
+      expect(panel).toHaveTextContent('9.30%');
+      expect(panel).toHaveTextContent('NIIT ($250k)');
+
+      // Switch to What-If Sandbox
+      fireEvent.click(screen.getByRole('radio', { name: 'What-If Sandbox' }));
+      fireEvent.click(screen.getByRole('button', { name: /Max 401\(k\)/i }));
+      await waitFor(() => {
+        expect(scenarioCalls.length).toBeGreaterThan(0);
+      });
+      expect(screen.getByTestId('tax-scenario-sandbox')).toHaveTextContent('$3,500');
+
+      // Switch to Form Trace
+      fireEvent.click(screen.getByRole('radio', { name: 'Form Trace' }));
+      expect(screen.getByTestId('tax-form-trace-card')).toHaveTextContent('Wages, salaries, tips');
+      fireEvent.click(screen.getByRole('radio', { name: /CA Form 540/i }));
+      expect(screen.getByTestId('tax-form-trace-card')).toHaveTextContent('CA Taxable Income');
+
+      // Privacy Mode masks dollar amounts
+      act(() => {
+        useUiStore.setState({ privacyMode: true });
+      });
+      expect(screen.getByTestId('tax-net-due')).not.toHaveTextContent('$8,000');
+    } finally {
+      act(() => {
+        useUiStore.setState({ privacyMode: false });
+      });
       qc.clear();
     }
   });

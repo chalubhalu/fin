@@ -45,6 +45,9 @@ class FederalTaxTable:
     ctc_phaseout_threshold_minor: dict[str, int]
     addl_medicare_threshold_minor: dict[str, int]
     safe_harbor_110_agi_threshold_minor: dict[str, int]
+    ltcg_brackets: dict[str, Brackets]
+    niit_threshold_minor: dict[str, int]
+    salt_cap: dict[str, Any]
     is_fallback: bool = False
 
 
@@ -66,6 +69,25 @@ def _load_federal_tax_table_file(path: Path, *, is_fallback: bool) -> FederalTax
         brackets[status] = [(int(cap) if cap is not None else None, Decimal(str(rate))) for cap, rate in rows]
     std_ded = {str(k): int(v) for k, v in raw["standard_deduction_minor"].items()}
     hsa = raw.get("hsa_limits_minor", {})
+    ltcg_brackets: dict[str, Brackets] = {}
+    for status, rows in (raw.get("ltcg_brackets") or {}).items():
+        ltcg_brackets[status] = [(int(cap) if cap is not None else None, Decimal(str(rate))) for cap, rate in rows]
+    niit_thresh = {
+        str(k): int(v)
+        for k, v in (
+            raw.get("niit_threshold_minor")
+            or {"mfj": 25_000_000, "single": 20_000_000, "hoh": 20_000_000, "mfs": 12_500_000, "non_us": 0}
+        ).items()
+    }
+    salt_cap_raw = raw.get("salt_cap") or {
+        "base_minor": 4_040_000,
+        "mfs_base_minor": 2_020_000,
+        "phaseout_start_minor": 50_500_000,
+        "mfs_phaseout_start_minor": 25_250_000,
+        "phaseout_rate": "0.30",
+        "floor_minor": 1_000_000,
+        "mfs_floor_minor": 500_000,
+    }
     return FederalTaxTable(
         tax_year=int(raw["tax_year"]),
         source_citation=str(raw["source_citation"]),
@@ -78,6 +100,9 @@ def _load_federal_tax_table_file(path: Path, *, is_fallback: bool) -> FederalTax
         safe_harbor_110_agi_threshold_minor={
             str(k): int(v) for k, v in raw["safe_harbor_110_agi_threshold_minor"].items()
         },
+        ltcg_brackets=ltcg_brackets,
+        niit_threshold_minor=niit_thresh,
+        salt_cap=dict(salt_cap_raw),
         is_fallback=is_fallback,
     )
 
@@ -140,6 +165,117 @@ def compute_progressive_tax(taxable_minor: int, brackets: Brackets) -> int:
         tax += Decimal(cap - prev_cap) * rate
         prev_cap = cap
     return int(tax.quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+
+
+def compute_ltcg_tax(
+    ordinary_taxable_minor: int,
+    preferential_minor: int,
+    ltcg_brackets: Brackets,
+) -> int:
+    """IRS Qualified Dividends & Capital Gain Tax Worksheet: stack preferential income on top of ordinary taxable income."""
+    pref = max(0, int(preferential_minor))
+    if pref <= 0 or not ltcg_brackets:
+        return 0
+    cursor = max(0, int(ordinary_taxable_minor))
+    remaining = pref
+    tax = Decimal("0")
+    for cap, rate in ltcg_brackets:
+        if remaining <= 0:
+            break
+        if cap is None:
+            tax += Decimal(remaining) * rate
+            remaining = 0
+            break
+        if cursor >= cap:
+            continue
+        slice_amt = min(remaining, cap - cursor)
+        if slice_amt > 0:
+            tax += Decimal(slice_amt) * rate
+            cursor += slice_amt
+            remaining -= slice_amt
+    return int(tax.quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+
+
+def compute_niit(nii_minor: int, magi_minor: int, threshold_minor: int) -> int:
+    """Form 8960 Net Investment Income Tax: 3.8% * min(max(0, NII), max(0, MAGI - threshold))."""
+    if threshold_minor <= 0:
+        return 0
+    taxable_nii = min(max(0, int(nii_minor)), max(0, int(magi_minor) - int(threshold_minor)))
+    if taxable_nii <= 0:
+        return 0
+    return int((Decimal(taxable_nii) * Decimal("0.038")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+
+
+def compute_salt_cap(filing_status: str, magi_minor: int, fed_table: FederalTaxTable) -> int:
+    """OBBBA SALT cap with 30% MAGI phaseout down to statutory floor ($10k / $5k MFS)."""
+    fs = normalize_filing_status(filing_status)
+    if fs == "non_us":
+        return 0
+    sc = fed_table.salt_cap or {}
+    is_mfs = fs == "mfs"
+    base = int(sc.get("mfs_base_minor", 2_020_000) if is_mfs else sc.get("base_minor", 4_040_000))
+    start = int(sc.get("mfs_phaseout_start_minor", 25_250_000) if is_mfs else sc.get("phaseout_start_minor", 50_500_000))
+    floor = int(sc.get("mfs_floor_minor", 500_000) if is_mfs else sc.get("floor_minor", 1_000_000))
+    rate = Decimal(str(sc.get("phaseout_rate", "0.30")))
+    excess = max(0, int(magi_minor) - start)
+    reduction = int((Decimal(excess) * rate).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)) if excess > 0 else 0
+    return max(floor, base - reduction)
+
+
+def compute_marginal_bracket_info(taxable_minor: int, brackets: Brackets) -> dict[str, Any]:
+    """Return current marginal rate, bracket bounds, headroom to next bracket, and filled bracket ladder."""
+    tx = max(0, int(taxable_minor))
+    if not brackets:
+        return {
+            "marginal_rate_bps": 0,
+            "bracket_floor_minor": 0,
+            "bracket_ceiling_minor": None,
+            "headroom_to_next_minor": None,
+            "ladder": [],
+        }
+
+    ladder: list[dict[str, Any]] = []
+    prev_cap = 0
+    cur_rate_bps = int((brackets[0][1] * Decimal("10000")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+    cur_floor = 0
+    cur_ceiling: int | None = brackets[0][0]
+    found_current = False
+
+    for idx, (cap, rate) in enumerate(brackets):
+        rate_bps = int((rate * Decimal("10000")).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        width = (cap - prev_cap) if cap is not None else None
+        if cap is None:
+            filled = max(0, tx - prev_cap)
+            is_cur = (not found_current) and (tx >= prev_cap or idx == len(brackets) - 1)
+        else:
+            filled = max(0, min(tx, cap) - prev_cap)
+            is_cur = (not found_current) and (tx <= cap)
+        if is_cur:
+            found_current = True
+            cur_rate_bps = rate_bps
+            cur_floor = prev_cap
+            cur_ceiling = cap
+        ladder.append(
+            {
+                "rate_bps": rate_bps,
+                "floor_minor": prev_cap,
+                "ceiling_minor": cap,
+                "filled_minor": filled,
+                "width_minor": width,
+                "is_current": is_cur,
+            }
+        )
+        if cap is not None:
+            prev_cap = cap
+
+    headroom = max(0, cur_ceiling - tx) if cur_ceiling is not None else None
+    return {
+        "marginal_rate_bps": cur_rate_bps,
+        "bracket_floor_minor": cur_floor,
+        "bracket_ceiling_minor": cur_ceiling,
+        "headroom_to_next_minor": headroom,
+        "ladder": ladder,
+    }
 
 
 def _scale_brackets(single_brackets: Brackets, mult: int) -> Brackets:

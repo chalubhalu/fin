@@ -359,6 +359,101 @@ def validate_tax_estimate_invariants(est: dict[str, Any]) -> list[dict[str, Any]
                     )
                 )
 
+    if est.get("tax_regime") == "us" and est.get("data_source") != "filed_return":
+        # v3.23.0 Pro-Grade Tax Software Invariants (6 checks)
+        ltcg_tax = est.get("fed_ltcg_tax_minor")
+        pref_inc = est.get("preferential_income_minor")
+        if ltcg_tax is not None and pref_inc is not None:
+            pref_taxable = min(max(0, fed_taxable), max(0, int(pref_inc)))
+            max_ltcg_tax = int(round(pref_taxable * 0.20)) + 1
+            if int(ltcg_tax) < 0 or int(ltcg_tax) > max_ltcg_tax:
+                violations.append(
+                    _violation(
+                        "TAX_LTCG_PREFERENTIAL_BOUND",
+                        "tax",
+                        f"Federal LTCG tax ({ltcg_tax}) exceeds 20% of preferential taxable income ({pref_taxable}).",
+                        expected=f"0 <= tax <= {max_ltcg_tax}",
+                        actual=int(ltcg_tax),
+                    )
+                )
+
+        if "niit_minor" in est and "nii_minor" in est:
+            from app.services.tax_tables import compute_niit, get_federal_tax_table
+
+            ft = get_federal_tax_table(int(est.get("tax_year") or 2026))
+            fs = str(est.get("filing_status") or "mfj")
+            exp_niit = compute_niit(int(est["nii_minor"] or 0), agi, ft.niit_threshold_minor.get(fs, 0))
+            if int(est["niit_minor"] or 0) != exp_niit:
+                violations.append(
+                    _violation(
+                        "TAX_NIIT_FORMULA_IDENTITY",
+                        "tax",
+                        f"NIIT ({est['niit_minor']}) != 3.8% * min(NII, max(0, MAGI - threshold)) ({exp_niit}).",
+                        expected=exp_niit,
+                        actual=int(est["niit_minor"] or 0),
+                    )
+                )
+
+        if "schedule_2_total_minor" in est and "niit_minor" in est:
+            exp_s2 = int(est.get("niit_minor") or 0) + int(est.get("additional_medicare_minor") or 0)
+            if int(est["schedule_2_total_minor"] or 0) != exp_s2:
+                violations.append(
+                    _violation(
+                        "TAX_SCHEDULE2_TOTAL_IDENTITY",
+                        "tax",
+                        f"Schedule 2 total ({est['schedule_2_total_minor']}) != NIIT + Additional Medicare ({exp_s2}).",
+                        expected=exp_s2,
+                        actual=int(est["schedule_2_total_minor"] or 0),
+                    )
+                )
+
+        ded_sum = est.get("deduction_summary")
+        if isinstance(ded_sum, dict):
+            s_cap = int(ded_sum.get("salt_cap_minor") or 0)
+            s_ded = int(ded_sum.get("fed_salt_deductible_minor") or 0)
+            if s_cap > 0 and s_ded > s_cap:
+                violations.append(
+                    _violation(
+                        "TAX_SALT_CAP_BOUND",
+                        "tax",
+                        f"Federal deductible SALT ({s_ded}) exceeds OBBBA SALT cap ({s_cap}).",
+                        expected=f"<= {s_cap}",
+                        actual=s_ded,
+                    )
+                )
+
+        f_sh = est.get("federal_safe_harbor")
+        s_sh = est.get("state_safe_harbor")
+        if isinstance(f_sh, dict) and isinstance(s_sh, dict):
+            exp_sh_tgt = int(f_sh.get("target_minor") or 0) + int(s_sh.get("target_minor") or 0)
+            exp_sh_gap = int(f_sh.get("gap_minor") or 0) + int(s_sh.get("gap_minor") or 0)
+            if int(est.get("safe_harbor_target_minor") or 0) != exp_sh_tgt or int(est.get("safe_harbor_gap_minor") or 0) != exp_sh_gap:
+                violations.append(
+                    _violation(
+                        "TAX_SAFE_HARBOR_SPLIT_IDENTITY",
+                        "tax",
+                        "Top-level safe_harbor_target/gap does not equal Federal + State split safe harbor sums.",
+                        expected=(exp_sh_tgt, exp_sh_gap),
+                        actual=(int(est.get("safe_harbor_target_minor") or 0), int(est.get("safe_harbor_gap_minor") or 0)),
+                    )
+                )
+
+        mr = est.get("marginal_rates")
+        if isinstance(mr, dict) and fed_taxable > 0:
+            fed_eff_bps = int((est.get("federal") or {}).get("effective_rate_bps") or 0)
+            fed_ord_marg_bps = int(mr.get("fed_ordinary_marginal_bps") or 0)
+            if int(est.get("niit_minor") or 0) == 0 and int(est.get("additional_medicare_minor") or 0) == 0 and int(est.get("fed_ltcg_tax_minor") or 0) == 0:
+                if fed_ord_marg_bps < fed_eff_bps:
+                    violations.append(
+                        _violation(
+                            "TAX_MARGINAL_GE_EFFECTIVE",
+                            "tax",
+                            f"Federal ordinary marginal rate ({fed_ord_marg_bps} bps) is below effective rate ({fed_eff_bps} bps).",
+                            expected=f">= {fed_eff_bps}",
+                            actual=fed_ord_marg_bps,
+                        )
+                    )
+
     fr = est.get("filed_return")
     if isinstance(fr, dict) and isinstance(fr.get("actuals"), dict):
         violations.extend(

@@ -17,7 +17,7 @@ from app.errors import ApiError
 from app.security.auth import get_db, get_viewer_context
 from app.services.pdf_parser import MAX_PDF_BYTES, parse_paystub_pdf
 from app.services.rag_service import register_vault_document
-from app.services.tax_service import compute_tax_estimate, get_or_create_tax_profile
+from app.services.tax_service import compute_tax_estimate, get_or_create_tax_profile, simulate_tax_scenario
 from app.services.tax_tables import (
     FILING_STATUS_LABELS,
     US_STATE_TAX_RULES,
@@ -39,6 +39,14 @@ class TaxProfilePutRequest(BaseModel):
     prior_year_ca_tax_minor: int | None = Field(default=None, ge=0)
     prior_year_state_tax_minor: int | None = Field(default=None, ge=0)
     quarterly_payments_made_minor: int = Field(default=0, ge=0)
+    qualified_dividends_minor: int = Field(default=0, ge=0)
+    long_term_cap_gains_minor: int = Field(default=0)
+    short_term_cap_gains_minor: int = Field(default=0)
+    interest_income_minor: int = Field(default=0, ge=0)
+    capital_loss_carryover_minor: int = Field(default=0, ge=0)
+    mortgage_interest_minor: int = Field(default=0, ge=0)
+    property_tax_minor: int = Field(default=0, ge=0)
+    charitable_contributions_minor: int = Field(default=0, ge=0)
 
     @field_validator("filing_status")
     @classmethod
@@ -55,6 +63,19 @@ class TaxProfilePutRequest(BaseModel):
         if clean not in US_STATE_TAX_RULES:
             raise ValueError(f"Unsupported state: {v}")
         return clean
+
+
+class TaxScenarioRequest(BaseModel):
+    tax_year: int = Field(default=2026, ge=2020, le=2035)
+    scope: str = Field(default="household")
+    delta_ordinary_income_minor: int = Field(default=0)
+    delta_ltcg_minor: int = Field(default=0)
+    delta_qualified_dividends_minor: int = Field(default=0)
+    delta_pretax_401k_minor: int = Field(default=0)
+    delta_pretax_hsa_minor: int = Field(default=0)
+    delta_charitable_minor: int = Field(default=0)
+    delta_roth_conversion_minor: int = Field(default=0)
+    delta_withholding_minor: int = Field(default=0)
 
 
 class PaystubIngestJson(BaseModel):
@@ -105,6 +126,14 @@ def _profile_dto(p: Any) -> dict[str, Any]:
         "prior_year_ca_tax_minor": p.prior_year_ca_tax_minor,
         "prior_year_state_tax_minor": p.prior_year_ca_tax_minor,
         "quarterly_payments_made_minor": p.quarterly_payments_made_minor,
+        "qualified_dividends_minor": int(getattr(p, "qualified_dividends_minor", 0) or 0),
+        "long_term_cap_gains_minor": int(getattr(p, "long_term_cap_gains_minor", 0) or 0),
+        "short_term_cap_gains_minor": int(getattr(p, "short_term_cap_gains_minor", 0) or 0),
+        "interest_income_minor": int(getattr(p, "interest_income_minor", 0) or 0),
+        "capital_loss_carryover_minor": int(getattr(p, "capital_loss_carryover_minor", 0) or 0),
+        "mortgage_interest_minor": int(getattr(p, "mortgage_interest_minor", 0) or 0),
+        "property_tax_minor": int(getattr(p, "property_tax_minor", 0) or 0),
+        "charitable_contributions_minor": int(getattr(p, "charitable_contributions_minor", 0) or 0),
     }
 
 
@@ -180,9 +209,32 @@ def put_tax_profile(
     elif payload.prior_year_ca_tax_minor is not None:
         prof.prior_year_ca_tax_minor = payload.prior_year_ca_tax_minor
     prof.quarterly_payments_made_minor = payload.quarterly_payments_made_minor
+    prof.qualified_dividends_minor = payload.qualified_dividends_minor
+    prof.long_term_cap_gains_minor = payload.long_term_cap_gains_minor
+    prof.short_term_cap_gains_minor = payload.short_term_cap_gains_minor
+    prof.interest_income_minor = payload.interest_income_minor
+    prof.capital_loss_carryover_minor = payload.capital_loss_carryover_minor
+    prof.mortgage_interest_minor = payload.mortgage_interest_minor
+    prof.property_tax_minor = payload.property_tax_minor
+    prof.charitable_contributions_minor = payload.charitable_contributions_minor
     db.commit()
     db.refresh(prof)
     return _profile_dto(prof)
+
+
+@router.post("/tax/scenario")
+def post_tax_scenario(
+    payload: TaxScenarioRequest,
+    ctx: ViewerContext = Depends(get_viewer_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return simulate_tax_scenario(
+        db,
+        ctx,
+        tax_year=payload.tax_year,
+        scope=validate_scope(payload.scope),
+        scenario_deltas=payload.model_dump(),
+    )
 
 
 @router.get("/tax/filed-returns")

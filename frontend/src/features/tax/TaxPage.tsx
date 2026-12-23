@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Calculator, CheckCircle2, Trash2 } from 'lucide-react';
+import { Calculator, CheckCircle2, ChevronDown, ChevronRight, Trash2 } from 'lucide-react';
 import { apiRequest, ApiError } from '../../lib/api-client';
 import type { NavRoute } from '../../components/layout/AppShell';
 import { DatePicker } from '../../components/ui/DatePicker';
@@ -33,6 +33,7 @@ import {
   TaxSubDocumentsList,
   documentPageHref,
 } from '../../components/widgets/TaxPacketViewer';
+import { TaxIntelligencePanel } from './TaxIntelligencePanel';
 import { NumberInput } from '../../components/ui/NumberInput';
 import { TextInput } from '../../components/ui/TextInput';
 import { Select } from '../../components/ui/Select';
@@ -67,6 +68,15 @@ export function TaxPage({
   const [priorFed, setPriorFed] = useState('');
   const [priorCa, setPriorCa] = useState('');
   const [quarterlyPaid, setQuarterlyPaid] = useState('');
+  const [showStructuredFields, setShowStructuredFields] = useState(false);
+  const [qualifiedDividends, setQualifiedDividends] = useState('');
+  const [capitalLossCarryover, setCapitalLossCarryover] = useState('');
+  const [stcg, setStcg] = useState('');
+  const [ltcg, setLtcg] = useState('');
+  const [interestIncome, setInterestIncome] = useState('');
+  const [mortgageInterest, setMortgageInterest] = useState('');
+  const [propertyTax, setPropertyTax] = useState('');
+  const [charitableContributions, setCharitableContributions] = useState('');
 
   // Paystub ingest form
   const [partnerId, setPartnerId] = useState('');
@@ -154,6 +164,16 @@ export function TaxPage({
         ? formatCurrencyInputDisplay(formatMinorToInputString(p.quarterly_payments_made_minor))
         : '',
     );
+    const fmtOpt = (val?: number | null) =>
+      val ? formatCurrencyInputDisplay(formatMinorToInputString(val)) : '';
+    setQualifiedDividends(fmtOpt(p.qualified_dividends_minor));
+    setCapitalLossCarryover(fmtOpt(p.capital_loss_carryover_minor));
+    setStcg(fmtOpt(p.short_term_cap_gains_minor));
+    setLtcg(fmtOpt(p.long_term_cap_gains_minor));
+    setInterestIncome(fmtOpt(p.interest_income_minor));
+    setMortgageInterest(fmtOpt(p.mortgage_interest_minor));
+    setPropertyTax(fmtOpt(p.property_tax_minor));
+    setCharitableContributions(fmtOpt(p.charitable_contributions_minor));
   }, [profileQuery.data]);
 
   const invalidateTax = () => {
@@ -204,6 +224,14 @@ export function TaxPage({
       prior_year_ca_tax_minor: priorStateMinor,
       prior_year_state_tax_minor: priorStateMinor,
       quarterly_payments_made_minor: toMinor(quarterlyPaid),
+      qualified_dividends_minor: toMinor(qualifiedDividends),
+      capital_loss_carryover_minor: toMinor(capitalLossCarryover),
+      short_term_cap_gains_minor: toMinor(stcg),
+      long_term_cap_gains_minor: toMinor(ltcg),
+      interest_income_minor: toMinor(interestIncome),
+      mortgage_interest_minor: toMinor(mortgageInterest),
+      property_tax_minor: toMinor(propertyTax),
+      charitable_contributions_minor: toMinor(charitableContributions),
     });
   };
 
@@ -677,10 +705,10 @@ export function TaxPage({
               style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
             >
               <div className="flex items-center gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                <span>Net Balance Due</span>
+                <span>{est.net_balance_due_minor < 0 ? 'Estimated Refund' : 'Net Balance Due'}</span>
                 <InfoTooltip
                   label="Net Balance Due vs Safe Harbor"
-                  content="Net Balance Due is estimated total tax minus projected withholding. Safe Harbor is the minimum required (100%–110% of prior-year tax or 90% of current-year tax) to avoid underpayment penalties."
+                  content="Net Balance Due (or Estimated Refund if negative) is estimated total tax minus projected withholding. Safe Harbor is the minimum required (100%–110% of prior-year tax or 90% of current-year tax) to avoid underpayment penalties."
                   align="right"
                   testId="tax-net-due-info"
                 />
@@ -692,7 +720,15 @@ export function TaxPage({
                   color: est.net_balance_due_minor > 0 ? 'var(--fin-loss)' : 'var(--fin-gain)',
                 }}
               >
-                <SensitiveValue kind="money" amountMinor={est.net_balance_due_minor} showCents={false} />
+                <SensitiveValue
+                  kind="money"
+                  amountMinor={
+                    est.net_balance_due_minor < 0
+                      ? Math.abs(est.net_balance_due_minor)
+                      : est.net_balance_due_minor
+                  }
+                  showCents={false}
+                />
               </div>
               <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                 Safe-harbor gap:{' '}
@@ -700,6 +736,13 @@ export function TaxPage({
               </div>
             </div>
           </div>
+
+          <TaxIntelligencePanel
+            est={est}
+            taxYear={taxYear}
+            scope={filingStatus === 'single' ? 'individual' : 'household'}
+            onNavigate={onNavigate}
+          />
 
           {/* Income & YTD Sources Breakdown */}
           {est.income_breakdown && (() => {
@@ -916,9 +959,76 @@ export function TaxPage({
             className="rounded-[14px] border p-5 space-y-3"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
           >
-            <h3 className="text-sm font-semibold">
-              Quarterly Estimated Payments ({hasStateTax ? `IRS & ${estStateAgency}` : isNonUs ? 'N/A' : 'IRS'})
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">
+                Quarterly Estimated Payments ({hasStateTax ? `IRS & ${estStateAgency}` : isNonUs ? 'N/A' : 'IRS'})
+              </h3>
+              {(est.federal_safe_harbor || est.state_safe_harbor) && (
+                <div className="flex flex-wrap items-center gap-2 text-[11px]" data-testid="safe-harbor-split-pills">
+                  {est.federal_safe_harbor && (
+                    <span
+                      className="rounded-full border px-2.5 py-0.5"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-surface-subtle)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      IRS Safe Harbor:{' '}
+                      <SensitiveValue
+                        kind="money"
+                        amountMinor={est.federal_safe_harbor.target_minor}
+                        showCents={false}
+                      />{' '}
+                      (gap{' '}
+                      <SensitiveValue
+                        kind="money"
+                        amountMinor={est.federal_safe_harbor.gap_minor}
+                        showCents={false}
+                      />
+                      )
+                    </span>
+                  )}
+                  {est.state_safe_harbor && hasStateTax && (
+                    <span
+                      className="rounded-full border px-2.5 py-0.5"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-surface-subtle)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      {estStateAgency} Safe Harbor:{' '}
+                      <SensitiveValue
+                        kind="money"
+                        amountMinor={est.state_safe_harbor.target_minor}
+                        showCents={false}
+                      />{' '}
+                      (gap{' '}
+                      <SensitiveValue
+                        kind="money"
+                        amountMinor={est.state_safe_harbor.gap_minor}
+                        showCents={false}
+                      />
+                      )
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+            {est.state_safe_harbor?.ca_high_income_disallowed && (
+              <div
+                className="rounded-lg border px-3 py-2 text-xs"
+                data-testid="ca-high-income-safe-harbor-notice"
+                style={{
+                  borderColor: 'rgba(245, 158, 11, 0.35)',
+                  backgroundColor: 'rgba(245, 158, 11, 0.08)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                California $1M+ AGI rule: prior-year 110% safe harbor is disallowed — 90% of current-year CA tax is required to avoid underpayment penalties.
+              </div>
+            )}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               {est.quarterly_schedule.map((q) => (
                 <div
@@ -936,6 +1046,31 @@ export function TaxPage({
                       showCents={false}
                     />
                   </div>
+                  {(q.fed_recommended_minor !== undefined || q.state_recommended_minor !== undefined) && (
+                    <div
+                      className="mt-1 flex items-center justify-between text-[11px]"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <span>
+                        Fed{' '}
+                        <SensitiveValue
+                          kind="money"
+                          amountMinor={q.fed_recommended_minor ?? 0}
+                          showCents={false}
+                        />
+                      </span>
+                      {hasStateTax && (
+                        <span>
+                          {estStateAgency}{' '}
+                          <SensitiveValue
+                            kind="money"
+                            amountMinor={q.state_recommended_minor ?? 0}
+                            showCents={false}
+                          />
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -1307,6 +1442,23 @@ export function TaxPage({
               value={itemizedDed}
               onValueChange={setItemizedDed}
             />
+            {est?.prior_year_source === 'filed_return' && (
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  Prior-Year Tax Baseline
+                </span>
+                <span
+                  className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                  data-testid="prior-year-auto-linked-pill"
+                  style={{
+                    backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                    color: 'var(--fin-gain)',
+                  }}
+                >
+                  Auto-linked from Filed Return
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <CurrencyInput
                 label="Prior-Year Fed Tax"
@@ -1327,6 +1479,77 @@ export function TaxPage({
               value={quarterlyPaid}
               onValueChange={setQuarterlyPaid}
             />
+
+            <div
+              className="rounded-xl border p-3"
+              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+            >
+              <button
+                type="button"
+                className="flex w-full items-center justify-between text-left text-xs font-semibold"
+                data-testid="toggle-structured-tax-fields"
+                onClick={() => setShowStructuredFields((prev) => !prev)}
+              >
+                <span>Investment Income &amp; Schedule A Deductions</span>
+                {showStructuredFields ? (
+                  <ChevronDown className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
+                ) : (
+                  <ChevronRight className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
+                )}
+              </button>
+              {showStructuredFields && (
+                <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <CurrencyInput
+                    label="Qualified Dividends"
+                    placeholder="0"
+                    value={qualifiedDividends}
+                    onValueChange={setQualifiedDividends}
+                  />
+                  <CurrencyInput
+                    label="Capital Loss Carryover"
+                    placeholder="0"
+                    value={capitalLossCarryover}
+                    onValueChange={setCapitalLossCarryover}
+                  />
+                  <CurrencyInput
+                    label="Short-Term Capital Gains"
+                    placeholder="0"
+                    value={stcg}
+                    onValueChange={setStcg}
+                  />
+                  <CurrencyInput
+                    label="Long-Term Capital Gains"
+                    placeholder="0"
+                    value={ltcg}
+                    onValueChange={setLtcg}
+                  />
+                  <CurrencyInput
+                    label="Interest Income"
+                    placeholder="0"
+                    value={interestIncome}
+                    onValueChange={setInterestIncome}
+                  />
+                  <CurrencyInput
+                    label="Mortgage Interest (Sch. A)"
+                    placeholder="0"
+                    value={mortgageInterest}
+                    onValueChange={setMortgageInterest}
+                  />
+                  <CurrencyInput
+                    label="Property Tax (SALT / Sch. A)"
+                    placeholder="0"
+                    value={propertyTax}
+                    onValueChange={setPropertyTax}
+                  />
+                  <CurrencyInput
+                    label="Charitable Contributions (Sch. A)"
+                    placeholder="0"
+                    value={charitableContributions}
+                    onValueChange={setCharitableContributions}
+                  />
+                </div>
+              )}
+            </div>
             <div className="flex justify-end pt-2">
               <Button type="submit" variant="primary" size="sm" loading={saveProfile.isPending}>
                 Save Tax Profile

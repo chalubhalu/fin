@@ -555,6 +555,37 @@ def build_financial_context_snapshot(
             f"Safe Harbor Gap {_fmt_usd(tx.get('safe_harbor_gap_minor'))}"
             + (", HSA State Non-Conforming" if tx.get("hsa_state_nonconforming") else "")
         )
+        mr = tx.get("marginal_rates")
+        if isinstance(mr, dict) and int(mr.get("combined_ordinary_marginal_bps") or 0) > 0:
+            tx_detail += (
+                f" | Marginal Rates: Fed Ordinary {int(mr.get('fed_ordinary_marginal_bps') or 0) / 100:.1f}%, "
+                f"Fed LTCG {int(mr.get('fed_ltcg_marginal_bps') or 0) / 100:.1f}%, "
+                f"State {int(mr.get('state_marginal_bps') or 0) / 100:.1f}%, "
+                f"Combined Ordinary {int(mr.get('combined_ordinary_marginal_bps') or 0) / 100:.1f}%, "
+                f"Combined LTCG {int(mr.get('combined_ltcg_marginal_bps') or 0) / 100:.1f}%"
+            )
+        if int(tx.get("schedule_2_total_minor") or 0) > 0:
+            tx_detail += (
+                f" | Schedule 2 Surtaxes: {_fmt_usd(tx.get('schedule_2_total_minor'))} "
+                f"(NIIT {_fmt_usd(tx.get('niit_minor'))} + Addl Medicare {_fmt_usd(tx.get('additional_medicare_minor'))})"
+            )
+        ded_s = tx.get("deduction_summary")
+        if isinstance(ded_s, dict) and int(ded_s.get("fed_deduction_minor") or 0) > 0:
+            tx_detail += (
+                f" | Deduction: {str(ded_s.get('fed_chosen_type') or 'standard').title()} {_fmt_usd(ded_s.get('fed_deduction_minor'))} "
+                f"(Std {_fmt_usd(ded_s.get('fed_standard_minor'))} vs Itemized {_fmt_usd(ded_s.get('fed_itemized_minor'))})"
+            )
+        f_sh = tx.get("federal_safe_harbor")
+        s_sh = tx.get("state_safe_harbor")
+        if isinstance(f_sh, dict) and isinstance(s_sh, dict):
+            ca_1m_note = " [CA $1M Rule: 110% PY Disallowed]" if s_sh.get("ca_high_income_disallowed") else ""
+            tx_detail += (
+                f" | Split Safe Harbor: Fed {_fmt_usd(f_sh.get('target_minor'))} (gap {_fmt_usd(f_sh.get('gap_minor'))}, {f_sh.get('rule_used')}), "
+                f"{state_code} {_fmt_usd(s_sh.get('target_minor'))} (gap {_fmt_usd(s_sh.get('gap_minor'))}, {s_sh.get('rule_used')}){ca_1m_note}"
+            )
+        diags = tx.get("diagnostics") or []
+        if diags:
+            tx_detail += " | Top Diagnostics: " + "; ".join(str(d.get("title") or "") for d in diags[:3])
         cur_fr = tx.get("filed_return")
         if isinstance(cur_fr, dict) and isinstance(cur_fr.get("actuals"), dict):
             fr_a = cur_fr["actuals"]

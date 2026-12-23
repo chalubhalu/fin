@@ -157,5 +157,28 @@
     "mfs": 7500000,
     "hoh": 15000000,
     "non_us": 0
+  },
+  "ltcg_brackets": {
+    "mfj": [[10120000, "0.00"], [62800000, "0.15"], [null, "0.20"]],
+    "single": [[5060000, "0.00"], [55820000, "0.15"], [null, "0.20"]],
+    "mfs": [[5060000, "0.00"], [31400000, "0.15"], [null, "0.20"]],
+    "hoh": [[6775000, "0.00"], [59310000, "0.15"], [null, "0.20"]],
+    "non_us": []
+  },
+  "niit_threshold_minor": {
+    "mfj": 25000000,
+    "single": 20000000,
+    "hoh": 20000000,
+    "mfs": 12500000,
+    "non_us": 0
+  },
+  "salt_cap": {
+    "base_minor": 4080400,
+    "mfs_base_minor": 2040200,
+    "phaseout_start_minor": 51005000,
+    "mfs_phaseout_start_minor": 25502500,
+    "phaseout_rate": "0.30",
+    "floor_minor": 1000000,
+    "mfs_floor_minor": 500000
   }
 }

@@ -57,6 +57,96 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
     return buildTaxEstimate(taxYear);
   }
 
+  if (pathname === '/api/v1/tax/scenario' && method === 'POST') {
+    const body = (options?.body ?? {}) as {
+      tax_year?: number;
+      delta_ordinary_income_minor?: number;
+      delta_ltcg_minor?: number;
+      delta_pretax_401k_minor?: number;
+      delta_pretax_hsa_minor?: number;
+      delta_charitable_minor?: number;
+      delta_roth_conversion_minor?: number;
+      delta_withholding_minor?: number;
+    };
+    const taxYear = body.tax_year ?? 2026;
+    const baseline = buildTaxEstimate(taxYear);
+    const ordDelta = (body.delta_ordinary_income_minor ?? 0) + (body.delta_roth_conversion_minor ?? 0);
+    const pretaxDelta = (body.delta_pretax_401k_minor ?? 0) + (body.delta_pretax_hsa_minor ?? 0);
+    const ltcgDelta = body.delta_ltcg_minor ?? 0;
+    const charDelta = body.delta_charitable_minor ?? 0;
+    const fedTaxDelta = Math.round(
+      (ordDelta - pretaxDelta - charDelta * 0.5) * 0.32 + ltcgDelta * 0.15,
+    );
+    const stateTaxDelta = Math.round((ordDelta - pretaxDelta + ltcgDelta - charDelta * 0.5) * 0.093);
+    const niitDelta = Math.round(ltcgDelta * 0.038);
+    const totalTaxDelta = fedTaxDelta + stateTaxDelta + niitDelta;
+    const withheldDelta = body.delta_withholding_minor ?? 0;
+    const scenario = {
+      ...baseline,
+      fed_liability_minor: baseline.fed_liability_minor + fedTaxDelta,
+      state_liability_minor: (baseline.state_liability_minor ?? baseline.ca_liability_minor) + stateTaxDelta,
+      ca_liability_minor: baseline.ca_liability_minor + stateTaxDelta,
+      total_liability_minor: baseline.total_liability_minor + totalTaxDelta,
+      projected_total_withheld_minor: baseline.projected_total_withheld_minor + withheldDelta,
+      net_balance_due_minor: baseline.net_balance_due_minor + totalTaxDelta - withheldDelta,
+    };
+    const totalIncomeDelta = Math.abs(ordDelta + ltcgDelta - pretaxDelta);
+    const effMarginalBps = totalIncomeDelta > 0 ? Math.round((Math.abs(totalTaxDelta) / totalIncomeDelta) * 10000) : 0;
+    const baseEffBps = Math.round((baseline.total_liability_minor / Math.max(1, baseline.agi_minor)) * 10000);
+    const scenTotalLiab = baseline.total_liability_minor + totalTaxDelta;
+    const scenAgi = baseline.agi_minor + ordDelta + ltcgDelta - pretaxDelta;
+    const scenEffBps = Math.round((scenTotalLiab / Math.max(1, scenAgi)) * 10000);
+    const combinedMargBps = baseline.marginal_rates?.combined_ordinary_marginal_bps ?? 4130;
+    return {
+      baseline: {
+        agi_minor: baseline.agi_minor,
+        fed_liability_minor: baseline.fed_liability_minor,
+        state_liability_minor: baseline.state_liability_minor ?? baseline.ca_liability_minor,
+        niit_minor: 0,
+        total_liability_minor: baseline.total_liability_minor,
+        net_balance_due_minor: baseline.net_balance_due_minor,
+        effective_rate_bps: baseEffBps,
+        combined_ordinary_marginal_bps: combinedMargBps,
+        marginal_rates: baseline.marginal_rates,
+      },
+      scenario: {
+        agi_minor: scenAgi,
+        fed_liability_minor: baseline.fed_liability_minor + fedTaxDelta,
+        state_liability_minor: (baseline.state_liability_minor ?? baseline.ca_liability_minor) + stateTaxDelta,
+        niit_minor: niitDelta,
+        total_liability_minor: scenTotalLiab,
+        net_balance_due_minor: baseline.net_balance_due_minor + totalTaxDelta - withheldDelta,
+        effective_rate_bps: scenEffBps,
+        combined_ordinary_marginal_bps: combinedMargBps,
+        marginal_rates: baseline.marginal_rates,
+      },
+      deltas: {
+        fed_tax_delta_minor: fedTaxDelta,
+        state_tax_delta_minor: stateTaxDelta,
+        niit_delta_minor: niitDelta,
+        total_tax_delta_minor: totalTaxDelta,
+        net_balance_delta_minor: totalTaxDelta - withheldDelta,
+        effective_rate_delta_bps: scenEffBps - baseEffBps,
+        marginal_rate_delta_bps: 0,
+        effective_marginal_rate_on_delta_bps: effMarginalBps,
+      },
+      newly_triggered_cliffs:
+        ordDelta >= 10_000_000
+          ? [
+              {
+                id: 'ca_mhsa',
+                label: 'CA MHSA 1% Surtax ($1M+)',
+                status: 'triggered',
+                current_minor: scenAgi,
+                threshold_minor: 100_000_000,
+                headroom_minor: 0,
+                detail: 'CA taxable income exceeds $1M MHSA threshold.',
+              },
+            ]
+          : [],
+    };
+  }
+
   if (pathname === '/api/v1/tax/paystubs') {
     return { paystubs: demoState.paystubs };
   }

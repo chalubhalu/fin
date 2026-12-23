@@ -45,6 +45,14 @@ class TaxProfile(Base):
     prior_year_fed_tax_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     prior_year_ca_tax_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     quarterly_payments_made_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    qualified_dividends_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    long_term_cap_gains_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    short_term_cap_gains_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    interest_income_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    capital_loss_carryover_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    mortgage_interest_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    property_tax_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    charitable_contributions_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
 
 
 class PaystubSnapshot(Base):
