@@ -194,6 +194,7 @@ def post_advisor_thread_message_stream(
 ) -> StreamingResponse:
     import queue
     import threading
+    from sqlalchemy.orm import sessionmaker
     from app.services.advisor_chat_service import (
         finalize_stream_turn,
         iter_llm_stream_deltas,
@@ -209,6 +210,40 @@ def post_advisor_thread_message_stream(
         context_preset=payload.context_preset,
         edit_from_message_id=payload.edit_from_message_id,
     )
+    engine = db.get_bind()
+    worker_session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    ev_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+
+    def _producer() -> None:
+        stream_end_data: dict[str, Any] | None = None
+        try:
+            for ev_name, ev_data in iter_llm_stream_deltas(
+                system_prompt=prep["system_prompt"],
+                chat_history=prep["chat_history"],
+            ):
+                if ev_name == "stream_end":
+                    stream_end_data = ev_data
+                else:
+                    ev_q.put((ev_name, ev_data))
+
+            if stream_end_data is not None:
+                with worker_session_factory() as worker_db:
+                    fallback_delta, done_event = finalize_stream_turn(
+                        worker_db,
+                        ctx,
+                        prep,
+                        raw_chunks=stream_end_data["raw_chunks"],
+                        model_used=stream_end_data["model_used"],
+                        provider_used=stream_end_data["provider_used"],
+                    )
+                if fallback_delta is not None:
+                    ev_q.put(fallback_delta)
+                ev_q.put(done_event)
+        except Exception as exc:
+            ev_q.put(("error", {"message": f"Advisor error: {type(exc).__name__}"}))
+
+    worker = threading.Thread(target=_producer, daemon=True)
+    worker.start()
 
     def _event_gen():
         u_name, u_data = prep["user_event"]
@@ -216,50 +251,15 @@ def post_advisor_thread_message_stream(
         s_name, s_data = prep["sources_event"]
         yield f"event: {s_name}\ndata: {json.dumps(s_data)}\n\n"
 
-        ev_q: queue.Queue[tuple[str, Any]] = queue.Queue()
-
-        def _producer() -> None:
-            try:
-                for item in iter_llm_stream_deltas(
-                    system_prompt=prep["system_prompt"],
-                    chat_history=prep["chat_history"],
-                ):
-                    ev_q.put(item)
-            except Exception as exc:
-                ev_q.put(("error", {"message": f"Advisor error: {type(exc).__name__}"}))
-
-        worker = threading.Thread(target=_producer, daemon=True)
-        worker.start()
-
-        stream_end_data: dict[str, Any] | None = None
         while True:
             try:
                 ev_name, ev_data = ev_q.get(timeout=_SSE_KEEPALIVE_INTERVAL_SECONDS)
             except queue.Empty:
                 yield ": keepalive\n\n"
                 continue
-            if ev_name == "stream_end":
-                stream_end_data = ev_data
-                break
-            if ev_name == "error":
-                yield f"event: error\ndata: {json.dumps(ev_data)}\n\n"
-                return
             yield f"event: {ev_name}\ndata: {json.dumps(ev_data)}\n\n"
-
-        if stream_end_data is not None:
-            fallback_delta, done_event = finalize_stream_turn(
-                db,
-                ctx,
-                prep,
-                raw_chunks=stream_end_data["raw_chunks"],
-                model_used=stream_end_data["model_used"],
-                provider_used=stream_end_data["provider_used"],
-            )
-            if fallback_delta is not None:
-                fd_name, fd_data = fallback_delta
-                yield f"event: {fd_name}\ndata: {json.dumps(fd_data)}\n\n"
-            d_name, d_data = done_event
-            yield f"event: {d_name}\ndata: {json.dumps(d_data)}\n\n"
+            if ev_name in ("done", "error"):
+                return
 
     return StreamingResponse(
         _event_gen(),

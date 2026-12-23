@@ -31,6 +31,7 @@ import {
 } from '../../types/api';
 import type { NavRoute } from '../../components/layout/AppShell';
 import { useUiStore } from '../../stores/ui-store';
+import { useAdvisorStreamStore } from '../../stores/advisor-stream-store';
 import { DocumentPreviewModal } from '../../components/ui/DocumentPreviewModal';
 import { AdvisorMarkdown } from './AdvisorMarkdown';
 import { AdvisorActionsRail } from './AdvisorActionsRail';
@@ -97,12 +98,28 @@ export function AdvisorChatPanel({
   onNavigate: (r: NavRoute) => void;
 }) {
   const queryClient = useQueryClient();
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const activeThreadId = useAdvisorStreamStore((s) => s.activeThreadId);
+  const setActiveThreadId = useAdvisorStreamStore((s) => s.setActiveThreadId);
+  const streaming = useAdvisorStreamStore((s) =>
+    s.activeThreadId ? (s.streamingByThread[s.activeThreadId] ?? null) : null,
+  );
+  const chatError = useAdvisorStreamStore((s) =>
+    s.activeThreadId ? (s.errorByThread[s.activeThreadId] ?? null) : null,
+  );
+  const setChatError = (msg: string | null) => {
+    if (!activeThreadId) return;
+    if (msg === null) {
+      useAdvisorStreamStore.getState().clearError(activeThreadId);
+    } else {
+      useAdvisorStreamStore.setState((s) => ({
+        errorByThread: { ...s.errorByThread, [activeThreadId]: msg },
+      }));
+    }
+  };
   const [contextPreset, setContextPreset] = useState<AdvisorContextPreset>('all');
   const [threadSearch, setThreadSearch] = useState('');
   const [draft, setDraft] = useState('');
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
-  const [chatError, setChatError] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
@@ -112,9 +129,7 @@ export function AdvisorChatPanel({
   const [addedActionIds, setAddedActionIds] = useState<Record<string, boolean>>({});
   const [openCitation, setOpenCitation] = useState<{ msgId: string; index: number } | null>(null);
   const [expandedSourcesMsgId, setExpandedSourcesMsgId] = useState<string | null>(null);
-  const [streaming, setStreaming] = useState<StreamingState | null>(null);
 
-  const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const hasAutoResumedRef = useRef(false);
@@ -230,189 +245,24 @@ export function AdvisorChatPanel({
     const trimmed = content.trim();
     if (!trimmed || streaming) return;
 
-    setChatError(null);
     setDraft('');
     setEditingMsgId(null);
     setOpenCitation(null);
 
     const presetToUse = presetOverride ?? contextPreset;
-    const ac = new AbortController();
-    abortRef.current = ac;
-
-    let targetThreadId = activeThreadId;
-    try {
-      if (!targetThreadId) {
-        const created = (await apiRequest('/api/v1/advisor/threads', {
-          method: 'POST',
-          body: {
-            title: trimmed.slice(0, 60),
-            scope,
-            context_preset: presetToUse,
-          },
-        })) as { thread: AdvisorThread };
-        targetThreadId = created.thread.id;
-        setActiveThreadId(targetThreadId);
-      }
-
-      const optimisticUserId = `optimistic-user-${Date.now()}`;
-      const optimisticUser: AdvisorMessage = {
-        id: optimisticUserId,
-        thread_id: targetThreadId,
-        role: 'user',
-        content: trimmed,
-        context_tags: [],
-        citations: [],
-        key_metrics: [],
-        suggested_actions: [],
-        follow_ups: [],
-        grounding_steps: [],
-        created_at: new Date().toISOString(),
-      };
-
-      queryClient.setQueryData(['advisor', 'thread', targetThreadId], (prev: unknown) => {
-        const current = prev as
-          | { thread?: AdvisorThread; messages?: AdvisorMessage[] }
-          | undefined;
-        let existingMsgs = current?.messages ?? [];
-        if (editFromMessageId) {
-          const cutIdx = existingMsgs.findIndex((m) => m.id === editFromMessageId);
-          if (cutIdx >= 0) {
-            existingMsgs = existingMsgs.slice(0, cutIdx);
-          }
-        }
-        return {
-          thread: current?.thread ?? {
-            id: targetThreadId,
-            title: trimmed.slice(0, 60),
-            scope,
-            context_preset: presetToUse,
-            message_count: existingMsgs.length + 1,
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          },
-          messages: [...existingMsgs, optimisticUser],
-        };
-      });
-
-      setStreaming({
-        phase: 'Searching vault…',
-        content: '',
-        citations: [],
-        context_tags: [],
-        model: null,
-      });
-
-      await streamAdvisorMessage(
-        targetThreadId,
-        {
-          content: trimmed,
-          scope,
-          context_preset: presetToUse,
-          ...(editFromMessageId ? { edit_from_message_id: editFromMessageId } : {}),
-        },
-        {
-          onUserMessage: ({ thread, user_message }) => {
-            queryClient.setQueryData(['advisor', 'thread', thread.id], (prev: unknown) => {
-              const current = prev as
-                | { thread: AdvisorThread; messages: AdvisorMessage[] }
-                | undefined;
-              const msgs = (current?.messages ?? []).map((m) =>
-                m.id === optimisticUserId ? user_message : m,
-              );
-              return { thread, messages: msgs };
-            });
-          },
-          onSources: ({ citations, context_tags, model }) => {
-            setStreaming((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    phase: 'Drafting…',
-                    citations,
-                    context_tags,
-                    model: model ?? null,
-                  }
-                : null,
-            );
-          },
-          onDelta: (chunk) => {
-            setStreaming((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    phase: 'Drafting…',
-                    content: `${prev.content}${chunk}`,
-                  }
-                : null,
-            );
-          },
-          onDone: ({ thread, assistant_message }) => {
-            setStreaming(null);
-            setActiveThreadId(thread.id);
-            queryClient.setQueryData(['advisor', 'thread', thread.id], (prev: unknown) => {
-              const current = prev as
-                | { thread: AdvisorThread; messages: AdvisorMessage[] }
-                | undefined;
-              const existingMsgs = current?.messages ?? [];
-              return {
-                thread,
-                messages: [...existingMsgs, assistant_message],
-              };
-            });
-            void queryClient.invalidateQueries({ queryKey: ['advisor', 'threads'] });
-            void queryClient.invalidateQueries({ queryKey: ['advisor', 'thread', thread.id] });
-          },
-          onError: (errMsg) => {
-            setStreaming(null);
-            setChatError(errMsg);
-          },
-        },
-        ac.signal,
-      );
-    } catch (err) {
-      if ((err as { name?: string })?.name === 'AbortError') {
-        setStreaming((prev) => {
-          if (prev && prev.content.trim() && targetThreadId) {
-            const partialMsg: AdvisorMessage = {
-              id: `stopped-${Date.now()}`,
-              thread_id: targetThreadId,
-              role: 'assistant',
-              content: prev.content,
-              model_used: prev.model,
-              context_tags: prev.context_tags,
-              citations: prev.citations,
-              key_metrics: [],
-              suggested_actions: [],
-              follow_ups: [],
-              grounding_steps: [],
-              created_at: new Date().toISOString(),
-            };
-            queryClient.setQueryData(['advisor', 'thread', targetThreadId], (old: unknown) => {
-              const current = old as
-                | { thread: AdvisorThread; messages: AdvisorMessage[] }
-                | undefined;
-              if (!current) return old;
-              return {
-                thread: current.thread,
-                messages: [...current.messages, partialMsg],
-              };
-            });
-          }
-          return null;
-        });
-      } else {
-        setStreaming(null);
-        setChatError(err instanceof ApiError ? err.message : 'Unable to reach local advisor.');
-      }
-    } finally {
-      if (abortRef.current === ac) {
-        abortRef.current = null;
-      }
-    }
+    await useAdvisorStreamStore.getState().sendMessage(queryClient, {
+      threadId: activeThreadId,
+      content: trimmed,
+      scope,
+      contextPreset: presetToUse,
+      editFromMessageId,
+    });
   };
 
   const handleStopStreaming = () => {
-    abortRef.current?.abort();
+    if (activeThreadId) {
+      useAdvisorStreamStore.getState().stopStream(queryClient, activeThreadId);
+    }
   };
 
   const regenerateMessage = useMutation({

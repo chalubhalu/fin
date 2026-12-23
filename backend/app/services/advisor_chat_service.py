@@ -1532,8 +1532,9 @@ def prepare_stream_turn(
     chat_history.append({"role": "user", "content": user_msg.content})
 
     return {
-        "thread": thread,
-        "user_msg": user_msg,
+        "thread_id": thread.id,
+        "thread_preset": thread.context_preset,
+        "user_content": user_msg.content,
         "eff_scope": eff_scope,
         "context_tags": context_tags,
         "citations": citations,
@@ -1603,9 +1604,13 @@ def finalize_stream_turn(
     model_used: str | None,
     provider_used: str | None,
 ) -> tuple[tuple[str, dict[str, Any]] | None, tuple[str, dict[str, Any]]]:
-    """Persist assistant turn synchronously on the request thread and return (optional_fallback_delta, done_event)."""
-    thread = prep["thread"]
-    user_msg = prep["user_msg"]
+    """Persist assistant turn using the caller's own Session (safe in a dedicated worker Session) and return (optional_fallback_delta, done_event)."""
+    thread_id = str(prep["thread_id"])
+    thread = db.get(AdvisorThread, thread_id)
+    if thread is None:
+        raise ApiError("NOT_FOUND", "Advisor thread not found.", status_code=404)
+    user_content = str(prep["user_content"])
+    thread_preset = str(prep["thread_preset"])
     eff_scope = prep["eff_scope"]
     context_tags = prep["context_tags"]
     citations = prep["citations"]
@@ -1621,7 +1626,7 @@ def finalize_stream_turn(
     else:
         fallback_reason = llm_manager.last_error
         reply_text = _build_deterministic_fallback_answer(
-            query=user_msg.content,
+            query=user_content,
             metrics=metrics,
             citations=citations,
         )
@@ -1630,8 +1635,8 @@ def finalize_stream_turn(
         fallback_delta = ("delta", {"text": reply_text})
 
     structured_meta = _build_structured_meta(
-        query=user_msg.content,
-        preset=thread.context_preset,
+        query=user_content,
+        preset=thread_preset,
         scope=eff_scope,
         metrics=metrics,
         citations=citations,

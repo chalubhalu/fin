@@ -27,6 +27,7 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { apiRequest } from '../../lib/api-client';
 import { useUiStore } from '../../stores/ui-store';
+import { useAdvisorStreamStore } from '../../stores/advisor-stream-store';
 import { ScopeSwitcher } from '../ui/ScopeSwitcher';
 import { MemberAvatar } from '../ui/MemberAvatar';
 import { FinBrandMark } from '../ui/FinBrandMark';
@@ -189,6 +190,9 @@ export function AppShell({
     FOOTER_NAV[1]!, // Settings
   ];
   const isMoreRouteActive = mobileMoreItems.some((item) => item.id === activeWorkspace);
+  const hasActiveAdvisorStream = useAdvisorStreamStore(
+    (s) => Object.keys(s.streamingByThread).length > 0,
+  );
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row">
@@ -251,6 +255,14 @@ export function AppShell({
                   <Icon className="h-4 w-4 shrink-0" />
                   {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                 </span>
+                {item.id === 'advisor' && hasActiveAdvisorStream && (
+                  <span
+                    data-testid="advisor-streaming-dot-desktop"
+                    aria-label="Advisor streaming in background"
+                    className="h-2 w-2 rounded-full animate-pulse shrink-0"
+                    style={{ backgroundColor: 'var(--brand-primary)' }}
+                  />
+                )}
                 {!sidebarCollapsed && item.id === 'checklist' && pendingTodoCount > 0 && (
                   <span
                     data-testid="sidebar-checklist-badge"
@@ -525,13 +537,21 @@ export function AppShell({
             >
               {isCenterAdvisor ? (
                 <span
-                  className="inline-flex items-center justify-center rounded-full px-2.5 py-0.5"
+                  className="relative inline-flex items-center justify-center rounded-full px-2.5 py-0.5"
                   style={{
                     backgroundColor: active ? 'var(--brand-primary)' : 'var(--brand-subtle)',
                     color: active ? '#fff' : 'var(--brand-primary)',
                   }}
                 >
                   <Icon className="h-4 w-4" />
+                  {hasActiveAdvisorStream && (
+                    <span
+                      data-testid="advisor-streaming-dot-mobile"
+                      aria-label="Advisor streaming in background"
+                      className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full animate-pulse"
+                      style={{ backgroundColor: 'var(--fin-gain)' }}
+                    />
+                  )}
                 </span>
               ) : (
                 <Icon className="h-5 w-5" />

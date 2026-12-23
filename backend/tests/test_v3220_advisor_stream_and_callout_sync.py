@@ -311,3 +311,72 @@ def test_sse_stream_keepalive_error_wrapping_and_num_ctx_16384(
         err_lines = [ln for ln in res_err.text.splitlines() if ln.startswith("data: ") and "RuntimeError" in ln]
         assert len(err_lines) == 1
         assert json.loads(err_lines[0][6:])["message"] == "Advisor error: RuntimeError"
+
+
+def test_sse_client_disconnect_mid_generation_still_persists_assistant_reply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Closing the SSE generator right after user_message/sources (mobile app switch) still persists the assistant reply."""
+    import threading
+    from app.routers.advisor import AdvisorMessageCreateRequest, post_advisor_thread_message_stream
+
+    app = create_app(Settings(data_dir=tmp_path / "vault_disconnect", secure_cookies=False))
+    with TestClient(app, base_url="http://127.0.0.1:8420") as c:
+        csrf = init_and_get_csrf(c, email="alex@example.com")
+        thread_resp = c.post(
+            "/api/v1/advisor/threads",
+            headers={"X-CSRF-Token": csrf},
+            json={"title": "Mobile Disconnect Test", "scope": "household", "context_preset": "all"},
+        ).json()
+        thread_id = thread_resp.get("id") or thread_resp["thread"]["id"]
+
+        done_signal = threading.Event()
+
+        def _slow_mobile_stream(**kwargs):
+            time.sleep(0.15)
+            yield ("Persisted despite ", "qwen2.5:14b", "ollama")
+            yield ("mobile app switch!", "qwen2.5:14b", "ollama")
+            done_signal.set()
+
+        monkeypatch.setattr(llm_manager, "stream_chat_answer", _slow_mobile_stream)
+
+        with Session(app.state.vault_runtime.engine) as db:
+            alex = db.scalar(select(User).where(User.email == "alex@example.com"))
+            assert alex is not None
+            ctx = ViewerContext(user_id=alex.id, household_id=alex.household_id, session_id="s-disc")
+
+            resp = post_advisor_thread_message_stream(
+                thread_id=thread_id,
+                payload=AdvisorMessageCreateRequest(content="Check my net worth", scope="household", context_preset="all"),
+                ctx=ctx,
+                db=db,
+            )
+            gen = resp.body_iterator
+            # Read only the first two SSE events (user_message + sources), then abruptly close (simulating GeneratorExit)
+            import asyncio
+
+            async def _read_two_and_close() -> tuple[str, str]:
+                first = await anext(gen)
+                second = await anext(gen)
+                await gen.aclose()
+                return str(first), str(second)
+
+            ev1, ev2 = asyncio.run(_read_two_and_close())
+            assert "event: user_message" in ev1
+            assert "event: sources" in ev2
+
+        # Wait briefly for the producer thread to finish generating and persisting in its own Session
+        assert done_signal.wait(timeout=3.0)
+        deadline = time.monotonic() + 3.0
+        persisted_asst = None
+        while time.monotonic() < deadline:
+            thread_detail = c.get(f"/api/v1/advisor/threads/{thread_id}").json()
+            msgs = thread_detail.get("messages") or []
+            asst_msgs = [m for m in msgs if m.get("role") == "assistant"]
+            if asst_msgs:
+                persisted_asst = asst_msgs[-1]
+                break
+            time.sleep(0.05)
+
+        assert persisted_asst is not None
+        assert persisted_asst["content"] == "Persisted despite mobile app switch!"

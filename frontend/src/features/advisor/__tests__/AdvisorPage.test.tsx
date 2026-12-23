@@ -1,12 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AdvisorPage } from '../AdvisorPage';
 import { AdvisorMarkdown } from '../AdvisorMarkdown';
 import { VaultAskBar } from '../../../components/ui/VaultAskBar';
 import { useUiStore } from '../../../stores/ui-store';
+import { useAdvisorStreamStore } from '../../../stores/advisor-stream-store';
 
 describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
+  beforeEach(() => {
+    useAdvisorStreamStore.getState().resetAll();
+  });
   it('renders Top 0.5%/0.1%/0.01% HNW ladder, masks dollar amounts in privacyMode, and expands learning modules', async () => {
     useUiStore.setState({ privacyMode: false, scope: 'household' });
     const onNavigate = vi.fn();
@@ -942,5 +946,203 @@ describe('v2.22.0 HNW Advisor Positioning Ladder & Learning Hub', () => {
     expect(container.textContent).not.toContain(',.');
     expect(container.textContent).not.toContain('.;');
     expect(container.textContent).not.toContain(';.');
+  });
+
+  it('v3.22.1: unmounting AdvisorChatPanel mid-stream does NOT abort stream and remounting shows completed answer', async () => {
+    const { useAdvisorStreamStore } = await import('../../../stores/advisor-stream-store');
+    const { AdvisorChatPanel } = await import('../AdvisorChatPanel');
+    useAdvisorStreamStore.getState().resetAll();
+
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const encoder = new TextEncoder();
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/auth/csrf')) {
+        return new Response(JSON.stringify({ csrf_token: 'tok' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/system/llm')) {
+        return new Response(
+          JSON.stringify({
+            provider: 'ollama',
+            base_url: 'http://127.0.0.1:11434',
+            model: 'gemma4:e4b',
+            default_model: 'gemma4:e4b',
+            timeout_seconds: 15,
+            recommended_models: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/advisor/prompts')) {
+        return new Response(JSON.stringify({ scope: 'household', prompts: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/advisor/threads')) {
+        return new Response(
+          JSON.stringify({
+            threads: [
+              {
+                id: 'thread-persist-1',
+                scope: 'household',
+                title: 'Tax Q',
+                context_preset: 'all',
+                message_count: 1,
+                created_at: '2026-12-22T00:00:00Z',
+                updated_at: '2026-12-22T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/advisor/threads/thread-persist-1')) {
+        return new Response(
+          JSON.stringify({
+            thread: {
+              id: 'thread-persist-1',
+              scope: 'household',
+              title: 'Tax Q',
+              context_preset: 'all',
+              message_count: 2,
+              created_at: '2026-12-22T00:00:00Z',
+              updated_at: '2026-12-22T00:00:00Z',
+            },
+            messages: [
+              {
+                id: 'u-1',
+                thread_id: 'thread-persist-1',
+                role: 'user',
+                content: 'How are my taxes?',
+                context_tags: [],
+                citations: [],
+                key_metrics: [],
+                suggested_actions: [],
+                follow_ups: [],
+                grounding_steps: [],
+                created_at: '2026-12-22T00:00:00Z',
+              },
+              {
+                id: 'a-1',
+                thread_id: 'thread-persist-1',
+                role: 'assistant',
+                content: 'Completed background answer!',
+                model_used: 'gemma4:e4b',
+                context_tags: [],
+                citations: [],
+                key_metrics: [],
+                suggested_actions: [],
+                follow_ups: [],
+                grounding_steps: [],
+                created_at: '2026-12-22T00:00:01Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/messages/stream')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+            controller.enqueue(
+              encoder.encode('event: delta\ndata: {"text":"Partial "}\n\n'),
+            );
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      useAdvisorStreamStore.getState().setActiveThreadId('thread-persist-1');
+      const { unmount } = render(
+        <QueryClientProvider client={qc}>
+          <AdvisorChatPanel scope="household" onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      // Start streaming via store (same action AdvisorChatPanel calls)
+      const sendPromise = useAdvisorStreamStore.getState().sendMessage(qc, {
+        threadId: 'thread-persist-1',
+        content: 'How are my taxes?',
+        scope: 'household',
+        contextPreset: 'all',
+      });
+
+      await waitFor(() => {
+        expect(useAdvisorStreamStore.getState().streamingByThread['thread-persist-1']?.content).toBe(
+          'Partial ',
+        );
+      });
+
+      // Unmount AdvisorChatPanel mid-stream (simulating tab switch)
+      unmount();
+
+      // Stream continues receiving deltas and finishes while unmounted!
+      expect(streamController).not.toBeNull();
+      streamController!.enqueue(
+        encoder.encode('event: delta\ndata: {"text":"token"}\n\n'),
+      );
+      await waitFor(() => {
+        expect(useAdvisorStreamStore.getState().streamingByThread['thread-persist-1']?.content).toBe(
+          'Partial token',
+        );
+      });
+
+      streamController!.enqueue(
+        encoder.encode(
+          `event: done\ndata: ${JSON.stringify({
+            thread: {
+              id: 'thread-persist-1',
+              scope: 'household',
+              title: 'Tax Q',
+              context_preset: 'all',
+              message_count: 2,
+              created_at: '2026-12-22T00:00:00Z',
+              updated_at: '2026-12-22T00:00:01Z',
+            },
+            assistant_message: {
+              id: 'a-1',
+              thread_id: 'thread-persist-1',
+              role: 'assistant',
+              content: 'Completed background answer!',
+              model_used: 'gemma4:e4b',
+              context_tags: [],
+              citations: [],
+              key_metrics: [],
+              suggested_actions: [],
+              follow_ups: [],
+              grounding_steps: [],
+              created_at: '2026-12-22T00:00:01Z',
+            },
+          })}\n\n`,
+        ),
+      );
+      streamController!.close();
+      await sendPromise;
+
+      // Remount AdvisorChatPanel and verify completed answer is rendered!
+      render(
+        <QueryClientProvider client={qc}>
+          <AdvisorChatPanel scope="household" onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+      expect(await screen.findByText('Completed background answer!')).toBeInTheDocument();
+    } finally {
+      useAdvisorStreamStore.getState().resetAll();
+      fetchSpy.mockRestore();
+      qc.clear();
+    }
   });
 });

@@ -17,6 +17,7 @@ import {
   type HealthResponse,
 } from './types/api';
 import { useUiStore } from './stores/ui-store';
+import { useAdvisorStreamStore } from './stores/advisor-stream-store';
 import { VaultGate } from './features/vault/VaultGate';
 import { AppShell, resolveWorkspaceRoute, type NavRoute } from './components/layout/AppShell';
 import { ErrorBoundary, isChunkLoadError } from './components/ui/ErrorBoundary';
@@ -385,6 +386,7 @@ function FinRoot() {
   }, [demoLocked, loadHealthAndSession]);
 
   const handleLockVault = useCallback(async () => {
+    useAdvisorStreamStore.getState().resetAll();
     if (demoMode) {
       if (!demoLocked) {
         await handleExitDemo();
