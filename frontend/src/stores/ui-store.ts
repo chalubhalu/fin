@@ -40,6 +40,8 @@ interface UiPreferencesState {
   scope: ViewScope;
   cashflowFocusSection: 'income' | 'fixed' | 'everyday' | 'sporadic' | null;
   cashflowFocusTab: 'model' | 'flex' | 'bars' | 'sankey' | null;
+  cashflowFocusMonth: string | null;
+  cashflowFocusTimeframe: '1m' | '3m' | '6m' | '1y' | 'plan' | null;
   focusDocumentId: string | null;
   dashboardOrder: string[];
   hiddenDashboardWidgets: string[];
@@ -55,6 +57,8 @@ interface UiPreferencesState {
   setScope: (scope: ViewScope) => void;
   setCashflowFocusSection: (section: 'income' | 'fixed' | 'everyday' | 'sporadic' | null) => void;
   setCashflowFocusTab: (tab: 'model' | 'flex' | 'bars' | 'sankey' | null) => void;
+  setCashflowFocusMonth: (month: string | null) => void;
+  setCashflowFocusTimeframe: (tf: '1m' | '3m' | '6m' | '1y' | 'plan' | null) => void;
   setFocusDocumentId: (docId: string | null) => void;
   setDashboardOrder: (order: string[]) => void;
   toggleDashboardWidget: (widgetId: string) => void;
@@ -74,6 +78,8 @@ export const useUiStore = create<UiPreferencesState>()(
       scope: 'household',
       cashflowFocusSection: null,
       cashflowFocusTab: null,
+      cashflowFocusMonth: null,
+      cashflowFocusTimeframe: null,
       focusDocumentId: null,
       dashboardOrder: [...DEFAULT_DASHBOARD_ORDER],
       hiddenDashboardWidgets: [],
@@ -89,6 +95,8 @@ export const useUiStore = create<UiPreferencesState>()(
       setScope: (scope) => set({ scope }),
       setCashflowFocusSection: (cashflowFocusSection) => set({ cashflowFocusSection }),
       setCashflowFocusTab: (cashflowFocusTab) => set({ cashflowFocusTab }),
+      setCashflowFocusMonth: (cashflowFocusMonth) => set({ cashflowFocusMonth }),
+      setCashflowFocusTimeframe: (cashflowFocusTimeframe) => set({ cashflowFocusTimeframe }),
       setFocusDocumentId: (focusDocumentId) => set({ focusDocumentId }),
       setDashboardOrder: (order) => {
         const sanitized = sanitizeWidgetIds(order);

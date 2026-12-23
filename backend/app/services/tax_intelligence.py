@@ -435,6 +435,17 @@ def evaluate_tax_core(
     if not is_non_us:
         if niit_thresh_val > 0:
             st, hr = _cliff_status(fed_agi, niit_thresh_val)
+            if fed_agi >= niit_thresh_val and niit_minor == 0:
+                st = "approaching"
+                niit_detail = (
+                    f"MAGI exceeds {_fmt_usd(niit_thresh_val)}, so any new investment income is exposed to 3.8% NIIT (current NIIT $0)."
+                )
+            elif st == "triggered":
+                niit_detail = (
+                    f"3.8% surtax applies to investment income above {_fmt_usd(niit_thresh_val)} MAGI (current NIIT {_fmt_usd(niit_minor)})."
+                )
+            else:
+                niit_detail = f"{_fmt_usd(hr)} MAGI headroom before 3.8% NIIT begins."
             cliff_radar.append(
                 {
                     "id": "niit_38",
@@ -443,11 +454,7 @@ def evaluate_tax_core(
                     "current_minor": fed_agi,
                     "threshold_minor": niit_thresh_val,
                     "headroom_minor": hr,
-                    "detail": (
-                        f"3.8% surtax applies to investment income above {_fmt_usd(niit_thresh_val)} MAGI (current NIIT {_fmt_usd(niit_minor)})."
-                        if st == "triggered"
-                        else f"{_fmt_usd(hr)} MAGI headroom before 3.8% NIIT begins."
-                    ),
+                    "detail": niit_detail,
                 }
             )
         if addl_med_thresh_val > 0:
@@ -547,20 +554,78 @@ def evaluate_tax_core(
             gap_rate = Decimal(fed_ord_bps - 2200) / Decimal("10000")
             shortfall = _round_minor(Decimal(ytd_rsu_bonus_minor) * gap_rate)
             rem_checks = max(1, int(remaining_paychecks_est))
-            w4_extra = shortfall // rem_checks
-            cliff_radar.append(
-                {
-                    "id": "rsu_22pct_withholding_gap",
-                    "label": "RSU / Bonus 22% Supplemental Withholding Gap",
-                    "status": "triggered",
-                    "current_minor": ytd_rsu_bonus_minor,
-                    "threshold_minor": 0,
-                    "headroom_minor": 0,
-                    "estimated_shortfall_minor": shortfall,
-                    "w4_extra_per_paycheck_minor": w4_extra,
-                    "detail": f"Supplemental equity/bonus ({_fmt_usd(ytd_rsu_bonus_minor)}) withheld at 22% vs {fed_ord_bps / 100:.0f}% Federal marginal rate creates ~{_fmt_usd(shortfall)} shortfall (~{_fmt_usd(w4_extra)}/paycheck W-4 Line 4(c)).",
-                }
+            actual_fed_shortfall = max(0, int(fed_balance_due))
+            if proj_fed_withheld > 0:
+                effective_shortfall = min(shortfall, actual_fed_shortfall)
+            else:
+                effective_shortfall = shortfall
+
+            if proj_fed_withheld > 0 and fed_balance_due <= 0:
+                cliff_radar.append(
+                    {
+                        "id": "rsu_22pct_withholding_gap",
+                        "label": "RSU / Bonus 22% Supplemental Withholding Gap",
+                        "status": "below",
+                        "current_minor": ytd_rsu_bonus_minor,
+                        "threshold_minor": 0,
+                        "headroom_minor": 0,
+                        "estimated_shortfall_minor": 0,
+                        "w4_extra_per_paycheck_minor": 0,
+                        "detail": (
+                            f"Supplemental equity/bonus ({_fmt_usd(ytd_rsu_bonus_minor)}) is withheld at 22% vs {fed_ord_bps / 100:.0f}% marginal rate, "
+                            "but your overall projected Federal withholding already covers total liability (no W-4 shortfall)."
+                        ),
+                    }
+                )
+            elif effective_shortfall > 0:
+                w4_extra = effective_shortfall // rem_checks
+                cliff_radar.append(
+                    {
+                        "id": "rsu_22pct_withholding_gap",
+                        "label": "RSU / Bonus 22% Supplemental Withholding Gap",
+                        "status": "triggered",
+                        "current_minor": ytd_rsu_bonus_minor,
+                        "threshold_minor": 0,
+                        "headroom_minor": 0,
+                        "estimated_shortfall_minor": effective_shortfall,
+                        "w4_extra_per_paycheck_minor": w4_extra,
+                        "detail": (
+                            f"Supplemental equity/bonus ({_fmt_usd(ytd_rsu_bonus_minor)}) withheld at 22% vs {fed_ord_bps / 100:.0f}% Federal marginal rate "
+                            f"creates ~{_fmt_usd(effective_shortfall)} shortfall (~{_fmt_usd(w4_extra)}/paycheck W-4 Line 4(c))."
+                        ),
+                    }
+                )
+
+    # Signal-First Cliff Classification: distinguish active/new/approaching cliffs from unchanged baseline surtaxes
+    prior_fed_agi = int(prior_act.get("fed_agi_minor") or 0)
+    for item in cliff_radar:
+        c_status = str(item.get("status") or "")
+        c_thresh = int(item.get("threshold_minor") or 0)
+        c_hr = int(item.get("headroom_minor") or 0)
+        c_id = str(item.get("id") or "")
+        is_new = bool(c_status == "triggered" and prior_fed_agi > 0 and c_thresh > 0 and prior_fed_agi < c_thresh)
+        if prior_fed_agi > 0:
+            is_critical = (c_status == "approaching" and c_hr > 0) or (
+                c_status == "triggered"
+                and (
+                    is_new
+                    or c_id == "ca_1m_safe_harbor"
+                    or (c_id == "rsu_22pct_withholding_gap" and int(item.get("estimated_shortfall_minor") or 0) > 50_000)
+                )
             )
+        else:
+            is_critical = (c_status == "approaching" and c_hr > 0) or (
+                c_status == "triggered"
+                and (
+                    (c_id == "niit_38" and niit_minor > 0)
+                    or (c_id == "addl_medicare_09" and additional_medicare > 0)
+                    or (c_id == "salt_phaseout" and salt_capped_loss > 0)
+                    or c_id in ("ca_1m_safe_harbor", "ca_mhsa_1pct", "ctc_phaseout")
+                    or (c_id == "rsu_22pct_withholding_gap" and int(item.get("estimated_shortfall_minor") or 0) > 50_000)
+                )
+            )
+        item["is_new_this_year"] = is_new
+        item["priority"] = "critical" if is_critical else "reference"
 
     # Form 1040 & State Form Line-by-Line Trace
     federal_lines = [

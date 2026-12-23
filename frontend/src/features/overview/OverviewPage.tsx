@@ -1017,7 +1017,9 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                     <button
                       type="button"
                       onClick={() => {
-                        setCashflowFocusTab('sankey');
+                        useUiStore.getState().setCashflowFocusTab('bars');
+                        useUiStore.getState().setCashflowFocusMonth(cfMonth);
+                        useUiStore.getState().setCashflowFocusTimeframe(cfTimeframe);
                         onNavigate('cashflow');
                       }}
                       aria-label="Expand Cash Flow"
@@ -1092,6 +1094,7 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                       data-testid="overview-cf-modeler-link"
                       onClick={() => {
                         setCashflowFocusTab('model');
+                        useUiStore.getState().setCashflowFocusMonth(cfMonth);
                         onNavigate('cashflow');
                       }}
                       className="text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
@@ -1243,7 +1246,12 @@ export function OverviewPage({ onNavigate }: { onNavigate: (r: NavRoute) => void
                                       <button
                                         key={cat.category_name}
                                         type="button"
-                                        onClick={() => onNavigate('cashflow')}
+                                        onClick={() => {
+                                          useUiStore.getState().setCashflowFocusTab('bars');
+                                          useUiStore.getState().setCashflowFocusMonth(cfMonth);
+                                          useUiStore.getState().setCashflowFocusTimeframe(cfTimeframe);
+                                          onNavigate('cashflow');
+                                        }}
                                         className="w-full text-left space-y-1 cursor-pointer hover:opacity-85"
                                       >
                                         <div className="flex items-center justify-between gap-2 text-xs">

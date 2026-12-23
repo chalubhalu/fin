@@ -173,6 +173,16 @@ async function runViewportAudit(browser, vp) {
     record(vp.name, 'Overview', 'Asset Type -> Holdings switch without empty flash', !emptyFlashed);
     await page.waitForTimeout(250);
 
+    // Home Cash Flow -> Category Bars drilldown
+    const expandCfBtn = page.getByRole('button', { name: 'Expand Cash Flow' });
+    if (await expandCfBtn.isVisible().catch(() => false)) {
+      await expandCfBtn.click();
+      await page.waitForTimeout(350);
+      const barsVisible = await page.getByTestId('cashflow-category-bars').isVisible().catch(() => false);
+      record(vp.name, 'Overview', 'Expand Cash Flow lands on Category Bars', barsVisible);
+      await navTo(page, vp.name, 'Overview');
+    }
+
     // Global Chrome: Notification Bell & Scope
     const bellBtn = page.getByTestId('notifications-bell-btn');
     if (await bellBtn.isVisible().catch(() => false)) {
@@ -270,6 +280,21 @@ async function runViewportAudit(browser, vp) {
     await navTo(page, vp.name, 'Plan');
     await page.waitForTimeout(400);
     await checkLayoutHealth(page, vp.name, 'Plan');
+    const modelingBtn = page.getByTestId('forecast-assumptions-toggle');
+    if (await modelingBtn.isVisible().catch(() => false)) {
+      await modelingBtn.click();
+      await page.waitForTimeout(250);
+      const breakdown = page.getByTestId('forecast-10y-breakdown');
+      if (await breakdown.isVisible().catch(() => false)) {
+        const hasVti = await breakdown.getByText('VTI').isVisible().catch(() => false);
+        record(vp.name, 'Plan', 'Holdings 10Y breakdown renders by default', hasVti);
+        const assetBtn = breakdown.getByRole('button', { name: 'Asset Class' });
+        if (await assetBtn.isVisible().catch(() => false)) {
+          await assetBtn.click();
+          record(vp.name, 'Plan', 'Toggle Holdings -> Asset Class 10Y view', await breakdown.getByText('US & Intl Equities').isVisible().catch(() => false));
+        }
+      }
+    }
 
     // 5. Transactions
     await navTo(page, vp.name, 'Transactions');
@@ -297,6 +322,22 @@ async function runViewportAudit(browser, vp) {
     await navTo(page, vp.name, 'Vault');
     await page.waitForTimeout(400);
     await checkLayoutHealth(page, vp.name, 'Vault');
+    if (vp.name === 'mobile') {
+      const searchBox = await page.getByTestId('vault-search-input').boundingBox().catch(() => null);
+      record(vp.name, 'Vault', 'Mobile search input full-width (>= 280px)', Boolean(searchBox && searchBox.width >= 280), searchBox ? `width=${Math.round(searchBox.width)}px` : 'missing');
+    }
+
+    // 9b. Household
+    await navTo(page, vp.name, 'Household');
+    await page.waitForTimeout(400);
+    await checkLayoutHealth(page, vp.name, 'Household');
+    const demoSection = page.getByTestId('household-demographics-section');
+    if (await demoSection.isVisible().catch(() => false)) {
+      const rawInputsCount = await demoSection.locator('input').count();
+      record(vp.name, 'Household', 'Zero always-open demographics <input> boxes by default', rawInputsCount === 0);
+      await page.getByTestId('edit-demographics-btn').click();
+      record(vp.name, 'Household', 'Clicking Edit opens demographics form cleanly', (await demoSection.locator('input').count()) > 0);
+    }
 
     // 10. Settings
     await navTo(page, vp.name, 'Settings');

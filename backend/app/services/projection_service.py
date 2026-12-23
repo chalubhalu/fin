@@ -141,8 +141,12 @@ def compute_10y_weighted_return(
 ) -> dict[str, Any]:
     """Compute exact Decimal asset-weighted 10-year historical return across holdings & non-investment assets."""
     from app.services.analytics.portfolio import compute_portfolio
+    from app.services.market_data import get_holdings_10y_return_stats
 
     bucket_values: dict[str, int] = {}
+    holding_agg: dict[str, dict[str, Any]] = {}
+    unheld_agg: dict[str, dict[str, Any]] = {}
+
     accounts = [
         a
         for a in db.scalars(scoped_accounts_stmt(ctx, scope))
@@ -164,6 +168,33 @@ def compute_10y_weighted_return(
             held_acc_ids.add(str(aid))
         b_key = _normalize_10y_asset_bucket(h.get("asset_class") or h.get("asset_type"))
         bucket_values[b_key] = bucket_values.get(b_key, 0) + mv
+
+        sym = str(h.get("symbol") or "").strip().upper()
+        if sym:
+            existing = holding_agg.get(sym)
+            if existing is None:
+                holding_agg[sym] = {
+                    "symbol": sym,
+                    "name": str(h.get("name") or sym),
+                    "asset_class": b_key,
+                    "value_minor": mv,
+                }
+            else:
+                existing["value_minor"] += mv
+        else:
+            meta = HISTORICAL_10Y_BENCHMARKS.get(b_key, HISTORICAL_10Y_BENCHMARKS["other"])
+            ukey = f"PROXY:{b_key}"
+            existing_u = unheld_agg.get(ukey)
+            if existing_u is None:
+                unheld_agg[ukey] = {
+                    "symbol": meta["proxy_ticker"],
+                    "name": meta["label"],
+                    "asset_class": b_key,
+                    "value_minor": mv,
+                    "proxy_ticker": meta["proxy_ticker"],
+                }
+            else:
+                existing_u["value_minor"] += mv
 
     for a in accounts:
         if a.id in held_acc_ids:
@@ -194,6 +225,24 @@ def compute_10y_weighted_return(
         else:
             b_key = "other"
         bucket_values[b_key] = bucket_values.get(b_key, 0) + val_minor
+        meta = HISTORICAL_10Y_BENCHMARKS.get(b_key, HISTORICAL_10Y_BENCHMARKS["other"])
+        proxy_t = meta["proxy_ticker"]
+        if cls in ("investment", "retirement", "529", "hsa") and (a.proxy_symbol or "").strip():
+            cand_p = (a.proxy_symbol or "").strip().upper()
+            if cand_p != "CONSTANT":
+                proxy_t = cand_p
+        ukey = f"UNHELD:{b_key}:{proxy_t}"
+        existing_u = unheld_agg.get(ukey)
+        if existing_u is None:
+            unheld_agg[ukey] = {
+                "symbol": "CASH" if b_key == "cash" else proxy_t,
+                "name": meta["label"],
+                "asset_class": b_key,
+                "value_minor": val_minor,
+                "proxy_ticker": proxy_t,
+            }
+        else:
+            existing_u["value_minor"] += val_minor
 
     hist_cagr_bps = _compute_realized_historical_cagr_bps(db, ctx, scope)
     total_assets_minor = sum(bucket_values.values())
@@ -209,6 +258,7 @@ def compute_10y_weighted_return(
             "period_label": HISTORICAL_10Y_PERIOD_LABEL,
             "source_citation": HISTORICAL_10Y_SOURCE_CITATION,
             "weighted_return_10y_bps": eq_contrib + bd_contrib,
+            "benchmark_return_10y_bps": eq_contrib + bd_contrib,
             "weighted_price_return_bps": w_price,
             "weighted_dividend_yield_bps": w_div,
             "historical_cagr_bps": hist_cagr_bps,
@@ -237,6 +287,7 @@ def compute_10y_weighted_return(
                     "contribution_bps": bd_contrib,
                 },
             ],
+            "holdings_breakdown": [],
         }
 
     ordered_items = sorted(bucket_values.items(), key=lambda kv: kv[1], reverse=True)
@@ -268,33 +319,196 @@ def compute_10y_weighted_return(
     if buckets and weight_sum != 10000:
         buckets[0]["weight_bps"] += 10000 - weight_sum
 
-    weighted_num = Decimal(0)
-    weighted_price_num = Decimal(0)
-    weighted_div_num = Decimal(0)
+    bench_num = Decimal(0)
+    bench_price_num = Decimal(0)
+    bench_div_num = Decimal(0)
     for b in buckets:
         b["contribution_bps"] = int(
             (Decimal(b["weight_bps"]) * Decimal(b["return_10y_bps"]) / Decimal(10000)).quantize(
                 Decimal("1"), rounding=ROUND_HALF_EVEN
             )
         )
-        weighted_num += Decimal(b["weight_bps"]) * Decimal(b["return_10y_bps"])
-        weighted_price_num += Decimal(b["weight_bps"]) * Decimal(b["price_return_10y_bps"])
-        weighted_div_num += Decimal(b["weight_bps"]) * Decimal(b["dividend_yield_bps"])
+        bench_num += Decimal(b["weight_bps"]) * Decimal(b["return_10y_bps"])
+        bench_price_num += Decimal(b["weight_bps"]) * Decimal(b["price_return_10y_bps"])
+        bench_div_num += Decimal(b["weight_bps"]) * Decimal(b["dividend_yield_bps"])
 
-    weighted_return_10y_bps = int((weighted_num / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-    weighted_price_return_bps = int((weighted_price_num / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
-    weighted_dividend_yield_bps = int((weighted_div_num / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+    benchmark_return_10y_bps = int((bench_num / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+    benchmark_price_return_bps = int((bench_price_num / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+    benchmark_div_yield_bps = int((bench_div_num / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+
+    # Build actual holdings-based 10Y breakdown (top 8 positions + optional "Other Holdings" rollup)
+    market_symbols = list(holding_agg.keys())
+    stats_map = get_holdings_10y_return_stats(market_symbols) if market_symbols else {}
+    has_actual_holding_data = False
+    raw_rows: list[dict[str, Any]] = []
+
+    for sym, info in holding_agg.items():
+        b_key = info["asset_class"]
+        meta = HISTORICAL_10Y_BENCHMARKS.get(b_key, HISTORICAL_10Y_BENCHMARKS["other"])
+        st = stats_map.get(sym)
+        if st is not None:
+            has_actual_holding_data = True
+            raw_rows.append(
+                {
+                    "symbol": sym,
+                    "name": info["name"],
+                    "asset_class": b_key,
+                    "value_minor": info["value_minor"],
+                    "return_10y_bps": int(st["return_10y_bps"]),
+                    "raw_return_10y_bps": int(st["raw_return_10y_bps"]),
+                    "dividend_yield_bps": int(st["dividend_yield_bps"]),
+                    "source": str(st["source"]),
+                    "proxy_ticker": sym,
+                    "capped": bool(st["capped"]),
+                }
+            )
+        else:
+            raw_rows.append(
+                {
+                    "symbol": sym,
+                    "name": info["name"],
+                    "asset_class": b_key,
+                    "value_minor": info["value_minor"],
+                    "return_10y_bps": int(meta["return_10y_bps"]),
+                    "raw_return_10y_bps": int(meta["return_10y_bps"]),
+                    "dividend_yield_bps": int(meta["dividend_yield_bps"]),
+                    "source": "proxy_fallback",
+                    "proxy_ticker": meta["proxy_ticker"],
+                    "capped": b_key == "crypto",
+                }
+            )
+
+    for u in unheld_agg.values():
+        b_key = u["asset_class"]
+        meta = HISTORICAL_10Y_BENCHMARKS.get(b_key, HISTORICAL_10Y_BENCHMARKS["other"])
+        raw_rows.append(
+            {
+                "symbol": u["symbol"],
+                "name": u["name"],
+                "asset_class": b_key,
+                "value_minor": u["value_minor"],
+                "return_10y_bps": int(meta["return_10y_bps"]),
+                "raw_return_10y_bps": int(meta["return_10y_bps"]),
+                "dividend_yield_bps": int(meta["dividend_yield_bps"]),
+                "source": "proxy_fallback",
+                "proxy_ticker": u["proxy_ticker"],
+                "capped": b_key == "crypto",
+            }
+        )
+
+    raw_rows.sort(key=lambda r: r["value_minor"], reverse=True)
+    if len(raw_rows) > 8:
+        top_rows = raw_rows[:8]
+        rest_rows = raw_rows[8:]
+        rest_val = sum(r["value_minor"] for r in rest_rows)
+        if rest_val > 0:
+            rest_ret = int(
+                (
+                    sum(Decimal(r["value_minor"]) * Decimal(r["return_10y_bps"]) for r in rest_rows)
+                    / Decimal(rest_val)
+                ).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)
+            )
+            rest_raw_ret = int(
+                (
+                    sum(Decimal(r["value_minor"]) * Decimal(r["raw_return_10y_bps"]) for r in rest_rows)
+                    / Decimal(rest_val)
+                ).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)
+            )
+            rest_div = int(
+                (
+                    sum(Decimal(r["value_minor"]) * Decimal(r["dividend_yield_bps"]) for r in rest_rows)
+                    / Decimal(rest_val)
+                ).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN)
+            )
+            top_rows.append(
+                {
+                    "symbol": "OTHER",
+                    "name": "Other Holdings",
+                    "asset_class": "other",
+                    "value_minor": rest_val,
+                    "return_10y_bps": rest_ret,
+                    "raw_return_10y_bps": rest_raw_ret,
+                    "dividend_yield_bps": rest_div,
+                    "source": "proxy_fallback",
+                    "proxy_ticker": "MIX",
+                    "capped": any(r["capped"] for r in rest_rows),
+                }
+            )
+        final_rows = top_rows
+    else:
+        final_rows = raw_rows
+
+    holdings_breakdown: list[dict[str, Any]] = []
+    h_weight_sum = 0
+    for r in final_rows:
+        w_bps = int(
+            (Decimal(r["value_minor"]) * Decimal(10000) / Decimal(total_assets_minor)).quantize(
+                Decimal("1"), rounding=ROUND_HALF_EVEN
+            )
+        )
+        h_weight_sum += w_bps
+        holdings_breakdown.append(
+            {
+                "symbol": r["symbol"],
+                "name": r["name"],
+                "asset_class": r["asset_class"],
+                "value_minor": r["value_minor"],
+                "weight_bps": w_bps,
+                "return_10y_bps": r["return_10y_bps"],
+                "raw_return_10y_bps": r["raw_return_10y_bps"],
+                "dividend_yield_bps": r["dividend_yield_bps"],
+                "contribution_bps": 0,
+                "source": r["source"],
+                "proxy_ticker": r["proxy_ticker"],
+                "capped": r["capped"],
+            }
+        )
+
+    if holdings_breakdown and h_weight_sum != 10000:
+        holdings_breakdown[0]["weight_bps"] += 10000 - h_weight_sum
+
+    h_ret_num = Decimal(0)
+    h_div_num = Decimal(0)
+    for row in holdings_breakdown:
+        row["contribution_bps"] = int(
+            (Decimal(row["weight_bps"]) * Decimal(row["return_10y_bps"]) / Decimal(10000)).quantize(
+                Decimal("1"), rounding=ROUND_HALF_EVEN
+            )
+        )
+        h_ret_num += Decimal(row["weight_bps"]) * Decimal(row["return_10y_bps"])
+        h_div_num += Decimal(row["weight_bps"]) * Decimal(row["dividend_yield_bps"])
+
+    if has_actual_holding_data and holdings_breakdown:
+        weighted_return_10y_bps = int((h_ret_num / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        weighted_dividend_yield_bps = int((h_div_num / Decimal(10000)).quantize(Decimal("1"), rounding=ROUND_HALF_EVEN))
+        weighted_price_return_bps = weighted_return_10y_bps - weighted_dividend_yield_bps
+        basis = "10y_actual_holdings"
+        source_citation = (
+            "Actual portfolio holdings weighted trailing 10Y total return (single holdings capped at 25.0%; unmapped assets use ETF proxy)"
+        )
+    else:
+        weighted_return_10y_bps = benchmark_return_10y_bps
+        weighted_dividend_yield_bps = benchmark_div_yield_bps
+        weighted_price_return_bps = benchmark_price_return_bps
+        basis = "10y_weighted_asset_mix"
+        source_citation = HISTORICAL_10Y_SOURCE_CITATION
+
     return {
-        "basis": "10y_weighted_asset_mix",
+        "basis": basis,
         "period_label": HISTORICAL_10Y_PERIOD_LABEL,
-        "source_citation": HISTORICAL_10Y_SOURCE_CITATION,
+        "source_citation": source_citation,
         "weighted_return_10y_bps": weighted_return_10y_bps,
+        "benchmark_return_10y_bps": benchmark_return_10y_bps,
         "weighted_price_return_bps": weighted_price_return_bps,
         "weighted_dividend_yield_bps": weighted_dividend_yield_bps,
         "historical_cagr_bps": hist_cagr_bps,
         "total_assets_minor": total_assets_minor,
         "buckets": buckets,
+        "holdings_breakdown": holdings_breakdown,
     }
+
+
+compute_historical_10y_portfolio_return = compute_10y_weighted_return
 
 # Federal Reserve Survey of Consumer Finances (SCF) US Household Net Worth Percentiles (in minor cents)
 _FED_SCF_BRACKETS: list[tuple[str, int, int, int, int, int, int, int, int, int, int]] = [

@@ -66,6 +66,7 @@ export function HouseholdPage({ session }: { session: AuthMeResponse }) {
     { id?: string | undefined; name: string; birth_year: string; relationship: string }[]
   >([]);
   const [demoStatus, setDemoStatus] = useState<string | null>(null);
+  const [editingDemographics, setEditingDemographics] = useState(false);
 
   // Rich Profile Editor state (v0.10.0)
   const [editingMember, setEditingMember] = useState<HouseholdMemberDTO | null>(null);
@@ -190,6 +191,7 @@ export function HouseholdPage({ session }: { session: AuthMeResponse }) {
       void queryClient.invalidateQueries({ queryKey: ['household'] });
       void queryClient.invalidateQueries({ queryKey: ['tax'] });
       setDemoStatus('Saved partner ages & dependents.');
+      setEditingDemographics(false);
     },
   });
 
@@ -438,19 +440,6 @@ export function HouseholdPage({ session }: { session: AuthMeResponse }) {
             </div>
           </form>
         )}
-
-        <div
-          className="rounded-lg p-3 text-xs flex items-start gap-2"
-          style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
-        >
-          <Shield className="h-4 w-4 shrink-0 mt-0.5" style={{ color: 'var(--brand-primary)' }} />
-          <span>
-            New accounts default to <strong>Household (Shared)</strong> visibility with a 1-click{' '}
-            <strong>Private</strong> opt-out. Joint (shared) accounts appear in{' '}
-            <strong>Household</strong> view only and are excluded from individual{' '}
-            <strong>Mine</strong> / <strong>Partner</strong> views to prevent double-counting.
-          </span>
-        </div>
       </section>
 
       {/* Joint Duplicate Detection Banner */}
@@ -502,32 +491,48 @@ export function HouseholdPage({ session }: { session: AuthMeResponse }) {
         </section>
       )}
 
-      {/* Partner Ages & Dependents (v0.7.0) */}
+      {/* Family & Dependents */}
       <section
+        data-testid="household-demographics-section"
         className="rounded-[14px] border p-5 space-y-4"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
       >
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-[15px] font-semibold">Partner Ages &amp; Dependents</h3>
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-[15px] font-semibold">Family &amp; Dependents</h3>
             <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Used for dependent tax credits and future retirement / 529 college modeling.
+              Used for tax credits &amp; retirement modeling.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() =>
-              setDependentsDraft((prev) => [
-                ...prev,
-                { name: '', birth_year: '2022', relationship: 'child' },
-              ])
-            }
-            className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Add Dependent</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!editingDemographics && (
+              <button
+                type="button"
+                data-testid="edit-demographics-btn"
+                onClick={() => setEditingDemographics(true)}
+                className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+              >
+                <span>Edit</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="add-dependent-btn"
+              onClick={() => {
+                setEditingDemographics(true);
+                setDependentsDraft((prev) => [
+                  ...prev,
+                  { name: '', birth_year: '2022', relationship: 'child' },
+                ]);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--brand-primary)' }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>+ Add</span>
+            </button>
+          </div>
         </div>
 
         {demoStatus && (
@@ -539,145 +544,209 @@ export function HouseholdPage({ session }: { session: AuthMeResponse }) {
           </div>
         )}
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            setDemoStatus(null);
-            saveDemographics.mutate({
-              partner_ages: Object.entries(partnerBirthYears)
-                .filter(([, yr]) => yr.trim() !== '')
-                .map(([user_id, yr]) => ({ user_id, birth_year: Number(yr) })),
-              dependents: dependentsDraft
-                .filter((d) => d.name.trim() !== '')
-                .map((d) => ({
-                  ...(d.id ? { id: d.id } : {}),
-                  name: d.name.trim(),
-                  birth_year: Number(d.birth_year) || 2022,
-                  relationship: d.relationship,
-                })),
-            });
-          }}
-          className="space-y-3"
-        >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {!editingDemographics ? (
+          <div className="divide-y text-xs" style={{ borderColor: 'var(--border-subtle)' }}>
             {(demographicsQuery.data?.partner_ages ?? []).map((p) => (
-              <div key={p.user_id}>
-                <label className="block text-xs font-medium mb-1">
-                  {p.display_name} Birth Year {p.age != null ? `(Age ${p.age})` : ''}
-                </label>
-                <input
-                  type="number"
-                  min={1920}
-                  max={2026}
-                  placeholder="1990"
-                  value={partnerBirthYears[p.user_id] ?? ''}
-                  onChange={(e) =>
-                    setPartnerBirthYears((prev) => ({ ...prev, [p.user_id]: e.target.value }))
-                  }
-                  className="w-full rounded-lg border px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                  style={{ borderColor: 'var(--border-strong)' }}
-                />
+              <div key={p.user_id} className="py-2.5 flex items-center justify-between gap-2">
+                <span className="font-medium truncate">{p.display_name}</span>
+                <span className="tabular-nums shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                  {p.age != null ? `Age ${p.age}` : 'Age —'}
+                  {p.birth_year ? ` · Born ${p.birth_year}` : ''}
+                </span>
               </div>
             ))}
+            {(demographicsQuery.data?.dependents ?? []).map((dep) => (
+              <div key={dep.id} className="py-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="font-medium truncate">{dep.name}</span>
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[10px] capitalize shrink-0"
+                    style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
+                  >
+                    {dep.relationship}
+                  </span>
+                </div>
+                <span className="tabular-nums shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                  {dep.age != null ? `Age ${dep.age}` : 'Age —'} · Born {dep.birth_year}
+                </span>
+              </div>
+            ))}
+            {(demographicsQuery.data?.dependents?.length ?? 0) === 0 && (
+              <div className="py-2.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                No dependents added yet.
+              </div>
+            )}
           </div>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setDemoStatus(null);
+              saveDemographics.mutate({
+                partner_ages: Object.entries(partnerBirthYears)
+                  .filter(([, yr]) => yr.trim() !== '')
+                  .map(([user_id, yr]) => ({ user_id, birth_year: Number(yr) })),
+                dependents: dependentsDraft
+                  .filter((d) => d.name.trim() !== '')
+                  .map((d) => ({
+                    ...(d.id ? { id: d.id } : {}),
+                    name: d.name.trim(),
+                    birth_year: Number(d.birth_year) || 2022,
+                    relationship: d.relationship,
+                  })),
+              });
+            }}
+            className="space-y-3"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {(demographicsQuery.data?.partner_ages ?? []).map((p) => (
+                <div key={p.user_id}>
+                  <label className="block text-xs font-medium mb-1">
+                    {p.display_name} Birth Year {p.age != null ? `(Age ${p.age})` : ''}
+                  </label>
+                  <input
+                    type="number"
+                    min={1920}
+                    max={2026}
+                    placeholder="1990"
+                    value={partnerBirthYears[p.user_id] ?? ''}
+                    onChange={(e) =>
+                      setPartnerBirthYears((prev) => ({ ...prev, [p.user_id]: e.target.value }))
+                    }
+                    className="w-full rounded-lg border px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                    style={{ borderColor: 'var(--border-strong)' }}
+                  />
+                </div>
+              ))}
+            </div>
 
-          {dependentsDraft.map((dep, idx) => (
-            <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-              <input
-                type="text"
-                placeholder="Dependent Name"
-                value={dep.name}
-                onChange={(e) =>
-                  setDependentsDraft((prev) =>
-                    prev.map((d, i) => (i === idx ? { ...d, name: e.target.value } : d)),
-                  )
-                }
-                className="col-span-5 rounded-lg border px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                style={{ borderColor: 'var(--border-strong)' }}
-              />
-              <input
-                type="number"
-                max={new Date().getFullYear()}
-                placeholder="Birth Year"
-                value={dep.birth_year}
-                onChange={(e) =>
-                  setDependentsDraft((prev) =>
-                    prev.map((d, i) => (i === idx ? { ...d, birth_year: e.target.value } : d)),
-                  )
-                }
-                className="col-span-3 rounded-lg border px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                style={{ borderColor: 'var(--border-strong)' }}
-              />
-              <select
-                value={dep.relationship}
-                onChange={(e) =>
-                  setDependentsDraft((prev) =>
-                    prev.map((d, i) => (i === idx ? { ...d, relationship: e.target.value } : d)),
-                  )
-                }
-                className="col-span-3 rounded-lg border px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+            {dependentsDraft.map((dep, idx) => (
+              <div
+                key={idx}
+                className="rounded-xl border p-3 space-y-2"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
               >
-                <option value="child">Child</option>
-                <option value="dependent">Dependent</option>
-              </select>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    Dependent #{idx + 1}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Remove dependent"
+                    onClick={() => setDependentsDraft((prev) => prev.filter((_, i) => i !== idx))}
+                    className="inline-flex items-center gap-1 text-[11px] cursor-pointer"
+                    style={{ color: 'var(--status-error)' }}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>Remove</span>
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  placeholder="Dependent Name"
+                  value={dep.name}
+                  onChange={(e) =>
+                    setDependentsDraft((prev) =>
+                      prev.map((d, i) => (i === idx ? { ...d, name: e.target.value } : d)),
+                    )
+                  }
+                  className="w-full rounded-lg border px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    max={new Date().getFullYear()}
+                    placeholder="Birth Year"
+                    value={dep.birth_year}
+                    onChange={(e) =>
+                      setDependentsDraft((prev) =>
+                        prev.map((d, i) => (i === idx ? { ...d, birth_year: e.target.value } : d)),
+                      )
+                    }
+                    className="w-full rounded-lg border px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                    style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                  />
+                  <select
+                    value={dep.relationship}
+                    onChange={(e) =>
+                      setDependentsDraft((prev) =>
+                        prev.map((d, i) => (i === idx ? { ...d, relationship: e.target.value } : d)),
+                      )
+                    }
+                    className="w-full rounded-lg border px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                    style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
+                  >
+                    <option value="child">Child</option>
+                    <option value="dependent">Dependent</option>
+                  </select>
+                </div>
+              </div>
+            ))}
+
+            <div className="flex justify-end gap-2">
               <button
                 type="button"
-                aria-label="Remove dependent"
-                onClick={() => setDependentsDraft((prev) => prev.filter((_, i) => i !== idx))}
-                className="col-span-1 p-1.5 cursor-pointer"
-                style={{ color: 'var(--status-error)' }}
+                onClick={() => setEditingDemographics(false)}
+                className="rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer"
+                style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                Cancel
+              </button>
+              <button
+                type="submit"
+                data-testid="save-demographics-btn"
+                className="rounded-lg px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                style={{ backgroundColor: 'var(--brand-primary)' }}
+              >
+                Save
               </button>
             </div>
-          ))}
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              data-testid="save-demographics-btn"
-              className="rounded-lg px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
-              style={{ backgroundColor: 'var(--brand-primary)' }}
-            >
-              Save Demographics
-            </button>
-          </div>
-        </form>
+          </form>
+        )}
       </section>
 
-      {/* Account Ownership & Visibility Matrix */}
+      {/* Household Accounts */}
       <section
         className="rounded-[14px] border p-5 space-y-3"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
       >
-        <h3 className="text-[15px] font-semibold">Account Ownership &amp; Visibility Matrix</h3>
+        <h3 className="text-[15px] font-semibold">Household Accounts</h3>
         <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-          {(accountsQuery.data?.accounts ?? []).map((acct) => (
-            <div key={acct.id} className="py-3 flex items-center justify-between text-sm">
-              <div>
-                <div className="font-medium">{acct.name}</div>
-                <div className="text-xs capitalize" style={{ color: 'var(--text-muted)' }}>
-                  {acct.ownership_scope === 'shared'
-                    ? 'Joint · Household view only'
-                    : `Individual · ${acct.visibility}`}
+          {(accountsQuery.data?.accounts ?? []).map((acct) => {
+            const ownershipLabel =
+              acct.ownership_scope === 'shared'
+                ? 'Joint'
+                : acct.visibility === 'private'
+                  ? 'Private'
+                  : 'Shared';
+            return (
+              <div key={acct.id} className="py-2.5 flex items-center justify-between gap-2 text-sm min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-medium truncate">{acct.name}</span>
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0"
+                    style={{ backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-secondary)' }}
+                  >
+                    {ownershipLabel}
+                  </span>
+                </div>
+                <div
+                  className="font-semibold tabular-nums shrink-0"
+                  style={{ color: acct.is_liability ? 'var(--fin-loss)' : undefined }}
+                >
+                  <SensitiveValue
+                    kind="money"
+                    amountMinor={
+                      acct.is_liability
+                        ? -Math.abs(acct.current_balance_minor)
+                        : acct.current_balance_minor
+                    }
+                  />
                 </div>
               </div>
-              <div
-                className="font-semibold tabular-nums"
-                style={{ color: acct.is_liability ? 'var(--fin-loss)' : undefined }}
-              >
-                <SensitiveValue
-                  kind="money"
-                  amountMinor={
-                    acct.is_liability
-                      ? -Math.abs(acct.current_balance_minor)
-                      : acct.current_balance_minor
-                  }
-                />
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 
@@ -781,30 +850,6 @@ export function HouseholdPage({ session }: { session: AuthMeResponse }) {
                   value={profBirthYear}
                   onChange={(e) => setProfBirthYear(e.target.value)}
                 />
-                <Select
-                  label="Employment Status"
-                  value={profEmpStatus}
-                  onChange={(e) => setProfEmpStatus(e.target.value)}
-                >
-                  <option value="employed">Employed</option>
-                  <option value="self_employed">Self-Employed</option>
-                  <option value="business_owner">Business Owner</option>
-                  <option value="retired">Retired</option>
-                  <option value="student">Student</option>
-                  <option value="other">Other</option>
-                </Select>
-                <TextInput
-                  label="Employer"
-                  placeholder="Acme Corp"
-                  value={profEmployer}
-                  onChange={(e) => setProfEmployer(e.target.value)}
-                />
-                <TextInput
-                  label="Job Title"
-                  placeholder="Staff Engineer"
-                  value={profTitle}
-                  onChange={(e) => setProfTitle(e.target.value)}
-                />
                 <CurrencyInput
                   label="Annual Compensation"
                   placeholder="0"
@@ -818,13 +863,45 @@ export function HouseholdPage({ session }: { session: AuthMeResponse }) {
                   value={profRetireAge}
                   onChange={(e) => setProfRetireAge(e.target.value)}
                 />
-                <TextInput
-                  label="Notes"
-                  placeholder="Optional bio or goals"
-                  value={profNotes}
-                  onChange={(e) => setProfNotes(e.target.value)}
-                />
               </div>
+
+              <details className="rounded-xl border p-3" style={{ borderColor: 'var(--border-subtle)' }}>
+                <summary className="text-xs font-medium cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                  Work &amp; notes (optional)
+                </summary>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
+                  <Select
+                    label="Employment Status"
+                    value={profEmpStatus}
+                    onChange={(e) => setProfEmpStatus(e.target.value)}
+                  >
+                    <option value="employed">Employed</option>
+                    <option value="self_employed">Self-Employed</option>
+                    <option value="business_owner">Business Owner</option>
+                    <option value="retired">Retired</option>
+                    <option value="student">Student</option>
+                    <option value="other">Other</option>
+                  </Select>
+                  <TextInput
+                    label="Employer"
+                    placeholder="Acme Corp"
+                    value={profEmployer}
+                    onChange={(e) => setProfEmployer(e.target.value)}
+                  />
+                  <TextInput
+                    label="Job Title"
+                    placeholder="Staff Engineer"
+                    value={profTitle}
+                    onChange={(e) => setProfTitle(e.target.value)}
+                  />
+                  <TextInput
+                    label="Notes"
+                    placeholder="Optional bio or goals"
+                    value={profNotes}
+                    onChange={(e) => setProfNotes(e.target.value)}
+                  />
+                </div>
+              </details>
 
               <div className="flex justify-end gap-2 pt-2">
                 <Button variant="secondary" size="sm" onClick={() => setEditingMember(null)}>

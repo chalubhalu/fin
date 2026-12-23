@@ -103,6 +103,7 @@ export function DocumentsPage({
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const autoUploadingRef = useRef(false);
+  const vaultFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const accountsQuery = useQuery({
     queryKey: ['accounts', 'household'],
@@ -497,39 +498,76 @@ export function DocumentsPage({
                     {ins.detail}
                   </div>
                 </div>
-                {(ins.action_kind === 'ask_advisor' || ins.advisor_prompt) && onNavigate ? (
-                  <button
-                    type="button"
-                    data-testid={`vault-insight-ask-${ins.id}`}
-                    onClick={() => {
-                      setPendingAdvisorPrompt(
-                        ins.advisor_prompt ??
-                          `Help me review this vault insight: ${ins.title}. ${ins.detail}`,
-                      );
-                      onNavigate('advisor');
-                    }}
-                    className="self-start rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
-                    style={{
-                      borderColor: 'var(--brand-primary)',
-                      backgroundColor: 'var(--brand-subtle)',
-                      color: 'var(--brand-primary)',
-                    }}
-                  >
-                    {ins.action_label}
-                  </button>
-                ) : ins.action_kind === 'open_document' && ins.document_id ? (
-                  <button
-                    type="button"
-                    onClick={() => setPreviewDocId(ins.document_id ?? null)}
-                    className="self-start rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
-                    style={{
-                      borderColor: 'var(--border-subtle)',
-                      color: 'var(--brand-primary)',
-                    }}
-                  >
-                    {ins.action_label}
-                  </button>
-                ) : null}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {ins.id === 'vault-unrouted-statements' && unroutedDocs.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="vault-insight-analyze-btn"
+                      disabled={reanalyzeAll.isPending}
+                      onClick={() => reanalyzeAll.mutate()}
+                      className="rounded-full px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                      style={{ backgroundColor: 'var(--brand-primary)' }}
+                    >
+                      {reanalyzeAll.isPending ? 'Analyzing…' : 'Analyze & Incorporate'}
+                    </button>
+                  )}
+                  {(ins.action_kind === 'ask_advisor' || ins.advisor_prompt) && onNavigate ? (
+                    <button
+                      type="button"
+                      data-testid={`vault-insight-ask-${ins.id}`}
+                      onClick={() => {
+                        setPendingAdvisorPrompt(
+                          ins.advisor_prompt ??
+                            `Help me review this vault insight: ${ins.title}. ${ins.detail}`,
+                        );
+                        onNavigate('advisor');
+                      }}
+                      className="rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                      style={{
+                        borderColor: 'var(--brand-primary)',
+                        backgroundColor: 'var(--brand-subtle)',
+                        color: 'var(--brand-primary)',
+                      }}
+                    >
+                      {ins.action_label}
+                    </button>
+                  ) : ins.action_kind === 'upload' ? (
+                    <button
+                      type="button"
+                      data-testid={`vault-insight-upload-${ins.id}`}
+                      onClick={() => vaultFileInputRef.current?.click()}
+                      className="rounded-full px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                      style={{ backgroundColor: 'var(--brand-primary)' }}
+                    >
+                      {ins.action_label || 'Upload Paystub'}
+                    </button>
+                  ) : ins.action_kind === 'open_document' && ins.document_id ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewDocId(ins.document_id ?? null)}
+                      className="rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--brand-primary)',
+                      }}
+                    >
+                      {ins.action_label}
+                    </button>
+                  ) : null}
+                  {(ins.id === 'vault-missing-prior-return' || ins.id === 'vault-stale-statement') && (
+                    <button
+                      type="button"
+                      onClick={() => vaultFileInputRef.current?.click()}
+                      className="rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      Upload
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -644,6 +682,7 @@ export function DocumentsPage({
               PDF · XLSX · CSV
             </span>
             <input
+              ref={vaultFileInputRef}
               type="file"
               multiple
               accept=".pdf,.xlsx,.csv,.tsv,.docx,.txt,.md,.json,.html,.htm,.ofx,.qfx,.png,.jpg,.jpeg,.webp,.gif,.heic,.tiff,.bmp"
@@ -712,6 +751,19 @@ export function DocumentsPage({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    loading={reanalyzeAll.isPending}
+                    onClick={() => reanalyzeAll.mutate()}
+                    data-testid="reanalyze-all-btn"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${reanalyzeAll.isPending ? 'animate-spin' : ''}`} />
+                    <span>Re-analyze All</span>
+                  </Button>
+                </div>
                 <SegmentedControl
                   ariaLabel="Document visibility"
                   value={uploadVisibility}
@@ -817,43 +869,45 @@ export function DocumentsPage({
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {unroutedDocs.length > 0 && (insightsQuery.data?.insights.length ?? 0) > 0 && (
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              loading={reanalyzeAll.isPending}
-              onClick={() => reanalyzeAll.mutate()}
-              data-testid="analyze-incorporate-btn"
-            >
-              Analyze &amp; Incorporate ({unroutedDocs.length})
-            </Button>
-          )}
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            loading={reanalyzeAll.isPending}
-            onClick={() => reanalyzeAll.mutate()}
-            data-testid="reanalyze-all-btn"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${reanalyzeAll.isPending ? 'animate-spin' : ''}`} />
-            <span>Re-analyze All</span>
-          </Button>
-          <div className="relative flex-1 sm:w-48">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto shrink-0">
+          {unroutedDocs.length > 0 &&
+            !(insightsQuery.data?.insights ?? []).some((i) => i.id === 'vault-unrouted-statements') && (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={reanalyzeAll.isPending}
+                onClick={() => reanalyzeAll.mutate()}
+                data-testid="analyze-incorporate-btn"
+              >
+                Analyze &amp; Incorporate ({unroutedDocs.length})
+              </Button>
+            )}
+          <div className="relative w-full sm:w-56">
             <Search
               className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2"
               style={{ color: 'var(--text-muted)' }}
             />
             <input
               type="text"
+              data-testid="vault-search-input"
               value={searchQ}
               onChange={(e) => setSearchQ(e.target.value)}
-              placeholder="Filter documents..."
-              className="w-full rounded-lg border pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+              placeholder="Search Vault…"
+              className="w-full min-h-[40px] sm:min-h-0 rounded-lg border pl-8 pr-8 py-2 sm:py-1.5 text-sm sm:text-xs text-slate-900 dark:text-slate-100"
               style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
             />
+            {searchQ && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setSearchQ('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                ×
+              </button>
+            )}
           </div>
         </div>
       </div>

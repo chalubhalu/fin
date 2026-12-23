@@ -60,15 +60,29 @@ export function CashflowPage({
   const privacyMode = useUiStore((s) => s.privacyMode);
   const cashflowFocusSection = useUiStore((s) => s.cashflowFocusSection);
   const cashflowFocusTab = useUiStore((s) => s.cashflowFocusTab);
+  const cashflowFocusMonth = useUiStore((s) => s.cashflowFocusMonth);
+  const cashflowFocusTimeframe = useUiStore((s) => s.cashflowFocusTimeframe);
   const setCashflowFocusTab = useUiStore((s) => s.setCashflowFocusTab);
+  const setCashflowFocusMonth = useUiStore((s) => s.setCashflowFocusMonth);
+  const setCashflowFocusTimeframe = useUiStore((s) => s.setCashflowFocusTimeframe);
   const queryClient = useQueryClient();
-  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [month, setMonth] = useState(
+    () => cashflowFocusMonth ?? new Date().toISOString().slice(0, 7),
+  );
   const [viz, setViz] = useState<CashflowWorkspaceTab>(
     () => externalTab ?? cashflowFocusTab ?? 'model',
   );
   const prevExternalTabRef = useRef<'transactions' | 'calendar' | null>(externalTab);
-  const [spendPeriod, setSpendPeriod] = useState<'monthly' | 'quarterly' | 'annual'>('monthly');
-  const [cfTimeframe, setCfTimeframe] = useState<'1m' | '3m' | '6m' | '1y' | 'plan'>('1m');
+  const [spendPeriod, setSpendPeriod] = useState<'monthly' | 'quarterly' | 'annual'>(() =>
+    cashflowFocusTimeframe === '3m'
+      ? 'quarterly'
+      : cashflowFocusTimeframe === '1y'
+        ? 'annual'
+        : 'monthly',
+  );
+  const [cfTimeframe, setCfTimeframe] = useState<'1m' | '3m' | '6m' | '1y' | 'plan'>(
+    () => cashflowFocusTimeframe ?? '1m',
+  );
   const [networkTimeframe, setNetworkTimeframe] = useState<'1m' | '3m' | '6m' | '1y'>('1m');
 
   useEffect(() => {
@@ -92,6 +106,27 @@ export function CashflowPage({
       setCashflowFocusTab(null);
     }
   }, [cashflowFocusTab, setCashflowFocusTab]);
+
+  useEffect(() => {
+    if (cashflowFocusMonth) {
+      setMonth(cashflowFocusMonth);
+      setCashflowFocusMonth(null);
+    }
+  }, [cashflowFocusMonth, setCashflowFocusMonth]);
+
+  useEffect(() => {
+    if (cashflowFocusTimeframe) {
+      setCfTimeframe(cashflowFocusTimeframe);
+      setSpendPeriod(
+        cashflowFocusTimeframe === '3m'
+          ? 'quarterly'
+          : cashflowFocusTimeframe === '1y'
+            ? 'annual'
+            : 'monthly',
+      );
+      setCashflowFocusTimeframe(null);
+    }
+  }, [cashflowFocusTimeframe, setCashflowFocusTimeframe]);
   const [includeTransfers, setIncludeTransfers] = useState(false);
 
   // Budget Target Editor Modal state

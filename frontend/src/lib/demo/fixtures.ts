@@ -1474,7 +1474,7 @@ export const INITIAL_VAULT_BACKUPS: VaultBackupEntry[] = [
     created_at: new Date(Date.now() - 86_400_000).toISOString(),
     size_bytes: 1_245_184,
     db_sha256: '7f4c9a1e2b8d5f0a3c6e9b1d4f7a2c5e8b0d3f6a9c2e5b8d1f4a7c0e3b6d9f2a',
-    app_version: '3.23.7',
+    app_version: '3.23.8',
     encrypted_verified: true,
   },
 ];

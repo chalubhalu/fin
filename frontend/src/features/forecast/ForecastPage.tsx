@@ -177,6 +177,7 @@ export function ForecastPage({
   const [inflationPct, setInflationPct] = useState('2.5');
   const [horizonYears, setHorizonYears] = useState('30');
   const [detailedOpen, setDetailedOpen] = useState(false);
+  const [breakdown10yView, setBreakdown10yView] = useState<'holdings' | 'asset_class' | null>(null);
   const [simulatedForecast, setSimulatedForecast] = useState<ForecastResponse | null>(null);
   const simTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [accountEdits, setAccountEdits] = useState<
@@ -957,65 +958,160 @@ export function ForecastPage({
             </div>
 
             {/* 10-Year Historical Return Breakdown */}
-            {historical10y && (
-              <div
-                data-testid="forecast-10y-breakdown"
-                className="rounded-xl border p-3.5 space-y-2.5"
-                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-semibold">
-                      10-Year Historical Return Breakdown ({historical10y.period_label})
+            {historical10y && (() => {
+              const hasHoldings10y = (historical10y.holdings_breakdown?.length ?? 0) > 0;
+              const active10yView =
+                breakdown10yView ?? (hasHoldings10y ? 'holdings' : 'asset_class');
+              return (
+                <div
+                  data-testid="forecast-10y-breakdown"
+                  className="rounded-xl border p-3.5 space-y-2.5"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold">
+                        10-Year Historical Return Breakdown ({historical10y.period_label})
+                      </div>
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {hasHoldings10y && historical10y.benchmark_return_10y_bps != null
+                          ? `Holdings 10Y Mix: ${weighted10yPct}% vs Benchmark Proxy: ${(historical10y.benchmark_return_10y_bps / 100).toFixed(1)}%`
+                          : historical10y.source_citation}
+                      </div>
                     </div>
-                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      {historical10y.source_citation}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {hasHoldings10y && (
+                        <div
+                          data-testid="forecast-10y-view-toggle"
+                          className="inline-flex rounded-lg p-0.5 border text-[11px]"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-subtle)',
+                          }}
+                        >
+                          {(
+                            [
+                              { id: 'holdings', label: 'Holdings' },
+                              { id: 'asset_class', label: 'Asset Class' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setBreakdown10yView(opt.id)}
+                              className="px-2 py-0.5 rounded-md font-medium cursor-pointer"
+                              style={
+                                active10yView === opt.id
+                                  ? {
+                                      backgroundColor: 'var(--brand-subtle)',
+                                      color: 'var(--brand-primary)',
+                                    }
+                                  : { color: 'var(--text-secondary)' }
+                              }
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="use-10y-mix-btn"
+                        onClick={() => {
+                          const pct = Number((historical10y.weighted_return_10y_bps / 100).toFixed(2));
+                          setUnifiedReturnPct(pct);
+                          setUseUnifiedReturn(true);
+                          triggerSimulate({ unifiedReturnPct: pct, useUnifiedReturn: true });
+                        }}
+                        className="rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer"
+                        style={{
+                          borderColor: 'var(--brand-primary)',
+                          backgroundColor: 'var(--brand-subtle)',
+                          color: 'var(--brand-primary)',
+                        }}
+                      >
+                        Use 10Y Mix ({weighted10yPct}%)
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    data-testid="use-10y-mix-btn"
-                    onClick={() => {
-                      const pct = Number((historical10y.weighted_return_10y_bps / 100).toFixed(2));
-                      setUnifiedReturnPct(pct);
-                      setUseUnifiedReturn(true);
-                      triggerSimulate({ unifiedReturnPct: pct, useUnifiedReturn: true });
-                    }}
-                    className="rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer"
-                    style={{
-                      borderColor: 'var(--brand-primary)',
-                      backgroundColor: 'var(--brand-subtle)',
-                      color: 'var(--brand-primary)',
-                    }}
-                  >
-                    Use 10Y Mix ({weighted10yPct}%)
-                  </button>
-                </div>
 
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs tabular-nums">
-                    <thead>
-                      <tr style={{ color: 'var(--text-muted)' }}>
-                        <th className="text-left py-1 font-medium">Asset Class</th>
-                        <th className="text-left py-1 font-medium">Proxy</th>
-                        <th className="text-right py-1 font-medium">Weight</th>
-                        <th className="text-right py-1 font-medium">10Y CAGR</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {historical10y.buckets.map((b) => (
-                        <tr key={b.asset_class} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                          <td className="py-1 font-medium">{b.label}</td>
-                          <td className="py-1" style={{ color: 'var(--text-secondary)' }}>{b.proxy_ticker}</td>
-                          <td className="py-1 text-right">{formatBpsPercent(b.weight_bps)}</td>
-                          <td className="py-1 text-right font-semibold">{formatBpsPercent(b.return_10y_bps)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                  {active10yView === 'holdings' && hasHoldings10y ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs tabular-nums">
+                        <thead>
+                          <tr style={{ color: 'var(--text-muted)' }}>
+                            <th className="text-left py-1 font-medium">Holding</th>
+                            <th className="text-left py-1 font-medium">Source</th>
+                            <th className="text-right py-1 font-medium">Weight</th>
+                            <th className="text-right py-1 font-medium">10Y CAGR</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(historical10y.holdings_breakdown ?? []).map((h) => {
+                            const sourceLabel =
+                              h.source === 'actual_10y'
+                                ? '10Y Actual'
+                                : h.source === 'reference_10y'
+                                  ? '10Y Ref'
+                                  : `Proxy: ${h.proxy_ticker ?? 'VOO'}`;
+                            return (
+                              <tr key={`${h.symbol}-${h.name}`} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                                <td className="py-1 font-medium">
+                                  <span>{h.symbol}</span>
+                                </td>
+                                <td className="py-1">
+                                  <span
+                                    className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                                    style={{
+                                      backgroundColor: 'var(--bg-surface)',
+                                      color: 'var(--text-secondary)',
+                                    }}
+                                  >
+                                    {sourceLabel}
+                                  </span>
+                                </td>
+                                <td className="py-1 text-right">{formatBpsPercent(h.weight_bps)}</td>
+                                <td className="py-1 text-right font-semibold">
+                                  {formatBpsPercent(h.return_10y_bps)}
+                                  {h.capped && (
+                                    <span className="ml-1 text-[10px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                                      (cap 25%)
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs tabular-nums">
+                        <thead>
+                          <tr style={{ color: 'var(--text-muted)' }}>
+                            <th className="text-left py-1 font-medium">Asset Class</th>
+                            <th className="text-left py-1 font-medium">Proxy</th>
+                            <th className="text-right py-1 font-medium">Weight</th>
+                            <th className="text-right py-1 font-medium">10Y CAGR</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {historical10y.buckets.map((b) => (
+                            <tr key={b.asset_class} className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                              <td className="py-1 font-medium">{b.label}</td>
+                              <td className="py-1" style={{ color: 'var(--text-secondary)' }}>{b.proxy_ticker}</td>
+                              <td className="py-1 text-right">{formatBpsPercent(b.weight_bps)}</td>
+                              <td className="py-1 text-right font-semibold">{formatBpsPercent(b.return_10y_bps)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* US Population Benchmark */}
             {forecast?.us_benchmark && (

@@ -21,6 +21,24 @@ export const Historical10yBucketSchema = z.object({
 });
 export type Historical10yBucket = z.infer<typeof Historical10yBucketSchema>;
 
+export const Historical10yHoldingSchema = z
+  .object({
+    symbol: z.string(),
+    name: z.string(),
+    asset_class: z.string(),
+    value_minor: z.number().int(),
+    weight_bps: z.number().int(),
+    return_10y_bps: z.number().int(),
+    raw_return_10y_bps: z.number().int().optional(),
+    dividend_yield_bps: z.number().int().optional(),
+    contribution_bps: z.number().int(),
+    source: z.string(),
+    proxy_ticker: z.string().nullable().optional(),
+    capped: z.boolean().optional(),
+  })
+  .passthrough();
+export type Historical10yHolding = z.infer<typeof Historical10yHoldingSchema>;
+
 export const Historical10yModelSchema = z.object({
   basis: z.string(),
   period_label: z.string(),
@@ -29,8 +47,10 @@ export const Historical10yModelSchema = z.object({
   weighted_price_return_bps: z.number().int().optional(),
   weighted_dividend_yield_bps: z.number().int().optional(),
   historical_cagr_bps: z.number().int().nullable().optional(),
+  benchmark_return_10y_bps: z.number().int().optional(),
   total_assets_minor: z.number().int(),
   buckets: z.array(Historical10yBucketSchema).default([]),
+  holdings_breakdown: z.array(Historical10yHoldingSchema).optional(),
 });
 export type Historical10yModel = z.infer<typeof Historical10yModelSchema>;
 

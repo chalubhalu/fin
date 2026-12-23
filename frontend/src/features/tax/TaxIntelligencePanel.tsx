@@ -21,6 +21,7 @@ export function TaxIntelligencePanel({
   const [tab, setTab] = useState<'insights' | 'trace'>('insights');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [activeChecklistIdx, setActiveChecklistIdx] = useState<number | null>(null);
+  const [showReferenceCliffs, setShowReferenceCliffs] = useState(false);
   const setPendingAdvisorPrompt = useUiStore((s) => s.setPendingAdvisorPrompt);
 
   const toggle = (key: string) =>
@@ -376,22 +377,32 @@ export function TaxIntelligencePanel({
                     <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                       {(() => {
                         const hsaRem = Math.max(0, util.household_hsa?.hsa_remaining_minor ?? 0);
-                        const allMaxed =
-                          hsaRem === 0 &&
-                          util.per_partner.every((p) => {
-                            const ee401kRem = Math.max(0, p.ee_401k_remaining_minor ?? 0);
-                            const megaRem =
-                              (p.aftertax_401k_minor ?? 0) > 0
-                                ? Math.max(0, (p.remaining_415c_minor ?? 0) - ee401kRem)
-                                : 0;
-                            return ee401kRem === 0 && megaRem === 0;
-                          });
-                        return allMaxed ? (
-                          <span>All eligible accounts maxed</span>
-                        ) : (
+                        let ee401kTotalRem = 0;
+                        let megaTotalRem = 0;
+                        for (const p of util.per_partner) {
+                          const ee401kRem = Math.max(0, p.ee_401k_remaining_minor ?? 0);
+                          const megaRem =
+                            (p.aftertax_401k_minor ?? 0) > 0
+                              ? Math.max(0, (p.remaining_415c_minor ?? 0) - ee401kRem)
+                              : 0;
+                          ee401kTotalRem += ee401kRem;
+                          megaTotalRem += megaRem;
+                        }
+                        if (hsaRem === 0 && ee401kTotalRem === 0 && megaTotalRem === 0) {
+                          return <span>All eligible accounts maxed</span>;
+                        }
+                        const parts: { label: string; amount: number }[] = [];
+                        if (ee401kTotalRem > 0) parts.push({ label: '401(k)', amount: ee401kTotalRem });
+                        if (megaTotalRem > 0) parts.push({ label: 'Mega Backdoor', amount: megaTotalRem });
+                        if (hsaRem > 0) parts.push({ label: 'HSA', amount: hsaRem });
+                        return (
                           <span>
-                            HSA Room:{' '}
-                            <SensitiveValue kind="money" amountMinor={hsaRem} showCents={false} />
+                            {parts.map((pt, idx) => (
+                              <span key={pt.label}>
+                                {idx > 0 ? ' · ' : ''}
+                                {pt.label}: <SensitiveValue kind="money" amountMinor={pt.amount} showCents={false} />
+                              </span>
+                            ))}
                           </span>
                         );
                       })()}
@@ -458,126 +469,175 @@ export function TaxIntelligencePanel({
             </div>
           )}
 
-          {cliffs.length > 0 && (
-            <div className="space-y-2" data-testid="tax-cliff-radar">
-              <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                Threshold &amp; Cliff Radar
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
-                {cliffs.map((c) => {
-                  const badgeStyle =
-                    c.status === 'triggered'
-                      ? { bg: 'var(--status-error-bg)', color: 'var(--status-error)', label: 'Triggered' }
-                      : c.status === 'approaching'
-                        ? { bg: 'var(--status-stale-bg)', color: 'var(--status-stale)', label: 'Approaching' }
-                        : { bg: 'var(--status-fresh-bg)', color: 'var(--status-fresh)', label: 'Below' };
-                  const cliffKey = `cliff-${c.id}`;
-                  const isOpen = Boolean(expanded[cliffKey]);
-                  return (
+          {cliffs.length > 0 && (() => {
+            const criticalCliffs = cliffs.filter((c) => c.priority !== 'reference');
+            const referenceCliffs = cliffs.filter((c) => c.priority === 'reference');
+            const renderCliffCard = (c: (typeof cliffs)[number]) => {
+              const badgeStyle =
+                c.status === 'triggered'
+                  ? { bg: 'var(--status-error-bg)', color: 'var(--status-error)', label: 'Triggered' }
+                  : c.status === 'approaching'
+                    ? { bg: 'var(--status-stale-bg)', color: 'var(--status-stale)', label: 'Approaching' }
+                    : { bg: 'var(--status-fresh-bg)', color: 'var(--status-fresh)', label: 'Below' };
+              const cliffKey = `cliff-${c.id}`;
+              const isOpen = Boolean(expanded[cliffKey]);
+              return (
+                <div
+                  key={c.id}
+                  data-testid={`cliff-${c.id}`}
+                  className="rounded-xl border p-3 space-y-2"
+                  style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggle(cliffKey)}
+                    aria-expanded={isOpen}
+                    className="w-full text-left space-y-1 cursor-pointer"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-semibold leading-snug">
+                        {c.label}
+                        {c.is_new_this_year && c.status === 'triggered' && (
+                          <span
+                            className="ml-1.5 inline-block rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase align-middle"
+                            style={{ backgroundColor: 'var(--brand-subtle)', color: 'var(--brand-primary)' }}
+                          >
+                            NEW
+                          </span>
+                        )}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                          style={{ backgroundColor: badgeStyle.bg, color: badgeStyle.color }}
+                        >
+                          {badgeStyle.label}
+                        </span>
+                        {isOpen ? (
+                          <ChevronDown className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      {c.detail}
+                    </p>
+                  </button>
+                  {isOpen && (
                     <div
-                      key={c.id}
-                      data-testid={`cliff-${c.id}`}
-                      className="rounded-xl border p-3 space-y-2"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-subtle)' }}
+                      data-testid={`cliff-details-${c.id}`}
+                      className="pt-2 border-t space-y-2 text-[11px]"
+                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
                     >
-                      <button
-                        type="button"
-                        onClick={() => toggle(cliffKey)}
-                        aria-expanded={isOpen}
-                        className="w-full text-left space-y-1 cursor-pointer"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold truncate">{c.label}</span>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <span
-                              className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                              style={{ backgroundColor: badgeStyle.bg, color: badgeStyle.color }}
-                            >
-                              {badgeStyle.label}
-                            </span>
-                            {isOpen ? (
-                              <ChevronDown className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
-                            ) : (
-                              <ChevronRight className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
-                            )}
+                      <div className="grid grid-cols-3 gap-1.5 tabular-nums">
+                        <div>
+                          <div>Current</div>
+                          <div className="font-semibold text-[var(--text-primary)]">
+                            <SensitiveValue kind="money" amountMinor={c.current_minor} showCents={false} />
                           </div>
                         </div>
-                        <p className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                          {c.detail}
-                        </p>
-                      </button>
-                      {isOpen && (
-                        <div
-                          data-testid={`cliff-details-${c.id}`}
-                          className="pt-2 border-t space-y-2 text-[11px]"
-                          style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
-                        >
-                          <div className="grid grid-cols-3 gap-1.5 tabular-nums">
-                            <div>
-                              <div>Current</div>
-                              <div className="font-semibold text-[var(--text-primary)]">
-                                <SensitiveValue kind="money" amountMinor={c.current_minor} showCents={false} />
-                              </div>
-                            </div>
-                            <div>
-                              <div>Threshold</div>
-                              <div className="font-semibold text-[var(--text-primary)]">
-                                <SensitiveValue kind="money" amountMinor={c.threshold_minor} showCents={false} />
-                              </div>
-                            </div>
-                            <div>
-                              <div>Headroom</div>
-                              <div className="font-semibold text-[var(--text-primary)]">
-                                <SensitiveValue kind="money" amountMinor={c.headroom_minor} showCents={false} />
-                              </div>
-                            </div>
+                        <div>
+                          <div>Threshold</div>
+                          <div className="font-semibold text-[var(--text-primary)]">
+                            <SensitiveValue kind="money" amountMinor={c.threshold_minor} showCents={false} />
                           </div>
-                          {(c.estimated_shortfall_minor != null || c.w4_extra_per_paycheck_minor != null) && (
-                            <div className="flex flex-wrap gap-3">
-                              {c.estimated_shortfall_minor != null && (
-                                <span>
-                                  Est. Shortfall:{' '}
-                                  <strong className="text-[var(--text-primary)]">
-                                    <SensitiveValue kind="money" amountMinor={c.estimated_shortfall_minor} showCents={false} />
-                                  </strong>
-                                </span>
-                              )}
-                              {c.w4_extra_per_paycheck_minor != null && (
-                                <span>
-                                  W-4 Extra/Paycheck:{' '}
-                                  <strong className="text-[var(--text-primary)]">
-                                    <SensitiveValue kind="money" amountMinor={c.w4_extra_per_paycheck_minor} showCents={false} />
-                                  </strong>
-                                </span>
-                              )}
-                            </div>
+                        </div>
+                        <div>
+                          <div>Headroom</div>
+                          <div className="font-semibold text-[var(--text-primary)]">
+                            <SensitiveValue kind="money" amountMinor={c.headroom_minor} showCents={false} />
+                          </div>
+                        </div>
+                      </div>
+                      {(c.estimated_shortfall_minor != null || c.w4_extra_per_paycheck_minor != null) && (
+                        <div className="flex flex-wrap gap-3">
+                          {c.estimated_shortfall_minor != null && (
+                            <span>
+                              Est. Shortfall:{' '}
+                              <strong className="text-[var(--text-primary)]">
+                                <SensitiveValue kind="money" amountMinor={c.estimated_shortfall_minor} showCents={false} />
+                              </strong>
+                            </span>
                           )}
-                          <div className="flex flex-wrap gap-2 pt-0.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                askAdvisor(
-                                  `Analyze "${c.label}" (${c.status}) for tax year ${taxYear}: ${c.detail} What concrete steps can I take to optimize or mitigate this threshold?`,
-                                )
-                              }
-                              className="rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer"
-                              style={{
-                                borderColor: 'var(--brand-primary)',
-                                backgroundColor: 'var(--brand-subtle)',
-                                color: 'var(--brand-primary)',
-                              }}
-                            >
-                              Ask Advisor →
-                            </button>
-                          </div>
+                          {c.w4_extra_per_paycheck_minor != null && (
+                            <span>
+                              W-4 Extra/Paycheck:{' '}
+                              <strong className="text-[var(--text-primary)]">
+                                <SensitiveValue kind="money" amountMinor={c.w4_extra_per_paycheck_minor} showCents={false} />
+                              </strong>
+                            </span>
+                          )}
                         </div>
                       )}
+                      <div className="flex flex-wrap gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            askAdvisor(
+                              `Analyze "${c.label}" (${c.status}) for tax year ${taxYear}: ${c.detail} What concrete steps can I take to optimize or mitigate this threshold?`,
+                            )
+                          }
+                          className="rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer"
+                          style={{
+                            borderColor: 'var(--brand-primary)',
+                            backgroundColor: 'var(--brand-subtle)',
+                            color: 'var(--brand-primary)',
+                          }}
+                        >
+                          Ask Advisor →
+                        </button>
+                      </div>
                     </div>
-                  );
-                })}
+                  )}
+                </div>
+              );
+            };
+            return (
+              <div className="space-y-2" data-testid="tax-cliff-radar">
+                <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                  Active Cliffs &amp; Critical Shifts
+                </div>
+                {criticalCliffs.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                    {criticalCliffs.map(renderCliffCard)}
+                  </div>
+                ) : (
+                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    No new or approaching tax cliffs this year.
+                  </p>
+                )}
+                {referenceCliffs.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    <button
+                      type="button"
+                      data-testid="toggle-reference-cliffs"
+                      onClick={() => setShowReferenceCliffs((v) => !v)}
+                      aria-expanded={showReferenceCliffs}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer hover:opacity-80"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {showReferenceCliffs ? (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {showReferenceCliffs
+                          ? `Hide ${referenceCliffs.length} unchanged / baseline surtaxes`
+                          : `Show ${referenceCliffs.length} unchanged / baseline surtaxes`}
+                      </span>
+                    </button>
+                    {showReferenceCliffs && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                        {referenceCliffs.map(renderCliffCard)}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {diagnostics.length > 0 && (
             <div className="space-y-2" data-testid="tax-diagnostics-list">

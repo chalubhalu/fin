@@ -119,7 +119,7 @@ def test_10y_weighted_return_empty_and_asset_mix_comparison(tmp_path: Path) -> N
             db.commit()
             ctx = ViewerContext(user_id=user.id, household_id=user.household_id, session_id="s-eq")
             m_eq = compute_10y_weighted_return(db, ctx, "household")
-            assert m_eq["basis"] == "10y_weighted_asset_mix"
+            assert m_eq["basis"] == "10y_actual_holdings"
             assert sum(b["weight_bps"] for b in m_eq["buckets"]) == 10000
             assump = get_assumptions_payload(db, ctx, "household")
             fc = simulate_forecast(db, ctx, "household")

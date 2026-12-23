@@ -929,3 +929,173 @@ def backfill_portfolio_history(
         "snapshots_written": snapshots_written,
         "tickers_priced": len(price_map),
     }
+
+
+# ---------------------------------------------------------------------------
+# Trailing 10Y Holdings Return Stats (v3.23.8) — 24h TTL cache + curated ref
+# ---------------------------------------------------------------------------
+
+_HOLDINGS_10Y_TTL_SECONDS = 86400.0
+_HOLDINGS_10Y_CAP_BPS = 2500
+_HOLDINGS_10Y_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_HOLDINGS_10Y_LOCK = threading.Lock()
+_HOLDINGS_10Y_IN_FLIGHT: set[str] = set()
+
+# Curated trailing 10-year (2016–2025) annualized total-return & dividend-yield reference (integer bps)
+# Format: SYMBOL -> (raw_return_10y_bps, dividend_yield_bps)
+_CURATED_10Y_REFERENCE: dict[str, tuple[int, int]] = {
+    "VOO": (1340, 140),
+    "VTI": (1280, 150),
+    "SPY": (1330, 140),
+    "QQQ": (1860, 60),
+    "VXUS": (720, 300),
+    "BND": (190, 350),
+    "AGG": (190, 350),
+    "SGOV": (220, 420),
+    "VNQ": (540, 400),
+    "SCHD": (1150, 340),
+    "VGT": (2050, 65),
+    "VUG": (1620, 55),
+    "VTV": (1040, 240),
+    "SCHG": (1680, 45),
+    "FXAIX": (1340, 140),
+    "FSKAX": (1280, 150),
+    "VFIAX": (1340, 140),
+    "VTSAX": (1280, 150),
+    "SPAXX": (220, 420),
+    "VMFXX": (220, 420),
+    "AAPL": (2450, 50),
+    "MSFT": (2580, 75),
+    "GOOG": (1890, 20),
+    "GOOGL": (1890, 20),
+    "AMZN": (1980, 0),
+    "NVDA": (6800, 3),
+    "META": (1920, 35),
+    "TSLA": (3400, 0),
+    "BRK.B": (1320, 0),
+    "NFLX": (2450, 0),
+    "AVGO": (3250, 150),
+    "AMD": (3800, 0),
+    "COST": (2050, 55),
+    "JPM": (1650, 220),
+    "UNH": (1580, 150),
+    "V": (1620, 75),
+    "MA": (1820, 60),
+}
+
+
+def _build_holding_10y_entry(
+    symbol: str,
+    raw_return_10y_bps: int,
+    dividend_yield_bps: int,
+    *,
+    years_observed: float,
+    source: str,
+) -> dict[str, Any]:
+    capped = raw_return_10y_bps > _HOLDINGS_10Y_CAP_BPS
+    return {
+        "symbol": symbol,
+        "raw_return_10y_bps": int(raw_return_10y_bps),
+        "return_10y_bps": _HOLDINGS_10Y_CAP_BPS if capped else int(raw_return_10y_bps),
+        "dividend_yield_bps": max(0, int(dividend_yield_bps)),
+        "capped": capped,
+        "years_observed": round(float(years_observed), 2),
+        "source": source,
+    }
+
+
+def _refresh_holdings_10y_background(
+    symbols: list[str],
+    history_fetcher: HistoryFetcher | None = None,
+) -> None:
+    try:
+        fetcher = history_fetcher or default_history_fetcher
+        end_dt = date.today()
+        start_dt = end_dt - timedelta(days=3653)
+        price_map = fetcher(symbols, start_dt, end_dt) or {}
+        now_mono = time.monotonic()
+        for sym in symbols:
+            series = price_map.get(sym) or {}
+            if len(series) < 2:
+                continue
+            d_min = min(series.keys())
+            d_max = max(series.keys())
+            years = (d_max - d_min).days / 365.25
+            if years < 3.0:
+                continue
+            p_start = float(series[d_min])
+            p_end = float(series[d_max])
+            if p_start <= 0 or p_end <= 0:
+                continue
+            cagr = (p_end / p_start) ** (1.0 / years) - 1.0
+            raw_bps = max(-5000, min(15000, int(round(cagr * 10000))))
+            ref = _CURATED_10Y_REFERENCE.get(sym)
+            div_bps = ref[1] if ref else 100
+            entry = _build_holding_10y_entry(
+                sym,
+                raw_bps,
+                div_bps,
+                years_observed=years,
+                source="actual_10y",
+            )
+            with _HOLDINGS_10Y_LOCK:
+                _HOLDINGS_10Y_CACHE[sym] = (now_mono + _HOLDINGS_10Y_TTL_SECONDS, entry)
+    except Exception:
+        pass
+    finally:
+        with _HOLDINGS_10Y_LOCK:
+            for sym in symbols:
+                _HOLDINGS_10Y_IN_FLIGHT.discard(sym)
+
+
+def get_holdings_10y_return_stats(
+    symbols: list[str],
+    *,
+    allow_live_fetch: bool = True,
+    history_fetcher: HistoryFetcher | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Return cached/curated 10Y total-return stats per ticker; trigger non-blocking background refresh for unknown tickers."""
+    norm_syms = list(dict.fromkeys((s or "").strip().upper() for s in symbols if (s or "").strip()))
+    if not norm_syms:
+        return {}
+
+    now_mono = time.monotonic()
+    out: dict[str, dict[str, Any]] = {}
+    to_fetch: list[str] = []
+
+    with _HOLDINGS_10Y_LOCK:
+        for sym in norm_syms:
+            cached = _HOLDINGS_10Y_CACHE.get(sym)
+            if cached is not None and cached[0] > now_mono:
+                out[sym] = dict(cached[1])
+                continue
+            ref = _CURATED_10Y_REFERENCE.get(sym)
+            if ref is not None:
+                entry = _build_holding_10y_entry(
+                    sym,
+                    ref[0],
+                    ref[1],
+                    years_observed=10.0,
+                    source="reference_10y",
+                )
+                _HOLDINGS_10Y_CACHE[sym] = (now_mono + _HOLDINGS_10Y_TTL_SECONDS, entry)
+                out[sym] = dict(entry)
+                continue
+            if (
+                allow_live_fetch
+                and get_configured_quote_provider() != "offline"
+                and _is_market_ticker(sym)
+                and sym not in _HOLDINGS_10Y_IN_FLIGHT
+            ):
+                _HOLDINGS_10Y_IN_FLIGHT.add(sym)
+                to_fetch.append(sym)
+
+    if to_fetch:
+        t = threading.Thread(
+            target=_refresh_holdings_10y_background,
+            args=(to_fetch, history_fetcher),
+            daemon=True,
+        )
+        t.start()
+
+    return out

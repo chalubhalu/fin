@@ -367,6 +367,8 @@ export const TaxCliffItemSchema = z
     id: z.string(),
     label: z.string(),
     status: z.enum(['below', 'approaching', 'triggered']).or(z.string()),
+    priority: z.enum(['critical', 'reference']).optional(),
+    is_new_this_year: z.boolean().optional(),
     current_minor: z.number().int(),
     threshold_minor: z.number().int(),
     headroom_minor: z.number().int(),
