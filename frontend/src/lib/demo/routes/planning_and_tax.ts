@@ -740,13 +740,30 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
     };
   }
 
-  if (pathname === '/api/v1/projections/forecast' || pathname === '/api/v1/projections/simulate') {
+  if (pathname === '/api/v1/projections/forecast') {
     return buildForecastResponse(scope);
+  }
+  if (pathname === '/api/v1/projections/simulate') {
+    let body: Record<string, unknown> = {};
+    try {
+      body = typeof options?.body === 'string' ? JSON.parse(options.body) : ((options?.body as Record<string, unknown>) ?? {});
+    } catch {
+      body = {};
+    }
+    return buildForecastResponse(scope, {
+      benchmark_mode: body['benchmark_mode'] === 'spy' ? 'spy' : 'portfolio',
+      unified_return_bps: typeof body['unified_return_bps'] === 'number' ? body['unified_return_bps'] : undefined,
+      inflation_bps: typeof body['inflation_bps'] === 'number' ? body['inflation_bps'] : undefined,
+      horizon_years: typeof body['horizon_years'] === 'number' ? body['horizon_years'] : undefined,
+      reinvest_dividends: typeof body['reinvest_dividends'] === 'boolean' ? body['reinvest_dividends'] : undefined,
+    });
   }
 
   if (pathname === '/api/v1/projections/monte-carlo') {
+    const benchmarkMode = params.get('benchmark_mode') === 'spy' ? 'spy' : 'portfolio';
     const years = Math.min(40, Math.max(5, Number(params.get('years') ?? '25') || 25));
-    const returnBps = Number(params.get('return_bps') ?? '700') || 700;
+    const defaultReturn = benchmarkMode === 'spy' ? 1330 : 700;
+    const returnBps = Number(params.get('return_bps') ?? String(defaultReturn)) || defaultReturn;
     const inflationBps = Number(params.get('inflation_bps') ?? '280') || 0;
     const reinvestDividends = params.get('reinvest_dividends') !== 'false';
     const scenario = params.get('cashflow_scenario') ?? 'typical';
@@ -759,7 +776,8 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
           : scenario === 'high'
             ? 14_160_000
             : 11_520_000;
-    const effectiveReturnBps = reinvestDividends ? returnBps : Math.max(0, returnBps - 150);
+    const divYieldBps = benchmarkMode === 'spy' ? 140 : 150;
+    const effectiveReturnBps = reinvestDividends ? returnBps : Math.max(0, returnBps - divYieldBps);
     const effectiveRate = effectiveReturnBps / 10000;
     const inflationRate = inflationBps / 10000;
     const { nw } = getScopeTotals(scope);
@@ -805,6 +823,7 @@ export function handlePlanningAndTaxDemoRoute(ctx: DemoRouteContext): unknown {
       scope,
       years,
       simulations: 500,
+      benchmark_mode: benchmarkMode,
       starting_net_worth_minor: nw,
       final_p10_minor: last.p10_minor,
       final_p50_minor: last.p50_minor,

@@ -567,7 +567,10 @@ def validate_forecast_invariants(
     eff_unif = forecast.get("effective_unified_return_bps")
 
     if reinvest is not None and eff_comp is not None and eff_unif is not None:
-        div_yield = max(0, int(hist.get("weighted_dividend_yield_bps") or 0))
+        if forecast.get("benchmark_mode") == "spy" and hist.get("spy_dividend_yield_bps") is not None:
+            div_yield = max(0, int(hist.get("spy_dividend_yield_bps") or 0))
+        else:
+            div_yield = max(0, int(hist.get("weighted_dividend_yield_bps") or 0))
         expected_comp = int(eff_unif) if bool(reinvest) else max(0, int(eff_unif) - div_yield)
         if int(eff_comp) != expected_comp:
             violations.append(

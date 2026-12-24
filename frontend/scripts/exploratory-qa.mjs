@@ -316,6 +316,19 @@ async function runViewportAudit(browser, vp) {
     await navTo(page, vp.name, 'Plan');
     await page.waitForTimeout(400);
     await checkLayoutHealth(page, vp.name, 'Plan');
+    const spyToggleBtn = page.getByTestId('plan-mode-spy');
+    const portToggleBtn = page.getByTestId('plan-mode-portfolio');
+    if (await spyToggleBtn.isVisible().catch(() => false)) {
+      await spyToggleBtn.click();
+      await page.waitForTimeout(300);
+      const hasSpyLabel = await page.getByText(/SPY 10Y/i).isVisible().catch(() => false);
+      await checkLayoutHealth(page, vp.name, 'Plan (SPY mode)');
+      if (await portToggleBtn.isVisible().catch(() => false)) {
+        await portToggleBtn.click();
+        await page.waitForTimeout(250);
+      }
+      record(vp.name, 'Plan', 'Toggle Current Portfolio -> SPY -> Current Portfolio', hasSpyLabel);
+    }
     const modelingBtn = page.getByTestId('forecast-assumptions-toggle');
     if (await modelingBtn.isVisible().catch(() => false)) {
       await modelingBtn.click();

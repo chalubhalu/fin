@@ -171,6 +171,8 @@ export function ForecastPage({
   const [cashflowScenario, setCashflowScenario] = useState<'low' | 'typical' | 'high'>('typical');
   const [useUnifiedReturn, setUseUnifiedReturn] = useState(true);
   const [unifiedReturnPct, setUnifiedReturnPct] = useState(7.0);
+  const [benchmarkMode, setBenchmarkMode] = useState<'portfolio' | 'spy'>('portfolio');
+  const preSpyReturnRef = useRef<number | null>(null);
   const [inflationPct, setInflationPct] = useState('2.5');
   const [horizonYears, setHorizonYears] = useState('30');
   const [detailedOpen, setDetailedOpen] = useState(false);
@@ -232,6 +234,7 @@ export function ForecastPage({
       mcInflationBps,
       reinvestDividends,
       cashflowScenario,
+      benchmarkMode,
     ],
     placeholderData: keepPreviousData,
     queryFn: () => {
@@ -242,6 +245,7 @@ export function ForecastPage({
         inflation_bps: String(mcInflationBps),
         reinvest_dividends: String(reinvestDividends),
         cashflow_scenario: cashflowScenario,
+        benchmark_mode: benchmarkMode,
       });
       return apiRequest(`/api/v1/projections/monte-carlo?${params.toString()}`, {
         schema: MonteCarloResponseSchema,
@@ -301,6 +305,7 @@ export function ForecastPage({
     inflationPct: string;
     horizonYears: string;
     reinvestDividends: boolean;
+    benchmarkMode: 'portfolio' | 'spy';
   }>) => {
     setIsOptimisticPreview(true);
     if (simTimerRef.current) clearTimeout(simTimerRef.current);
@@ -312,6 +317,7 @@ export function ForecastPage({
       const nextInf = overrides?.inflationPct ?? inflationPct;
       const nextHor = overrides?.horizonYears ?? horizonYears;
       const nextDrip = overrides?.reinvestDividends ?? reinvestDividends;
+      const nextBenchmark = overrides?.benchmarkMode ?? benchmarkMode;
       simulateForecast.mutate({
         use_cashflow_savings: nextUseCf,
         cashflow_scenario: nextScen,
@@ -320,6 +326,7 @@ export function ForecastPage({
         inflation_bps: Math.round(Number(nextInf || 0) * 100),
         horizon_years: Number(nextHor || 30),
         reinvest_dividends: nextDrip,
+        benchmark_mode: nextBenchmark,
       });
     }, 150);
   };
@@ -375,7 +382,35 @@ export function ForecastPage({
         ).toFixed(2),
       )
     : 7.0;
-  const divYieldPct = (historical10yModel?.weighted_dividend_yield_bps ?? 150) / 100;
+  const spy10yReturnPct = Number(((historical10yModel?.spy_10y_return_bps ?? 1330) / 100).toFixed(2));
+  const divYieldPct =
+    benchmarkMode === 'spy'
+      ? (historical10yModel?.spy_dividend_yield_bps ?? 140) / 100
+      : (historical10yModel?.weighted_dividend_yield_bps ?? 150) / 100;
+  const switchBenchmarkMode = (next: 'portfolio' | 'spy') => {
+    if (next === benchmarkMode) return;
+    if (next === 'spy') {
+      preSpyReturnRef.current = unifiedReturnPct;
+      setBenchmarkMode('spy');
+      setUnifiedReturnPct(spy10yReturnPct);
+      setUseUnifiedReturn(true);
+      triggerSimulate({
+        benchmarkMode: 'spy',
+        unifiedReturnPct: spy10yReturnPct,
+        useUnifiedReturn: true,
+      });
+    } else {
+      const restored = preSpyReturnRef.current ?? baseRet;
+      setBenchmarkMode('portfolio');
+      setUnifiedReturnPct(restored);
+      setUseUnifiedReturn(true);
+      triggerSimulate({
+        benchmarkMode: 'portfolio',
+        unifiedReturnPct: restored,
+        useUnifiedReturn: true,
+      });
+    }
+  };
   const effectiveGrowthPct = reinvestDividends
     ? unifiedReturnPct
     : Math.max(0, unifiedReturnPct - divYieldPct);
@@ -566,9 +601,50 @@ export function ForecastPage({
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
       >
         <div className="space-y-1">
-          <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-            Projected Net Worth · {heroYear}{' '}
-            {mcInflationBps > 0 ? "(today's dollars)" : '(nominal)'}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+              Projected Net Worth · {heroYear}{' '}
+              {mcInflationBps > 0 ? "(today's dollars)" : '(nominal)'}
+            </div>
+            <div
+              data-testid="forecast-benchmark-toggle"
+              role="group"
+              aria-label="Projection return benchmark"
+              className="inline-flex rounded-lg border p-0.5 text-[11px] font-medium"
+              style={{
+                backgroundColor: 'var(--bg-surface-subtle)',
+                borderColor: 'var(--border-subtle)',
+              }}
+            >
+              <button
+                type="button"
+                data-testid="plan-mode-portfolio"
+                aria-pressed={benchmarkMode === 'portfolio'}
+                onClick={() => switchBenchmarkMode('portfolio')}
+                className="px-2.5 py-1 rounded-md cursor-pointer transition-colors"
+                style={
+                  benchmarkMode === 'portfolio'
+                    ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)', boxShadow: 'var(--shadow-sm)' }
+                    : { color: 'var(--text-secondary)' }
+                }
+              >
+                Current Portfolio
+              </button>
+              <button
+                type="button"
+                data-testid="plan-mode-spy"
+                aria-pressed={benchmarkMode === 'spy'}
+                onClick={() => switchBenchmarkMode('spy')}
+                className="px-2.5 py-1 rounded-md cursor-pointer transition-colors"
+                style={
+                  benchmarkMode === 'spy'
+                    ? { backgroundColor: 'var(--brand-primary)', color: '#fff' }
+                    : { color: 'var(--text-secondary)' }
+                }
+              >
+                SPY
+              </button>
+            </div>
           </div>
           <div
             className="text-[36px] sm:text-[42px] leading-[1.08] font-bold tracking-[-0.03em] tabular-nums"
@@ -589,9 +665,11 @@ export function ForecastPage({
               <span style={{ color: deltaFromTodayMinor >= 0 ? 'var(--fin-gain)' : 'var(--fin-loss)', fontWeight: 600 }}>
                 <SensitiveValue kind="money" amountMinor={deltaFromTodayMinor} signed showCents={false} /> from today
               </span>
-              {weighted10yPct && (
+              {benchmarkMode === 'spy' ? (
+                <span>· SPY 10Y ({spy10yReturnPct.toFixed(1)}%)</span>
+              ) : weighted10yPct ? (
                 <span>· {weighted10yPct}% 10Y mix</span>
-              )}
+              ) : null}
               {monthlySavedMinor !== 0 && (
                 <span>
                   · <SensitiveValue kind="money" amountMinor={monthlySavedMinor} showCents={false} />/mo saved

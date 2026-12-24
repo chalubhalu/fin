@@ -50,6 +50,7 @@ class SimulateRequest(BaseModel):
     inflation_bps: int | None = Field(default=None, ge=0, le=2000)
     horizon_years: int | None = Field(default=None, ge=1, le=60)
     reinvest_dividends: bool = True
+    benchmark_mode: Literal["portfolio", "spy"] = "portfolio"
     account_assumptions: list[AccountAssumptionInput] | None = None
 
 
@@ -101,6 +102,7 @@ def get_projections_monte_carlo(
     reinvest_dividends: bool | None = Query(default=None),
     cashflow_scenario: Literal["low", "typical", "high"] | None = Query(default=None),
     monthly_savings_override_minor: int | None = Query(default=None, ge=-100_000_000, le=100_000_000),
+    benchmark_mode: Literal["portfolio", "spy"] = Query(default="portfolio"),
     ctx: ViewerContext = Depends(get_viewer_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -114,6 +116,7 @@ def get_projections_monte_carlo(
         reinvest_dividends=reinvest_dividends,
         cashflow_scenario=cashflow_scenario,
         monthly_savings_override_minor=monthly_savings_override_minor,
+        benchmark_mode=benchmark_mode,
     )
 
 
@@ -277,4 +280,5 @@ def post_projections_simulate(
         override_unified_return_bps=payload.unified_return_bps,
         override_monthly_savings_minor=payload.monthly_savings_override_minor,
         reinvest_dividends=payload.reinvest_dividends,
+        benchmark_mode=payload.benchmark_mode,
     )

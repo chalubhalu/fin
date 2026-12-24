@@ -1292,14 +1292,34 @@ export function buildCreditSummary(scope: 'household' | 'mine' | 'partner'): Cre
   };
 }
 
-export function buildForecastResponse(scope: 'household' | 'mine' | 'partner'): ForecastResponse {
+export function buildForecastResponse(
+  scope: 'household' | 'mine' | 'partner',
+  opts?: {
+    benchmark_mode?: 'portfolio' | 'spy' | undefined;
+    unified_return_bps?: number | undefined;
+    inflation_bps?: number | undefined;
+    horizon_years?: number | undefined;
+    reinvest_dividends?: boolean | undefined;
+  },
+): ForecastResponse {
   const { nw } = getScopeTotals(scope);
+  const benchmarkMode = opts?.benchmark_mode === 'spy' ? 'spy' : 'portfolio';
+  const horizonYears = Math.min(60, Math.max(1, opts?.horizon_years ?? 25));
+  const inflationBps = opts?.inflation_bps ?? 280;
+  const reinvestDividends = opts?.reinvest_dividends ?? true;
+  const divYieldBps = benchmarkMode === 'spy' ? 140 : 160;
+  const rawReturnBps = opts?.unified_return_bps ?? (benchmarkMode === 'spy' ? 1330 : 700);
+  const effectiveReturnBps = reinvestDividends
+    ? rawReturnBps
+    : Math.max(0, rawReturnBps - divYieldBps);
+  const effectiveRate = effectiveReturnBps / 10000;
+  const inflationRate = inflationBps / 10000;
   const baseYear = new Date().getFullYear();
   const points = [];
   let nominal = nw;
-  for (let i = 0; i <= 25; i += 1) {
+  for (let i = 0; i <= horizonYears; i += 1) {
     const year = baseYear + i;
-    const real = Math.round(nominal / Math.pow(1.028, i));
+    const real = inflationRate > 0 ? Math.round(nominal / Math.pow(1 + inflationRate, i)) : Math.round(nominal);
     points.push({
       year,
       partner_ages: [
@@ -1324,18 +1344,19 @@ export function buildForecastResponse(scope: 'household' | 'mine' | 'partner'): 
             ]
           : [],
     });
-    nominal = nominal * 1.07 + 11_520_000;
+    nominal = nominal * (1 + effectiveRate) + 11_520_000;
   }
   const last = points[points.length - 1]!;
   return {
     status: 'ok',
     scope,
     base_year: baseYear,
-    horizon_years: 25,
-    inflation_bps: 280,
+    horizon_years: horizonYears,
+    inflation_bps: inflationBps,
     starting_net_worth_minor: nw,
     ending_nominal_net_worth_minor: last.nominal_net_worth_minor,
     ending_real_net_worth_minor: last.real_net_worth_minor,
+    benchmark_mode: benchmarkMode,
     points,
     assumptions_summary: {
       use_cashflow_savings: true,
@@ -1357,6 +1378,8 @@ export function buildForecastResponse(scope: 'household' | 'mine' | 'partner'): 
         weighted_price_return_bps: 1050,
         weighted_dividend_yield_bps: 160,
         benchmark_return_10y_bps: 980,
+        spy_10y_return_bps: 1330,
+        spy_dividend_yield_bps: 140,
         total_assets_minor: nw,
         buckets: [
           {

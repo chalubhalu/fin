@@ -245,6 +245,9 @@ def compute_10y_weighted_return(
             existing_u["value_minor"] += val_minor
 
     hist_cagr_bps = _compute_realized_historical_cagr_bps(db, ctx, scope)
+    spy_stats = get_holdings_10y_return_stats(["SPY"], allow_live_fetch=False).get("SPY") or {}
+    spy_10y_return_bps = int(spy_stats.get("return_10y_bps") or 1330)
+    spy_dividend_yield_bps = int(spy_stats.get("dividend_yield_bps") or 140)
     total_assets_minor = sum(bucket_values.values())
     if total_assets_minor <= 0:
         eq_meta = HISTORICAL_10Y_BENCHMARKS["us_equity"]
@@ -259,6 +262,8 @@ def compute_10y_weighted_return(
             "source_citation": HISTORICAL_10Y_SOURCE_CITATION,
             "weighted_return_10y_bps": eq_contrib + bd_contrib,
             "benchmark_return_10y_bps": eq_contrib + bd_contrib,
+            "spy_10y_return_bps": spy_10y_return_bps,
+            "spy_dividend_yield_bps": spy_dividend_yield_bps,
             "weighted_price_return_bps": w_price,
             "weighted_dividend_yield_bps": w_div,
             "historical_cagr_bps": hist_cagr_bps,
@@ -499,6 +504,8 @@ def compute_10y_weighted_return(
         "source_citation": source_citation,
         "weighted_return_10y_bps": weighted_return_10y_bps,
         "benchmark_return_10y_bps": benchmark_return_10y_bps,
+        "spy_10y_return_bps": spy_10y_return_bps,
+        "spy_dividend_yield_bps": spy_dividend_yield_bps,
         "weighted_price_return_bps": weighted_price_return_bps,
         "weighted_dividend_yield_bps": weighted_dividend_yield_bps,
         "historical_cagr_bps": hist_cagr_bps,
@@ -899,8 +906,10 @@ def simulate_forecast(
     override_unified_return_bps: int | None = None,
     override_monthly_savings_minor: int | None = None,
     reinvest_dividends: bool | None = None,
+    benchmark_mode: str = "portfolio",
 ) -> dict[str, Any]:
-    has_overrides = any(
+    eff_benchmark_mode = "spy" if benchmark_mode == "spy" else "portfolio"
+    has_overrides = eff_benchmark_mode != "portfolio" or any(
         x is not None
         for x in (
             override_inflation_bps,
@@ -921,8 +930,10 @@ def simulate_forecast(
             "forecast",
             ctx,
             scope,
-            (id(db.get_bind()), reinvest_dividends),
-            lambda: _simulate_forecast_uncached(db, ctx, scope, reinvest_dividends=reinvest_dividends),
+            (id(db.get_bind()), reinvest_dividends, eff_benchmark_mode),
+            lambda: _simulate_forecast_uncached(
+                db, ctx, scope, reinvest_dividends=reinvest_dividends, benchmark_mode=eff_benchmark_mode
+            ),
         )
     return _simulate_forecast_uncached(
         db,
@@ -937,6 +948,7 @@ def simulate_forecast(
         override_unified_return_bps=override_unified_return_bps,
         override_monthly_savings_minor=override_monthly_savings_minor,
         reinvest_dividends=reinvest_dividends,
+        benchmark_mode=eff_benchmark_mode,
     )
 
 
@@ -954,7 +966,9 @@ def _simulate_forecast_uncached(
     override_unified_return_bps: int | None = None,
     override_monthly_savings_minor: int | None = None,
     reinvest_dividends: bool | None = None,
+    benchmark_mode: str = "portfolio",
 ) -> dict[str, Any]:
+    eff_benchmark_mode = "spy" if benchmark_mode == "spy" else "portfolio"
     override_acc_key = json.dumps(override_accounts, sort_keys=True) if override_accounts is not None else None
     key_prefix = (
         id(db.get_bind()),
@@ -970,6 +984,7 @@ def _simulate_forecast_uncached(
         override_unified_return_bps,
         override_monthly_savings_minor,
         reinvest_dividends,
+        eff_benchmark_mode,
     )
     stamp = _projection_state_stamp(db, ctx.household_id, include_holdings=True)
     cache_key = (*key_prefix, *stamp)
@@ -1028,19 +1043,30 @@ def _simulate_forecast_uncached(
     }
     overrides_map = {str(o["account_id"]): o for o in (override_accounts or [])}
 
-    bounded_10y = max(300, min(1400, int(hist_10y["weighted_return_10y_bps"])))
-    using_10y_mix_default = bool(
-        override_unified_return_bps is None
-        and use_unified_return
-        and ps.unified_return_bps == 700
-    )
-    effective_unified_return_bps = (
-        int(override_unified_return_bps)
-        if override_unified_return_bps is not None
-        else (bounded_10y if using_10y_mix_default else ps.unified_return_bps)
-    )
-    unified_return_bps = effective_unified_return_bps
-    div_yield_bps = max(0, int(hist_10y.get("weighted_dividend_yield_bps") or 0))
+    if eff_benchmark_mode == "spy":
+        use_unified_return = True
+        using_10y_mix_default = False
+        effective_unified_return_bps = (
+            int(override_unified_return_bps)
+            if override_unified_return_bps is not None
+            else int(hist_10y.get("spy_10y_return_bps") or 1330)
+        )
+        unified_return_bps = effective_unified_return_bps
+        div_yield_bps = max(0, int(hist_10y.get("spy_dividend_yield_bps") or 140))
+    else:
+        bounded_10y = max(300, min(1400, int(hist_10y["weighted_return_10y_bps"])))
+        using_10y_mix_default = bool(
+            override_unified_return_bps is None
+            and use_unified_return
+            and ps.unified_return_bps == 700
+        )
+        effective_unified_return_bps = (
+            int(override_unified_return_bps)
+            if override_unified_return_bps is not None
+            else (bounded_10y if using_10y_mix_default else ps.unified_return_bps)
+        )
+        unified_return_bps = effective_unified_return_bps
+        div_yield_bps = max(0, int(hist_10y.get("weighted_dividend_yield_bps") or 0))
 
     alloc_by_account: dict[str, int] = {}
     post_tax_linked_sum = 0
@@ -1335,6 +1361,7 @@ def _simulate_forecast_uncached(
         "status": "needs_setup" if missing else "ready",
         "missing": missing,
         "scope": scope,
+        "benchmark_mode": eff_benchmark_mode,
         "base_year": base_year,
         "horizon_years": horizon_years,
         "inflation_bps": inflation_bps,
@@ -1391,10 +1418,12 @@ def compute_monte_carlo_forecast(
     reinvest_dividends: bool | None = None,
     cashflow_scenario: str | None = None,
     monthly_savings_override_minor: int | None = None,
+    benchmark_mode: str = "portfolio",
 ) -> dict[str, Any]:
     """Deterministic log-normal Monte Carlo Net Worth simulation calibrated from household portfolio & savings."""
     from app.services.read_cache import cached_call
 
+    eff_benchmark_mode = "spy" if benchmark_mode == "spy" else "portfolio"
     horizon = max(1, min(60, int(years)))
     n_sims = max(50, min(2000, int(simulations)))
     cache_extra = (
@@ -1407,6 +1436,7 @@ def compute_monte_carlo_forecast(
         reinvest_dividends,
         cashflow_scenario,
         monthly_savings_override_minor,
+        eff_benchmark_mode,
     )
     return cached_call(
         "monte_carlo",
@@ -1425,6 +1455,7 @@ def compute_monte_carlo_forecast(
             reinvest_dividends=reinvest_dividends,
             cashflow_scenario=cashflow_scenario,
             monthly_savings_override_minor=monthly_savings_override_minor,
+            benchmark_mode=eff_benchmark_mode,
         ),
     )
 
@@ -1451,11 +1482,13 @@ def _compute_monte_carlo_forecast_uncached(
     reinvest_dividends: bool | None = None,
     cashflow_scenario: str | None = None,
     monthly_savings_override_minor: int | None = None,
+    benchmark_mode: str = "portfolio",
 ) -> dict[str, Any]:
     """Milestone-aware, real-dollar, DRIP-aware log-normal Monte Carlo Net Worth simulation."""
     import math
     import random
 
+    eff_benchmark_mode = "spy" if benchmark_mode == "spy" else "portfolio"
     horizon = max(1, min(60, int(years)))
     n_sims = max(50, min(2000, int(simulations)))
     stamp = _projection_state_stamp(db, ctx.household_id, include_holdings=True)
@@ -1472,6 +1505,7 @@ def _compute_monte_carlo_forecast_uncached(
         reinvest_dividends,
         cashflow_scenario,
         monthly_savings_override_minor,
+        eff_benchmark_mode,
     )
     mc_key = (*mc_prefix, *stamp)
     now_ts = time.monotonic()
@@ -1489,6 +1523,7 @@ def _compute_monte_carlo_forecast_uncached(
         override_cashflow_scenario=cashflow_scenario,
         override_monthly_savings_minor=monthly_savings_override_minor,
         reinvest_dividends=reinvest_dividends,
+        benchmark_mode=eff_benchmark_mode,
     )
     starting_nw = max(0, int(sim["starting_net_worth_minor"]))
     assump_sum = sim.get("assumptions_summary") or {}
@@ -1513,9 +1548,13 @@ def _compute_monte_carlo_forecast_uncached(
         for a in allocs
         if (a.get("key") or a.get("asset_type")) in ("us_etfs", "us_stocks", "us_equity", "intl_equity", "crypto")
     )
-    eq_ratio = equity_mv / total_mv if total_mv > 1 else 0.70
-    sigma = max(0.06, min(0.20, 0.05 + 0.12 * eq_ratio))
-    volatility_bps = int(round(sigma * 10000))
+    if eff_benchmark_mode == "spy":
+        sigma = 0.155
+        volatility_bps = 1550
+    else:
+        eq_ratio = equity_mv / total_mv if total_mv > 1 else 0.70
+        sigma = max(0.06, min(0.20, 0.05 + 0.12 * eq_ratio))
+        volatility_bps = int(round(sigma * 10000))
 
     base_year = int(sim["base_year"])
     sim_points = sim.get("points") or []
@@ -1622,6 +1661,7 @@ def _compute_monte_carlo_forecast_uncached(
 
     result = {
         "scope": scope,
+        "benchmark_mode": eff_benchmark_mode,
         "years": horizon,
         "simulations": n_sims,
         "starting_net_worth_minor": starting_nw,

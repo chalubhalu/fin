@@ -48,6 +48,8 @@ export const Historical10yModelSchema = z.object({
   weighted_dividend_yield_bps: z.number().int().optional(),
   historical_cagr_bps: z.number().int().nullable().optional(),
   benchmark_return_10y_bps: z.number().int().optional(),
+  spy_10y_return_bps: z.number().int().optional(),
+  spy_dividend_yield_bps: z.number().int().optional(),
   total_assets_minor: z.number().int(),
   buckets: z.array(Historical10yBucketSchema).default([]),
   holdings_breakdown: z.array(Historical10yHoldingSchema).optional(),
@@ -198,6 +200,7 @@ export const ForecastResponseSchema = z.object({
   reinvest_dividends: z.boolean().optional(),
   projected_reinvested_dividends_minor: z.number().int().optional(),
   annual_dividend_income_minor: z.number().int().optional(),
+  benchmark_mode: z.enum(['portfolio', 'spy']).optional(),
 });
 export type ForecastResponse = z.infer<typeof ForecastResponseSchema>;
 
@@ -478,6 +481,7 @@ export const MonteCarloResponseSchema = z
     inflation_bps: z.number().int().optional(),
     volatility_bps: z.number().int().optional(),
     reinvest_dividends: z.boolean().optional(),
+    benchmark_mode: z.enum(['portfolio', 'spy']).optional(),
   })
   .passthrough();
 export type MonteCarloResponse = z.infer<typeof MonteCarloResponseSchema>;
