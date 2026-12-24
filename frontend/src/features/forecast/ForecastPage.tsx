@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Area,
@@ -164,7 +164,6 @@ export function ForecastPage({
   const [assumptionsOpen, setAssumptionsOpen] = useState(false);
   const [reinvestDividends, setReinvestDividends] = useState(true);
   const [hoveredForecastPoint, setHoveredForecastPoint] = useState<ForecastPoint | null>(null);
-  const [isOptimisticPreview, setIsOptimisticPreview] = useState(false);
 
   // Simplified Slider Assumptions state (v0.12.0)
   const [useCashflowSavings, setUseCashflowSavings] = useState(true);
@@ -172,13 +171,19 @@ export function ForecastPage({
   const [useUnifiedReturn, setUseUnifiedReturn] = useState(true);
   const [unifiedReturnPct, setUnifiedReturnPct] = useState(7.0);
   const [benchmarkMode, setBenchmarkMode] = useState<'portfolio' | 'spy'>('portfolio');
+  const benchmarkModeRef = useRef<'portfolio' | 'spy'>('portfolio');
+  benchmarkModeRef.current = benchmarkMode;
   const preSpyReturnRef = useRef<number | null>(null);
+  const lastAssumptionsSigRef = useRef<string | null>(null);
+  const prevScopeRef = useRef(scope);
   const [inflationPct, setInflationPct] = useState('2.5');
   const [horizonYears, setHorizonYears] = useState('30');
   const [detailedOpen, setDetailedOpen] = useState(false);
   const [breakdown10yView, setBreakdown10yView] = useState<'holdings' | 'asset_class' | null>(null);
   const [simulatedForecast, setSimulatedForecast] = useState<ForecastResponse | null>(null);
   const simTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const simRequestSeqRef = useRef(0);
+  const simCacheRef = useRef<Map<string, ForecastResponse>>(new Map());
   const [accountEdits, setAccountEdits] = useState<
     Record<string, { returnPct: string; monthlyContrib: string }>
   >({});
@@ -256,12 +261,35 @@ export function ForecastPage({
   useEffect(() => {
     const a = assumptionsQuery.data;
     if (!a) return;
+    const sig = JSON.stringify({
+      use_cashflow_savings: a.use_cashflow_savings,
+      cashflow_scenario: a.cashflow_scenario,
+      use_unified_return: a.use_unified_return,
+      effective_unified_return_bps: a.effective_unified_return_bps ?? null,
+      unified_return_bps: a.unified_return_bps,
+      inflation_bps: a.inflation_bps,
+      horizon_years: a.horizon_years,
+      reinvest_dividends: a.reinvest_dividends ?? null,
+      account_assumptions: a.account_assumptions.map((acc) => ({
+        account_id: acc.account_id,
+        expected_annual_return_bps: acc.expected_annual_return_bps,
+        monthly_contribution_minor: acc.monthly_contribution_minor,
+      })),
+    });
+    if (sig === lastAssumptionsSigRef.current) return;
+    lastAssumptionsSigRef.current = sig;
+
+    const nextPortfolioReturnPct = Number(
+      (((a.effective_unified_return_bps ?? a.unified_return_bps)) / 100).toFixed(2),
+    );
     setUseCashflowSavings(a.use_cashflow_savings);
     setCashflowScenario(a.cashflow_scenario);
-    setUseUnifiedReturn(a.use_unified_return);
-    setUnifiedReturnPct(
-      Number((((a.effective_unified_return_bps ?? a.unified_return_bps)) / 100).toFixed(2)),
-    );
+    if (benchmarkModeRef.current === 'spy') {
+      preSpyReturnRef.current = nextPortfolioReturnPct;
+    } else {
+      setUseUnifiedReturn(a.use_unified_return);
+      setUnifiedReturnPct(nextPortfolioReturnPct);
+    }
     setInflationPct((a.inflation_bps / 100).toFixed(2));
     setHorizonYears(String(a.horizon_years));
     if (a.reinvest_dividends !== undefined) {
@@ -277,27 +305,44 @@ export function ForecastPage({
     setAccountEdits(map);
   }, [assumptionsQuery.data]);
 
+  useEffect(() => {
+    return () => {
+      if (simTimerRef.current) clearTimeout(simTimerRef.current);
+    };
+  }, []);
+
   const invalidateProj = () => {
+    if (simTimerRef.current) clearTimeout(simTimerRef.current);
+    simRequestSeqRef.current += 1;
+    simCacheRef.current.clear();
+    lastAssumptionsSigRef.current = null;
     setSimulatedForecast(null);
+    setHoveredForecastPoint(null);
     void queryClient.invalidateQueries({ queryKey: ['projections'] });
     void queryClient.invalidateQueries({ queryKey: ['advisor'] });
   };
 
   const simulateForecast = useMutation({
-    mutationFn: (body: unknown) =>
-      apiRequest(`/api/v1/projections/simulate?scope=${scope}`, {
+    mutationFn: (vars: {
+      seq: number;
+      cacheKey: string;
+      scope: string;
+      body: Record<string, unknown>;
+    }) =>
+      apiRequest(`/api/v1/projections/simulate?scope=${vars.scope}`, {
         method: 'POST',
-        body,
+        body: vars.body,
         schema: ForecastResponseSchema,
       }),
-    onSuccess: (res) => {
-      setSimulatedForecast(res);
-      setIsOptimisticPreview(false);
+    onSuccess: (res, vars) => {
+      simCacheRef.current.set(vars.cacheKey, res);
+      if (vars.seq === simRequestSeqRef.current) {
+        setSimulatedForecast(res);
+      }
     },
-    onError: () => setIsOptimisticPreview(false),
   });
 
-  const triggerSimulate = (overrides?: Partial<{
+  const buildSimulatePayload = (overrides?: Partial<{
     useCashflowSavings: boolean;
     cashflowScenario: 'low' | 'typical' | 'high';
     useUnifiedReturn: boolean;
@@ -307,29 +352,85 @@ export function ForecastPage({
     reinvestDividends: boolean;
     benchmarkMode: 'portfolio' | 'spy';
   }>) => {
-    setIsOptimisticPreview(true);
-    if (simTimerRef.current) clearTimeout(simTimerRef.current);
+    const nextUseCf = overrides?.useCashflowSavings ?? useCashflowSavings;
+    const nextScen = overrides?.cashflowScenario ?? cashflowScenario;
+    const nextUseUni = overrides?.useUnifiedReturn ?? useUnifiedReturn;
+    const nextRet = overrides?.unifiedReturnPct ?? unifiedReturnPct;
+    const nextInf = overrides?.inflationPct ?? inflationPct;
+    const nextHor = overrides?.horizonYears ?? horizonYears;
+    const nextDrip = overrides?.reinvestDividends ?? reinvestDividends;
+    const nextBenchmark = overrides?.benchmarkMode ?? benchmarkMode;
+    return {
+      use_cashflow_savings: nextUseCf,
+      cashflow_scenario: nextScen,
+      use_unified_return: nextUseUni,
+      unified_return_bps: Math.round(nextRet * 100),
+      inflation_bps: Math.round(Number(nextInf || 0) * 100),
+      horizon_years: Number(nextHor || 30),
+      reinvest_dividends: nextDrip,
+      benchmark_mode: nextBenchmark,
+    };
+  };
+
+  const triggerSimulate = (
+    overrides?: Partial<{
+      useCashflowSavings: boolean;
+      cashflowScenario: 'low' | 'typical' | 'high';
+      useUnifiedReturn: boolean;
+      unifiedReturnPct: number;
+      inflationPct: string;
+      horizonYears: string;
+      reinvestDividends: boolean;
+      benchmarkMode: 'portfolio' | 'spy';
+    }>,
+    options?: { immediate?: boolean },
+  ) => {
+    if (simTimerRef.current) {
+      clearTimeout(simTimerRef.current);
+      simTimerRef.current = null;
+    }
+    const body = buildSimulatePayload(overrides);
+    const cacheKey = JSON.stringify([scope, body]);
+    const seq = ++simRequestSeqRef.current;
+
+    const cached = simCacheRef.current.get(cacheKey);
+    if (cached) {
+      setSimulatedForecast(cached);
+      return;
+    }
+
+    if (options?.immediate) {
+      simulateForecast.mutate({ seq, cacheKey, scope, body });
+      return;
+    }
+
     simTimerRef.current = setTimeout(() => {
-      const nextUseCf = overrides?.useCashflowSavings ?? useCashflowSavings;
-      const nextScen = overrides?.cashflowScenario ?? cashflowScenario;
-      const nextUseUni = overrides?.useUnifiedReturn ?? useUnifiedReturn;
-      const nextRet = overrides?.unifiedReturnPct ?? unifiedReturnPct;
-      const nextInf = overrides?.inflationPct ?? inflationPct;
-      const nextHor = overrides?.horizonYears ?? horizonYears;
-      const nextDrip = overrides?.reinvestDividends ?? reinvestDividends;
-      const nextBenchmark = overrides?.benchmarkMode ?? benchmarkMode;
-      simulateForecast.mutate({
-        use_cashflow_savings: nextUseCf,
-        cashflow_scenario: nextScen,
-        use_unified_return: nextUseUni,
-        unified_return_bps: Math.round(nextRet * 100),
-        inflation_bps: Math.round(Number(nextInf || 0) * 100),
-        horizon_years: Number(nextHor || 30),
-        reinvest_dividends: nextDrip,
-        benchmark_mode: nextBenchmark,
-      });
+      simulateForecast.mutate({ seq, cacheKey, scope, body });
     }, 150);
   };
+
+  useEffect(() => {
+    if (prevScopeRef.current === scope) return;
+    prevScopeRef.current = scope;
+    if (simTimerRef.current) {
+      clearTimeout(simTimerRef.current);
+      simTimerRef.current = null;
+    }
+    simRequestSeqRef.current += 1;
+    simCacheRef.current.clear();
+    setSimulatedForecast(null);
+    setHoveredForecastPoint(null);
+    if (benchmarkModeRef.current === 'spy') {
+      const spyRet = Number(
+        (((forecastQuery.data?.historical_10y_model ?? assumptionsQuery.data?.historical_10y_model)?.spy_10y_return_bps ?? 1330) / 100).toFixed(2),
+      );
+      triggerSimulate(
+        { benchmarkMode: 'spy', unifiedReturnPct: spyRet, useUnifiedReturn: true },
+        { immediate: true },
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope]);
 
   const saveAssumptions = useMutation({
     mutationFn: (body: unknown) =>
@@ -389,99 +490,51 @@ export function ForecastPage({
       : (historical10yModel?.weighted_dividend_yield_bps ?? 150) / 100;
   const switchBenchmarkMode = (next: 'portfolio' | 'spy') => {
     if (next === benchmarkMode) return;
+    setHoveredForecastPoint(null);
     if (next === 'spy') {
+      if (
+        forecast &&
+        !simulatedForecast &&
+        forecastQuery.data &&
+        lastAssumptionsSigRef.current !== null
+      ) {
+        const currentBody = buildSimulatePayload({ benchmarkMode: 'portfolio' });
+        simCacheRef.current.set(JSON.stringify([scope, currentBody]), forecastQuery.data);
+      }
       preSpyReturnRef.current = unifiedReturnPct;
+      benchmarkModeRef.current = 'spy';
       setBenchmarkMode('spy');
       setUnifiedReturnPct(spy10yReturnPct);
       setUseUnifiedReturn(true);
-      triggerSimulate({
-        benchmarkMode: 'spy',
-        unifiedReturnPct: spy10yReturnPct,
-        useUnifiedReturn: true,
-      });
+      triggerSimulate(
+        {
+          benchmarkMode: 'spy',
+          unifiedReturnPct: spy10yReturnPct,
+          useUnifiedReturn: true,
+        },
+        { immediate: true },
+      );
     } else {
       const restored = preSpyReturnRef.current ?? baseRet;
+      benchmarkModeRef.current = 'portfolio';
       setBenchmarkMode('portfolio');
       setUnifiedReturnPct(restored);
       setUseUnifiedReturn(true);
-      triggerSimulate({
-        benchmarkMode: 'portfolio',
-        unifiedReturnPct: restored,
-        useUnifiedReturn: true,
-      });
+      triggerSimulate(
+        {
+          benchmarkMode: 'portfolio',
+          unifiedReturnPct: restored,
+          useUnifiedReturn: true,
+        },
+        { immediate: true },
+      );
     }
   };
   const effectiveGrowthPct = reinvestDividends
     ? unifiedReturnPct
     : Math.max(0, unifiedReturnPct - divYieldPct);
 
-  const optimisticPoints = useMemo<ForecastPoint[] | null>(() => {
-    if (!isOptimisticPreview || !forecast) return null;
-    const baseYear = forecast.base_year;
-    const horizon = Math.max(1, Math.min(60, Number(horizonYears) || forecast.horizon_years));
-    const nominalPct = reinvestDividends
-      ? unifiedReturnPct
-      : Math.max(0, unifiedReturnPct - divYieldPct);
-    const rNom = nominalPct / 100;
-    const rInf = Math.max(0, Number(inflationPct) || 0) / 100;
-    const rReal = (1 + rNom) / (1 + rInf) - 1;
-    const scenarioSavingsFactor =
-      cashflowScenario === (forecast.assumptions_summary?.cashflow_scenario ?? 'typical')
-        ? 1
-        : cashflowScenario === 'low'
-          ? 0.85
-          : cashflowScenario === 'high'
-            ? 1.15
-            : 1;
-    const annualSavings =
-      (forecast.assumptions_summary?.effective_monthly_savings_minor ?? 0) *
-      12 *
-      scenarioSavingsFactor;
-
-    let nwNom = forecast.starting_net_worth_minor;
-    let nwReal = forecast.starting_net_worth_minor;
-    const existingByYear = new Map(forecast.points.map((p) => [p.year, p]));
-    const out: ForecastPoint[] = [];
-
-    for (let i = 0; i <= horizon; i += 1) {
-      const yr = baseYear + i;
-      const refPt = existingByYear.get(yr);
-      out.push({
-        year: yr,
-        nominal_net_worth_minor: Math.round(nwNom),
-        real_net_worth_minor: Math.round(nwReal),
-        partner_ages: refPt?.partner_ages ?? [],
-        dependent_ages: refPt?.dependent_ages ?? [],
-        milestones_hit: refPt?.milestones_hit ?? [],
-        ...(refPt?.w2_income_active !== undefined
-          ? { w2_income_active: refPt.w2_income_active }
-          : {}),
-        ...(refPt?.w2_income_factor_bps !== undefined
-          ? { w2_income_factor_bps: refPt.w2_income_factor_bps }
-          : {}),
-        ...(refPt?.annual_contribution_minor !== undefined
-          ? { annual_contribution_minor: refPt.annual_contribution_minor }
-          : {}),
-      });
-      const w2Factor =
-        refPt?.w2_income_factor_bps != null ? refPt.w2_income_factor_bps / 10000 : 1;
-      const yearSavings = annualSavings * w2Factor;
-      nwNom = nwNom * (1 + rNom) + yearSavings;
-      nwReal = nwReal * (1 + rReal) + yearSavings;
-    }
-    return out;
-  }, [
-    isOptimisticPreview,
-    forecast,
-    horizonYears,
-    unifiedReturnPct,
-    inflationPct,
-    reinvestDividends,
-    divYieldPct,
-    cashflowScenario,
-  ]);
-
-  const points = optimisticPoints ?? forecast?.points ?? [];
+  const points = forecast?.points ?? [];
   const dataKey = 'real_net_worth_minor';
 
   const milestoneYears = new Map<number, string[]>();
@@ -870,7 +923,7 @@ export function ForecastPage({
                     onClick={() => {
                       const next = !reinvestDividends;
                       setReinvestDividends(next);
-                      triggerSimulate({ reinvestDividends: next });
+                      triggerSimulate({ reinvestDividends: next }, { immediate: true });
                     }}
                     className="rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer"
                     style={{
@@ -893,14 +946,22 @@ export function ForecastPage({
                             : baseRet;
                       setCashflowScenario(val);
                       setUseCashflowSavings(true);
+                      if (benchmarkMode === 'spy') {
+                        benchmarkModeRef.current = 'portfolio';
+                        setBenchmarkMode('portfolio');
+                      }
                       setUnifiedReturnPct(nextRet);
                       setUseUnifiedReturn(true);
-                      triggerSimulate({
-                        cashflowScenario: val,
-                        useCashflowSavings: true,
-                        unifiedReturnPct: nextRet,
-                        useUnifiedReturn: true,
-                      });
+                      triggerSimulate(
+                        {
+                          cashflowScenario: val,
+                          useCashflowSavings: true,
+                          benchmarkMode: 'portfolio',
+                          unifiedReturnPct: nextRet,
+                          useUnifiedReturn: true,
+                        },
+                        { immediate: true },
+                      );
                     }}
                     options={[
                       { value: 'low', label: 'Low' },
@@ -972,7 +1033,15 @@ export function ForecastPage({
                       const v = Number(e.target.value);
                       setUnifiedReturnPct(v);
                       setUseUnifiedReturn(true);
-                      triggerSimulate({ unifiedReturnPct: v, useUnifiedReturn: true });
+                      if (benchmarkMode === 'spy') {
+                        benchmarkModeRef.current = 'portfolio';
+                        setBenchmarkMode('portfolio');
+                      }
+                      triggerSimulate({
+                        unifiedReturnPct: v,
+                        useUnifiedReturn: true,
+                        benchmarkMode: 'portfolio',
+                      });
                     }}
                     className="w-full accent-[var(--brand-primary)] cursor-pointer"
                   />
@@ -1084,9 +1153,20 @@ export function ForecastPage({
                         data-testid="use-10y-mix-btn"
                         onClick={() => {
                           const pct = Number((historical10y.weighted_return_10y_bps / 100).toFixed(2));
+                          if (benchmarkMode === 'spy') {
+                            benchmarkModeRef.current = 'portfolio';
+                            setBenchmarkMode('portfolio');
+                          }
                           setUnifiedReturnPct(pct);
                           setUseUnifiedReturn(true);
-                          triggerSimulate({ unifiedReturnPct: pct, useUnifiedReturn: true });
+                          triggerSimulate(
+                            {
+                              unifiedReturnPct: pct,
+                              useUnifiedReturn: true,
+                              benchmarkMode: 'portfolio',
+                            },
+                            { immediate: true },
+                          );
                         }}
                         className="rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer"
                         style={{
