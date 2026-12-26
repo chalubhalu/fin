@@ -9,6 +9,7 @@ from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
 
+from app.services.import_service import _extract_col, _parse_amount_minor
 from app.services.pdf_parser import _money_to_minor, _parse_flexible_date, extract_pdf_layout_and_tables
 from app.services.portfolio_math import _is_equity_trade_text, _is_rsu_vest_text
 from app.services.statement_scanner import (
@@ -289,6 +290,7 @@ _INSTITUTION_LABELS: dict[str, str] = {
     "robinhood": "Robinhood",
     "fidelity": "Fidelity",
     "sofi": "SoFi",
+    "marcus": "Marcus",
     "ally": "Ally",
     "bilt": "Bilt",
     "apple_card": "Apple Card",
@@ -311,11 +313,47 @@ def _extract_mask_last4(haystack: str) -> str | None:
     return None
 
 
+def detect_deposit_bank(filename: str, text: str) -> str | None:
+    """Identify a deposit export from its metadata, never a transfer's payee."""
+    org = re.search(r"<ORG>\s*([^<\r\n]+)", text[:4096], re.IGNORECASE)
+    first = text[:1024].lstrip("\ufeff \r\n").partition("\n")[0].partition("\r")[0]
+    source = org.group(1) if org else first.split(",", 1)[0].strip('"')
+    for label in (source, filename):
+        match = re.match(r"(sofi|marcus)(?![a-z0-9])", label.strip(), re.IGNORECASE)
+        if match:
+            return match.group(1).lower()
+    # SoFi's activity export can start directly with the column names.
+    headers = {h.strip().lower() for h in next(csv.reader([first]), [])}
+    if {"date", "description", "type", "amount", "current balance", "status"} <= headers:
+        return "sofi"
+    return None
+
+
+def deposit_csv_amount(row: dict[str, str], amount: str | None) -> tuple[int | None, str]:
+    """Resolve SoFi and Marcus signed amounts or separate debit and credit columns."""
+    if amount is not None:
+        cents = _parse_amount_minor(amount)
+        direction = _extract_col(row, ("Type", "Transaction Type")) or ""
+        if direction.strip().lower() in ("debit", "withdrawal", "transfer out"):
+            cents = -abs(cents)
+        return cents, ""
+    debit = _extract_col(row, ("Debit", "Withdrawal", "Withdrawals", "Outflow"))
+    credit = _extract_col(row, ("Credit", "Deposit", "Deposits", "Inflow"))
+    if not (debit or credit):
+        return None, "missing amount/debit/credit"
+    outflow = abs(_parse_amount_minor(debit)) if debit else 0
+    inflow = _parse_amount_minor(credit) if credit else 0
+    if outflow and inflow:
+        return None, "ambiguous debit and credit"
+    return inflow - outflow, ""
+
+
 def infer_account_from_document(filename: str, extracted_text: str, category: str) -> dict[str, Any]:
     """Infer institution, mask_last4, account_class, account_type, and display name from a statement."""
     haystack = f"{filename}\n{extracted_text[:3000]}"
     mask = _extract_mask_last4(haystack)
-    inst_id = detect_institution(haystack) or "custom"
+    bank = detect_deposit_bank(filename, extracted_text) if category == "bank_credit_statements" else None
+    inst_id = bank or detect_institution(haystack) or "custom"
     inst_label = _INSTITUTION_LABELS.get(inst_id)
 
     low = haystack.lower()
@@ -326,6 +364,15 @@ def infer_account_from_document(filename: str, extracted_text: str, category: st
             if re.search(r"\b401\(?k\)?\b|\bira\b|\broth(?:\s+ira)?\b", low)
             else "brokerage"
         )
+        fallback_label = "Account"
+    elif bank:
+        acc_class = "depository"
+        ofx_type = re.search(r"<accttype>\s*(checking|savings)\b", low)
+        label = filename.lower() + " " + extracted_text.lower().partition("\n")[0]
+        if ofx_type:
+            acc_type = ofx_type.group(1)
+        else:
+            acc_type = "savings" if bank == "marcus" or "savings" in label else "checking"
         fallback_label = "Account"
     elif (
         detect_statement_kind(extracted_text) == "credit_card"

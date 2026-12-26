@@ -1,4 +1,4 @@
-"""Guided CSV & XXE-safe OFX/QFX import service for all 8 priority institutions (SEC-09)."""
+"""Guided CSV & XXE-safe OFX/QFX import service (SEC-09)."""
 
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ IMPORT_PRESETS = [
     {"preset_id": "my529", "label": "my529 Utah 529 (CSV)", "format": "csv", "institution_id": "my529"},
     {"preset_id": "healthequity", "label": "HealthEquity HSA (CSV)", "format": "csv", "institution_id": "healthequity"},
     {"preset_id": "chase", "label": "Chase (CSV)", "format": "csv", "institution_id": "chase"},
+    {"preset_id": "sofi", "label": "SoFi Checking / Savings (CSV)", "format": "csv", "institution_id": "sofi"},
+    {"preset_id": "marcus", "label": "Marcus High-Yield Savings (CSV)", "format": "csv", "institution_id": "marcus"},
     {"preset_id": "generic_csv", "label": "Generic CSV (Custom Column Mapping)", "format": "csv", "institution_id": None},
     {"preset_id": "ofx_qfx", "label": "OFX / QFX Statement", "format": "ofx", "institution_id": None},
 ]
@@ -48,7 +50,7 @@ def _parse_date_str(raw: str) -> date:
     s = raw.strip()
     for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y", "%Y/%m/%d", "%Y%m%d"):
         try:
-            return datetime.strptime(s[:10] if "-" in s or "/" in s else s[:8], fmt).date()
+            return datetime.strptime(s[:8] if s[:8].isdigit() else s[:10], fmt).date()
         except ValueError:
             continue
     raise ApiError("PARSE_ERROR", f"Unrecognized date format: {raw!r}", status_code=422)
@@ -122,6 +124,16 @@ def _parse_csv_bytes(
         "Amount", "Net Amount", "Total", "Value", "Transaction Amount",
     )
 
+    # Import lazily because document ingestion also uses the guided import service.
+    from app.services.ingestion.extractors import deposit_csv_amount, detect_deposit_bank
+
+    if preset_id == "generic_csv" and not column_mapping:
+        preset_id = detect_deposit_bank("", text) or preset_id
+    deposit_bank = preset_id in ("sofi", "marcus") and not column_mapping
+    if deposit_bank:
+        date_cols = ("Date Posted", "Posted Date", "Posting Date", "Effective Date", "Transaction Date", "Date", "Activity Date")
+        desc_cols = ("Description", "Transaction Details", "Memo", *desc_cols[1:])
+
     # Scan for the transaction table header row (handles Schwab banner lines and Vanguard dual-table CSVs)
     raw_rows = list(csv.reader(io.StringIO(text)))
     header_idx: int | None = None
@@ -156,7 +168,12 @@ def _parse_csv_bytes(
         posted_dt = _parse_date_str(date_raw)
 
         amt_raw = _extract_col(row, amt_cols)
-        if amt_raw is not None:
+        if deposit_bank:
+            amount_minor, reason = deposit_csv_amount(row, amt_raw)
+            if amount_minor is None:
+                warnings.append(f"Row {idx}: skipped {reason}")
+                continue
+        elif amt_raw is not None:
             amount_minor = _parse_amount_minor(amt_raw)
         else:
             debit_raw = _extract_col(row, ("Debit", "Withdrawal", "Outflow"))
@@ -180,6 +197,8 @@ def _parse_csv_bytes(
         ordinal = ordinal_counts[(posted_dt, amount_minor, norm_key)]
 
         ext_id = _extract_col(row, ("Reference", "Transaction ID", "ID", "FITID"))
+        if deposit_bank and not ext_id:
+            ext_id = _extract_col(row, ("Reference Number",))
         fp = compute_idempotency_fingerprint(account_id, posted_dt, amount_minor, clean_desc, ordinal)
         parsed.append(
             ParsedRow(
@@ -234,7 +253,7 @@ def _parse_ofx_bytes(content: bytes, account_id: str) -> tuple[list[ParsedRow], 
         dt_el = stmt_trn.find("DTPOSTED")
         amt_el = stmt_trn.find("TRNAMT")
         name_el = stmt_trn.find("NAME")
-        if name_el is None:
+        if name_el is None or not (name_el.text or "").strip():
             name_el = stmt_trn.find("MEMO")
         fitid_el = stmt_trn.find("FITID")
         if dt_el is None or amt_el is None or not (dt_el.text and amt_el.text):
@@ -312,7 +331,7 @@ def preview_import(
             csv_content = xlsx_to_csv_bytes(content)
         rows, warnings = _parse_csv_bytes(csv_content, account.id, preset_id, column_mapping)
 
-    existing_ext_ids = set(
+    seen_ext_ids = set(
         db.scalars(
             select(Transaction.external_tx_id).where(
                 and_(Transaction.account_id == account.id, Transaction.external_tx_id.is_not(None))
@@ -325,12 +344,15 @@ def preview_import(
 
     new_count = 0
     duplicate_count = 0
+    deposit_bank = preset_id in ("sofi", "marcus") or account.institution_id in ("sofi", "marcus")
     for r in rows:
-        if (r.external_tx_id and r.external_tx_id in existing_ext_ids) or (r.idempotency_fingerprint in existing_fps):
+        if (r.external_tx_id and r.external_tx_id in seen_ext_ids) or (r.idempotency_fingerprint in existing_fps):
             r.is_duplicate = True
             duplicate_count += 1
         else:
             new_count += 1
+        if deposit_bank and r.external_tx_id:
+            seen_ext_ids.add(r.external_tx_id)
 
     # Detect potential transfer candidates across visible household accounts only (SEC-25)
     other_txs = list(
